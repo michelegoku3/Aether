@@ -377,23 +377,30 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
         // one-shot per app, so a reload does not repeat the request.
         hooks::productinfo::RequestAll(luadata::LibraryAppIds());
         // A root taken away by this batch and named by no script any more is
-        // retired: the card fill takes back the owned bit Aether wrote, and the
-        // removal is visible without a restart. The configured snapshot is
-        // global and taken now, so a root the same batch re-added survives.
+        // verified on BMainLoop after package-0 pruning before retiring its
+        // SteamUI card: a legit-owned or Steam-family-shared app keeps its card.
         std::vector<steam::AppId> retiredRoots;
         if (!removalRoots.empty()) {
             const std::vector<steam::AppId> configured = luadata::AllDepotIds();
             const std::unordered_set<steam::AppId> configuredAfter(configured.begin(), configured.end());
             retiredRoots = hooks::steamui::policy::RetiredRoots(removalRoots, configuredAfter);
-            if (!retiredRoots.empty())
-                hooks::steamui::RequestAppRetirement(retiredRoots);
+            if (!retiredRoots.empty()) {
+                hooks::LicenseManager::RequestRetireAppsAfterReload(retiredRoots);
+                AC_LOG_INFO(kModule, "Queued post-reload ownership check before retiring %zu removed root app(s).",
+                            retiredRoots.size());
+            }
         }
         // After the license pass, so the client sees the new ownership answer
-        // together with the new intent. A reload that changed nothing must not
-        // refresh a card, but a retired root is a change even when it pinned
-        // nothing: its card only leaves when the client rebuilds it.
+        // together with the new intent. Removed roots wait for BMainLoop's
+        // ownership verification above before requesting a SteamUI recheck.
         if (recheckPins) {
-            const std::vector<steam::AppId> rechecks = hooks::steamui::policy::SelectRecheck(pinChanges, retiredRoots);
+            std::vector<steam::AppId> rechecks = hooks::steamui::policy::SelectRecheck(pinChanges, {});
+            if (!retiredRoots.empty()) {
+                const std::unordered_set<steam::AppId> retiredSet(retiredRoots.begin(), retiredRoots.end());
+                rechecks.erase(std::remove_if(rechecks.begin(), rechecks.end(),
+                                              [&retiredSet](steam::AppId id) { return retiredSet.count(id) != 0; }),
+                               rechecks.end());
+            }
             if (!rechecks.empty()) {
                 hooks::steamui::RequestAppRecheck(rechecks);
                 AC_LOG_INFO(kModule, "Recheck requested for %zu app(s) after the Lua reload.", rechecks.size());

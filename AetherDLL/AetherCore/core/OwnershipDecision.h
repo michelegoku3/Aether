@@ -209,4 +209,30 @@ inline bool IsDirectlyLicensedByActiveAccount(bool steamResult, std::uint32_t ex
            IsRealNonZeroPackageId(packageId) && !borrowed && !familyShared && (existInPackageNums > 1 || freeLicense);
 }
 
+enum class RetireProbeOutcome {
+    AllowRetire,        // Steam reports unowned or freePackage0Only
+    KeepGuardRejected,  // AppOwnership layout guard failed (fail safe)
+    KeepSteamFamily,    // Raw Steam flags report borrowed or familyShared
+    KeepPackage0Masked, // Still masked by Package 0 alongside a non-free license
+    KeepDirectOwned,    // Valid non-zero Steam package license (`exist >= 1`)
+};
+
+// Classifies a raw `o_CheckAppOwnership` probe run on `BMainLoop` after
+// package-0 hot-reload pruning before retiring a removed `.lua` root card.
+inline RetireProbeOutcome ClassifyRetireProbe(bool guardPassed, bool steamResult, std::uint32_t existInPackageNums,
+                                              steam::AppReleaseState releaseState, std::uint32_t packageId,
+                                              bool borrowed, bool familyShared, bool freeLicense) noexcept {
+    if (!guardPassed)
+        return RetireProbeOutcome::KeepGuardRejected;
+    if (!steamResult || releaseState != steam::AppReleaseState::Released || existInPackageNums == 0)
+        return RetireProbeOutcome::AllowRetire;
+    if (borrowed || familyShared)
+        return RetireProbeOutcome::KeepSteamFamily;
+    if (packageId == 0 && !freeLicense && existInPackageNums > 1)
+        return RetireProbeOutcome::KeepPackage0Masked;
+    if (IsDirectNonZeroPackageLicense(steamResult, existInPackageNums, releaseState, packageId, borrowed, familyShared))
+        return RetireProbeOutcome::KeepDirectOwned;
+    return RetireProbeOutcome::AllowRetire;
+}
+
 } // namespace ac::ownership

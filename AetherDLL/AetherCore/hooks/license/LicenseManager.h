@@ -88,4 +88,9 @@ void WakeStartupRetry();
 // `BMainLoop`. Safe from DirWatch and ManifestRestore worker threads.
 void NotifyLicenseChanged();
 
+// Queues removed library roots to be verified against Steam's real ownership on
+// `BMainLoop` after package-0 pruning, before deciding whether SteamUI should
+// retire their cards.
+void RequestRetireAppsAfterReload(const std::vector<steam::AppId>& ids);
+
 } // namespace ac::hooks::LicenseManager

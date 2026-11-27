@@ -39,10 +39,11 @@ struct LicenseDispatchBatch {
     bool refresh = false;
     std::vector<steam::AppId> apps;
     std::vector<steam::AppId> removeApps;
+    std::vector<steam::AppId> retireApps;
     std::vector<steam::AppId> updateCheckApps;
 
     [[nodiscard]] bool Empty() const noexcept {
-        return !acquirePackage0 && !hotReload && !refresh && apps.empty() && removeApps.empty() &&
+        return !acquirePackage0 && !hotReload && !refresh && apps.empty() && removeApps.empty() && retireApps.empty() &&
                updateCheckApps.empty();
     }
 };
@@ -53,6 +54,7 @@ struct LicenseDispatchQueue {
     bool refresh = false;
     std::vector<steam::AppId> apps;
     std::vector<steam::AppId> removeApps;
+    std::vector<steam::AppId> retireApps;
     std::vector<steam::AppId> updateCheckApps;
     std::uint64_t deferStartedMs = 0;
     bool rebuildPending = false;
@@ -78,6 +80,7 @@ struct LicenseDispatchQueue {
         if (appId != 0)
             refreshRetryCount = 0;
     }
+    void RequestRetireApp(steam::AppId appId) { AppendUnique(retireApps, appId); }
     void RequestUpdateCheck(steam::AppId appId) { AppendUnique(updateCheckApps, appId); }
 
     // Records whether ProcessPendingLicenseUpdates rebuilt Steam's license
@@ -120,7 +123,7 @@ struct LicenseDispatchQueue {
     }
 
     [[nodiscard]] bool HasPendingWork() const noexcept {
-        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() ||
+        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() || !retireApps.empty() ||
                !updateCheckApps.empty();
     }
 
@@ -128,7 +131,7 @@ struct LicenseDispatchQueue {
     // must settle before SteamUI rebuilds an overview card for the same reload.
     // Standalone `updateCheckApps` follow that rebuild and never block it.
     [[nodiscard]] bool HasPendingLicenseState() const noexcept {
-        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty();
+        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() || !retireApps.empty();
     }
 
     LicenseDispatchBatch TakeBatch() {
@@ -138,6 +141,7 @@ struct LicenseDispatchQueue {
         out.refresh = refresh;
         out.apps = std::move(apps);
         out.removeApps = std::move(removeApps);
+        out.retireApps = std::move(retireApps);
         out.updateCheckApps = std::move(updateCheckApps);
 
         acquirePackage0 = false;
@@ -145,6 +149,7 @@ struct LicenseDispatchQueue {
         refresh = false;
         apps.clear();
         removeApps.clear();
+        retireApps.clear();
         updateCheckApps.clear();
         deferStartedMs = 0;
         return out;

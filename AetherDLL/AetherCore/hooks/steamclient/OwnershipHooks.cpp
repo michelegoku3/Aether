@@ -26,6 +26,7 @@
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/license/LicenseManager.h"
 #include "hooks/steamclient/CallbackCopy.h"
+#include "hooks/steamui/AppOverviewHooks.h"
 #include "scripting/LuaData.h"
 #include "utils/Paths.h"
 #include "utils/SmartIdLog.h"
@@ -438,6 +439,9 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
             if (!ownBanner && (stateChanged || out->packageId == 0)) {
                 LicenseManager::RequestRemoveAppFromPackage0(app);
             }
+            if (!ownBanner) {
+                hooks::steamui::UntrackApp(app);
+            }
             RecordOwnershipOutcome(app, ownBanner ? OwnershipOutcome::Unlocked : OwnershipOutcome::FamilyShared);
         } else if (decision.needsPackage0Unmask) {
             AC_LOG_INFO(kModule,
@@ -453,6 +457,7 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
                         app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
                         spoofed ? 1 : 0, facts.directSteamLicense ? 1 : 0);
             luadata::MarkOwned(app);
+            hooks::steamui::UntrackApp(app);
             LicenseManager::RequestRemoveAppFromPackage0(app);
             RecordOwnershipOutcome(app, OwnershipOutcome::LegitOwned);
         }
@@ -715,6 +720,77 @@ bool ProcessPendingLicenseUpdatesOnSteamThread(void* cUser) {
 
 bool HasLicenseRefreshHelpers() noexcept {
     return o_MarkLicenseAsChanged != nullptr && o_ProcessPendingLicenseUpdates != nullptr;
+}
+
+bool ProbeRealOwnershipOnSteamThread(AppId app) {
+    if (app == 0)
+        return false;
+    const std::uint32_t mapLender = ac::family::LenderFor(app);
+    if (mapLender != 0 && !IsOwnBannerAnswer(app, mapLender)) {
+        luadata::MarkFamilyShared(app, mapLender, /*ownBanner=*/false, /*fromSteam=*/false);
+        hooks::steamui::UntrackApp(app);
+        AC_LOG_INFO(kModule, "ProbeRealOwnership: app %u found in FamilyLenders (lender=%u); keeping card.", app,
+                    mapLender);
+        return true;
+    }
+    void* cUser = g_state.pCUser.load(std::memory_order_acquire);
+    if (!cUser || !o_CheckAppOwnership) {
+        AC_LOG_WARN(kModule, "ProbeRealOwnership: app %u skipped probe (cUser=%d, fn=%d); permitting retirement.", app,
+                    cUser != nullptr ? 1 : 0, o_CheckAppOwnership != nullptr ? 1 : 0);
+        return false;
+    }
+
+    AppOwnership out{};
+    const bool result = o_CheckAppOwnership(cUser, app, &out);
+    const auto reason = abi::guard::CheckOwnership(&out);
+    const bool guardOk = abi::guard::Passed(reason);
+    if (!guardOk) {
+        abi::guard::CountRejection("AppOwnership (retire probe)", reason);
+        // Conservative: never clear a card when the struct guard cannot trust
+        // Steam's answer.
+        return true;
+    }
+
+    const auto outcome = ownership::ClassifyRetireProbe(guardOk, result, out.existInPackageNums, out.releaseState,
+                                                        out.packageId, out.borrowed, out.familyShared, out.freeLicense);
+    switch (outcome) {
+    case ownership::RetireProbeOutcome::KeepSteamFamily: {
+        const std::uint32_t activeAccountId = credential::ReadActiveUserId();
+        const std::uint32_t lender =
+            (out.steamId32 != 0 && out.steamId32 != activeAccountId) ? out.steamId32 : mapLender;
+        luadata::MarkFamilyShared(app, lender, /*ownBanner=*/false, /*fromSteam=*/true);
+        hooks::steamui::UntrackApp(app);
+        AC_LOG_INFO(kModule,
+                    "ProbeRealOwnership: app %u confirmed real Steam Family share (lender=%u, pkg=%u, exist=%u); "
+                    "keeping card.",
+                    app, lender, out.packageId, out.existInPackageNums);
+        return true;
+    }
+    case ownership::RetireProbeOutcome::KeepPackage0Masked:
+        hooks::steamui::UntrackApp(app);
+        AC_LOG_INFO(kModule,
+                    "ProbeRealOwnership: app %u still package-0 masked (pkg=%u, exist=%u, free=%d); keeping card.", app,
+                    out.packageId, out.existInPackageNums, out.freeLicense ? 1 : 0);
+        return true;
+    case ownership::RetireProbeOutcome::KeepDirectOwned:
+        luadata::MarkOwned(app);
+        hooks::steamui::UntrackApp(app);
+        AC_LOG_INFO(
+            kModule,
+            "ProbeRealOwnership: app %u confirmed real Steam license (pkg=%u, exist=%u, free=%d); keeping card.", app,
+            out.packageId, out.existInPackageNums, out.freeLicense ? 1 : 0);
+        return true;
+    case ownership::RetireProbeOutcome::KeepGuardRejected:
+        return true;
+    case ownership::RetireProbeOutcome::AllowRetire:
+        AC_LOG_INFO(kModule,
+                    "ProbeRealOwnership: app %u unowned on Steam (result=%d, release=%u, pkg=%u, exist=%u, free=%d); "
+                    "permitting retirement.",
+                    app, result ? 1 : 0, static_cast<unsigned>(out.releaseState), out.packageId, out.existInPackageNums,
+                    out.freeLicense ? 1 : 0);
+        return false;
+    }
+    return false;
 }
 
 } // namespace ac::hooks

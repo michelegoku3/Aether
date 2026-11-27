@@ -108,6 +108,19 @@ void RemoveAppCancelsPendingAddAndDefersUiRecheck() {
     const auto batch2 = q.TakeBatch();
     CHECK(batch2.apps == (std::vector<AppId>{2868840}));
     CHECK(batch2.removeApps.empty());
+
+    // Removed library roots wait in retireApps (deferring UI rechecks) until
+    // BMainLoop drains package-0 pruning and probes Steam ownership.
+    q.RequestRetireApp(0);
+    q.RequestRetireApp(383980);
+    q.RequestRetireApp(383980);
+    CHECK(q.HasPendingWork());
+    CHECK(q.HasPendingLicenseState());
+    CHECK(q.ShouldDeferUiRecheck(4000, 500));
+    const auto batch3 = q.TakeBatch();
+    CHECK(batch3.retireApps == (std::vector<AppId>{383980}));
+    CHECK(!q.HasPendingWork());
+    CHECK(!q.HasPendingLicenseState());
 }
 
 void UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied() {

@@ -425,6 +425,29 @@ void OwnershipDecisionTest() {
         CHECK(!ac::ownership::IsDirectlyLicensedByActiveAccount(true, 1, AppReleaseState::Released, 1023134u, false,
                                                                 false, false));
     }
+    {
+        // Post-removal retirement probe: keeps Steam-owned, Steam-family,
+        // package0Masked, and guard-rejected apps; permits retiring genuinely
+        // unowned or freePackage0Only .lua roots.
+        using ac::ownership::ClassifyRetireProbe;
+        using ac::ownership::RetireProbeOutcome;
+        CHECK(ClassifyRetireProbe(/*guardPassed=*/false, false, 0, AppReleaseState::Invalid, 0, false, false, false) ==
+              RetireProbeOutcome::KeepGuardRejected);
+        CHECK(ClassifyRetireProbe(true, true, 0, AppReleaseState::Released, 0xFFFFFFFFu, false, false, false) ==
+              RetireProbeOutcome::AllowRetire);
+        CHECK(ClassifyRetireProbe(true, true, 1, AppReleaseState::Released, 0u, false, false, true) ==
+              RetireProbeOutcome::AllowRetire);
+        CHECK(ClassifyRetireProbe(true, true, 1, AppReleaseState::Released, 161242u, false, false, false) ==
+              RetireProbeOutcome::KeepDirectOwned);
+        CHECK(ClassifyRetireProbe(true, true, 1, AppReleaseState::Released, 1169138u, false, false, true) ==
+              RetireProbeOutcome::KeepDirectOwned);
+        CHECK(ClassifyRetireProbe(true, true, 2, AppReleaseState::Released, 0u, false, false, false) ==
+              RetireProbeOutcome::KeepPackage0Masked);
+        CHECK(ClassifyRetireProbe(true, true, 1, AppReleaseState::Released, 1023134u, true, false, false) ==
+              RetireProbeOutcome::KeepSteamFamily);
+        CHECK(ClassifyRetireProbe(true, true, 2, AppReleaseState::Released, 1023134u, false, true, false) ==
+              RetireProbeOutcome::KeepSteamFamily);
+    }
 
     SeedIncludesUnclassifiedLuaApp();
     PreSeededLuaAppStaysSpoofed();

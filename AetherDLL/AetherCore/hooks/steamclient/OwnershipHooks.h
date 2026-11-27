@@ -29,6 +29,12 @@ bool MarkLicenseAsChangedOnSteamThread(void* cUser, std::uint32_t packageId, boo
 bool ProcessPendingLicenseUpdatesOnSteamThread(void* cUser);
 bool HasLicenseRefreshHelpers() noexcept;
 
+// Probes Steam's raw CheckAppOwnership on the steamclient main thread (after
+// package-0 pruning) to check whether Steam itself owns or family-shares `app`.
+// Used before retiring a removed `.lua` root so Steam's own card is never
+// cleared even if CheckAppOwnership had not run before the removal.
+bool ProbeRealOwnershipOnSteamThread(steam::AppId app);
+
 // Stops and joins the unlock-summary debounce thread. Safe to call when the
 // hooks were never installed. Called from dllmain::Shutdown.
 void ShutdownOwnershipHooks();

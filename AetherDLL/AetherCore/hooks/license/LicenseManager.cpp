@@ -689,6 +689,15 @@ void NotifyLicenseChanged() {
     AC_LOG_INFO(kModule, "Package 0 hot-reload queued for steamclient main thread.");
 }
 
+void RequestRetireAppsAfterReload(const std::vector<AppId>& ids) {
+    if (ids.empty())
+        return;
+    EnqueueWork([&ids](policy::LicenseDispatchQueue& q) {
+        for (const AppId app : ids)
+            q.RequestRetireApp(app);
+    });
+}
+
 void TryDrainOnSteamThread() {
     const bool workPending = g_state.licenseWorkPending.load(std::memory_order_acquire);
     if (!workPending) {
@@ -809,14 +818,51 @@ void TryDrainOnSteamThread() {
         RunUpdateCheckOnSteamThread(app);
     }
 
+    if (!batch.retireApps.empty()) {
+        std::vector<AppId> toRetire;
+        std::vector<AppId> toRecheck;
+        toRetire.reserve(batch.retireApps.size());
+        toRecheck.reserve(batch.retireApps.size());
+        for (const AppId app : batch.retireApps) {
+            if (app == 0 || luadata::IsConfigured(app)) {
+                if (app != 0)
+                    AC_LOG_INFO(kModule, "Skipped SteamUI card retirement for app %u (re-configured before drain).",
+                                app);
+                continue;
+            }
+            const char* keepReason = nullptr;
+            if (luadata::IsOwned(app))
+                keepReason = "owned_cache";
+            else if (luadata::IsRealFamilyShare(app))
+                keepReason = "family_cache";
+            else if (IsValveFamilyLicense(app))
+                keepReason = "valve_family";
+            else if (ac::hooks::ProbeRealOwnershipOnSteamThread(app))
+                keepReason = "steam_probe";
+
+            if (keepReason != nullptr) {
+                hooks::steamui::UntrackApp(app);
+                toRecheck.push_back(app);
+                AC_LOG_INFO(kModule, "Kept SteamUI card for removed .lua root app %u (reason=%s).", app, keepReason);
+                continue;
+            }
+            toRetire.push_back(app);
+            toRecheck.push_back(app);
+        }
+        if (!toRetire.empty())
+            hooks::steamui::RequestAppRetirement(toRetire);
+        if (!toRecheck.empty())
+            hooks::steamui::RequestAppRecheck(toRecheck);
+    }
+
     AC_LOG_DEBUG(kModule,
                  "Drained license work on steamclient main thread %lu (acquire=%d, hotreload=%d, ondemand=%zu, "
-                 "prune=%zu, refresh=%d, update_checks=%zu).",
+                 "prune=%zu, refresh=%d, retire=%zu, update_checks=%zu).",
                  static_cast<unsigned long>(GetCurrentThreadId()), batch.acquirePackage0 ? 1 : 0,
                  batch.hotReload ? 1 : 0, batch.apps.size(), batch.removeApps.size(), needRefresh ? 1 : 0,
-                 batch.updateCheckApps.size());
+                 batch.retireApps.size(), batch.updateCheckApps.size());
 
-    if (didMutate || needRefresh || publishAttempted || !batch.updateCheckApps.empty())
+    if (didMutate || needRefresh || publishAttempted || !batch.retireApps.empty() || !batch.updateCheckApps.empty())
         status::Write();
 }
 

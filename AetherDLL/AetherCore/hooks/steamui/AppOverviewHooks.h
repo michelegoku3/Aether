@@ -54,6 +54,11 @@ bool AppRecheckSupported();
 // before its card returns.
 bool AppRestoreSupported();
 
+// Removes an app from SteamUI's tracked/retired/hidden overview sets. Safe
+// from any thread. Called when Steam confirms genuine ownership or a real
+// Steam Family licence so a subsequent `.lua` removal can never clear its bit.
+void UntrackApp(steam::AppId app);
+
 // Records that an explicit file removal took these library roots away. The
 // watcher hands the same ids to RequestAppRecheck: the owned bit is taken back
 // in the card fill, and a removal with no pin change would otherwise wait for a

@@ -62,6 +62,22 @@ void TrackManaged(steam::AppId app) {
     g_state.overview.hidden.erase(app);
 }
 
+void UntrackAppInternal(steam::AppId app, const char* source) {
+    bool wasTracked = false;
+    bool wasRetired = false;
+    bool wasHidden = false;
+    {
+        std::lock_guard lock(g_state.overview.stampMutex);
+        wasTracked = g_state.overview.tracked.erase(app) > 0;
+        wasRetired = g_state.overview.retired.erase(app) > 0;
+        wasHidden = g_state.overview.hidden.erase(app) > 0;
+    }
+    if (wasTracked || wasRetired || wasHidden) {
+        AC_LOG_INFO(kModule, "Overview: untracked app %u (%s: was_tracked=%d, was_retired=%d, was_hidden=%d).", app,
+                    source ? source : "unknown", wasTracked ? 1 : 0, wasRetired ? 1 : 0, wasHidden ? 1 : 0);
+    }
+}
+
 // The bit was taken back, so the client drops the app. The id is kept: a later
 // `.lua` for the same app has to be announced as a new app, because the client
 // no longer holds an object that a config change could rebuild.
@@ -124,8 +140,14 @@ void* h_FillInAppOverview(void* self, void* appOverview, steam::AppOverviewPrefi
         // Remember every managed card, not only the ones this fill had to touch:
         // the owned bit is often the client's own, set because package 0 answers
         // the app as licensed, and it must still be taken back on removal.
-        if (inputs.managed)
+        // Conversely, once Steam confirms genuine ownership or a real family
+        // share, drop any earlier tracking so removing the .lua can never clear
+        // Steam's bit.
+        if (inputs.managed) {
             TrackManaged(app->appId);
+        } else if (inputs.genuinelyOwned || luadata::IsRealFamilyShare(app->appId)) {
+            UntrackAppInternal(app->appId, "overview-fill");
+        }
 
         const auto decision = policy::DecideOwnershipWrite(inputs);
         if (decision.action == policy::OwnershipAction::Stamp) {
@@ -438,6 +460,11 @@ bool AppRecheckSupported() { return o_MarkAppChange != nullptr && o_CSteamUIAppC
 
 bool AppRestoreSupported() { return o_GetAppByID != nullptr; }
 
+void UntrackApp(steam::AppId app) {
+    if (app != 0)
+        UntrackAppInternal(app, "ownership");
+}
+
 void RequestAppRetirement(const std::vector<steam::AppId>& ids) {
     if (ids.empty())
         return;
@@ -463,7 +490,16 @@ void RequestAppRetirement(const std::vector<steam::AppId>& ids) {
                          refused);
     }
     if (accepted != 0) {
-        AC_LOG_INFO(kModule, "Retired %zu app(s) after a .lua removal.", accepted);
+        std::string list;
+        const std::size_t shown = (std::min<std::size_t>)(ids.size(), 6);
+        for (std::size_t i = 0; i < shown; ++i) {
+            if (i > 0)
+                list += ", ";
+            list += std::to_string(ids[i]);
+        }
+        if (ids.size() > shown)
+            list += " (+" + std::to_string(ids.size() - shown) + " more)";
+        AC_LOG_INFO(kModule, "Retired %zu app(s) after a .lua removal [%s].", accepted, list.c_str());
         // `overview_retired` is the evidence the next card fill acted on; the
         // reload's own status write ran before this call.
         status::Write();
