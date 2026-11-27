@@ -748,12 +748,18 @@ client is asked to look again. Mid-session reloads and settled deferred
 refreshes therefore queue the configured roots for a SteamUI app recheck (see
 [App recheck after a pin change](#app-recheck-after-a-pin-change)).
 
-A genuinely owned app gets a package-0 row like every other configured id, but
-its ownership answer passes through untouched: the spoof acts only when Steam
-did not provide the app (`luadata::HasDepot`), and the family/owned flags keep
-the lender banner. A real Steam Family licence is Valve's: the seed skips those
-app ids (`SeedableIds`, `familyclass::IsValveFamilyLicense`) and
-on-demand package-0 additions refuse them, so the `.lua` depots stay while PLAY and the
+A genuinely owned app or real Steam Family licence is skipped when seeding
+package 0 (`SeedableIds`, `luadata::IsOwned`, `familyclass::IsValveFamilyLicense`)
+and refused on on-demand package-0 additions: any `CheckAppOwnership` answer
+backed by a valid non-zero Steam package (`IsDirectNonZeroPackageLicense`,
+excluding `0` and `kPackageIdInvalid` / requiring `existInPackageNums >= 1`), or a
+real license masked by package 0 (`package0Masked`, which triggers root
+unmasking), passes through untouched and clears any earlier SteamUI overview
+tracking (`UntrackApp`). Genuine Steam ownership and real Steam Family shares
+belong to the account, so `LuaData` preserves `ownedAppIds` and real shares
+across reloads and file unloads (while filtering `status.json` membership counts
+by configured depots). Only per-`.lua` spoofs and cosmetic banners depend on
+`.lua` files, so the `.lua` depots stay while PLAY and the
 shared-library lock follow Steam's own answer. `[library] owner_banner_apps` is
 the one case where the family flag is Aether's own stamp: `core/FamilyClassification.h`
 separates that `Banner` from a `RealShare`, so the app keeps the shared look
@@ -811,8 +817,14 @@ without one, and both are reverse writes of the same bit:
   roots that an explicitly removed file used to advertise and that no script
   configures any more (`RetiredRoots`). A save that replaces the file in the same
   batch therefore retires nothing: the temp-and-rename a save performs is parsed
-  before the check runs. A fill that still reaches the card takes the bit back
-  (`OwnershipAction::Clear`), and the watcher hands the same ids to the recheck
+  before the check runs. Rather than retiring directly on the watcher thread,
+  removed roots are queued to `LicenseManager` (`BMainLoop`) so package-0
+  pruning and Steam's ownership probe (`ProbeRealOwnershipOnSteamThread` /
+  `ClassifyRetireProbe`) run first: genuinely owned, real Steam-family-shared,
+  package-0-masked, or guard-rejected apps are untracked and rechecked without
+  retiring or clearing their `Owned` bit. Unowned roots enter `retired` so
+  a fill that still reaches the card takes the bit back
+  (`OwnershipAction::Clear`), and `BMainLoop` hands the same ids to the recheck
   queue. The client often drops the card first, as soon as the licence goes away,
   so the retirement must not depend on that fill: the id stays retired and the
   restore pass owns it.
