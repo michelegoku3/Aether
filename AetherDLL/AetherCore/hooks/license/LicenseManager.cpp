@@ -88,20 +88,20 @@ bool IsOwnBannerRoot(AppId appId) {
                                          settings->libraryOwnerBannerSteamId, credential::ReadActiveUserId());
 }
 
-// Collects any active Valve family-shared root ids so package-0 seeds and
-// hot-reloads keep them out of both appIdVec and depotIdVec without dropping
-// distinct companion DLC or depot ids.
+// Collects any active Valve family-shared or genuinely owned root ids so
+// package-0 seeds and hot-reloads keep them out of both appIdVec and
+// depotIdVec without dropping distinct companion DLC or depot ids.
 std::vector<AppId> FilterFamilyIdsOut(const std::vector<AppId>& ids, const char* context) {
     std::vector<AppId> excluded;
     for (const AppId id : ids) {
-        if (id != 0 && IsValveFamilyLicense(id))
+        if (id != 0 && (IsValveFamilyLicense(id) || luadata::IsOwned(id)))
             excluded.push_back(id);
     }
     if (excluded.empty())
         return policy::NormalizeSeed(ids);
     const std::vector<AppId> filtered = policy::ExcludeIds(ids, excluded);
-    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu active family-shared root id(s) (%zu kept).",
-                context ? context : "seed", ids.size() - filtered.size(), filtered.size());
+    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu owned/family-shared id(s) (%zu kept).", context ? context : "seed",
+                ids.size() - filtered.size(), filtered.size());
     return filtered;
 }
 
@@ -338,8 +338,8 @@ bool RefreshLicensesOnSteamThread(const char* reason) {
 bool AddAppToPackage0OnSteamThread(AppId appId) {
     if (appId == 0)
         return false;
-    if (IsValveFamilyLicense(appId)) {
-        AC_LOG_DEBUG(kModule, "AddAppToPackage0(%u): skipped, active family-shared license.", appId);
+    if (luadata::IsOwned(appId) || IsValveFamilyLicense(appId)) {
+        AC_LOG_DEBUG(kModule, "AddAppToPackage0(%u): skipped, Steam-owned or active family-shared license.", appId);
         return false;
     }
 

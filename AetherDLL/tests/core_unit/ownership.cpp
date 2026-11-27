@@ -116,6 +116,26 @@ void MembershipCountsTrackClassification() {
     CHECK_EQ(ac::luadata::SpoofedCount(), spoofed0);
     CHECK_EQ(ac::luadata::FamilySharedCount(), family0);
     CHECK_EQ(ac::luadata::LibraryAppCount(), roots0);
+    // Genuine Steam ownership and real Steam Family shares belong to the
+    // account, not the .lua file, so they survive UnloadFile and RecordDepot
+    // while active status counts only reflect configured depots.
+    CHECK(ac::luadata::IsRealFamilyShare(424244));
+    const char* ownedPath = "C:/fixtures/424245.lua";
+    ac::luadata::BeginFile(ownedPath);
+    ac::luadata::RecordDepot(424245, "");
+    ac::luadata::EndFile();
+    ac::luadata::MarkOwned(424245);
+    CHECK_EQ(ac::luadata::OwnedCount(), owned0 + 1);
+    ac::luadata::UnloadFile(ownedPath);
+    CHECK_EQ(ac::luadata::OwnedCount(), owned0);
+    CHECK(ac::luadata::IsOwned(424245));
+    ac::luadata::BeginFile(ownedPath);
+    ac::luadata::RecordDepot(424245, "");
+    ac::luadata::EndFile();
+    CHECK(ac::luadata::IsOwned(424245));
+    CHECK(!ac::luadata::HasDepot(424245));
+    CHECK_EQ(ac::luadata::OwnedCount(), owned0 + 1);
+    ac::luadata::UnloadFile(ownedPath);
     // RecordDepot queues additions and UnloadFile queues removals: drain them so
     // a no-argument run does not hand a stale queue to the next suite.
     ac::luadata::ClearPendingChanges();

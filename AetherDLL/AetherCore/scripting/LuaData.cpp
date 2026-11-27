@@ -55,6 +55,32 @@ void DecRefAndCleanup(IdSet& globalSet, RefCountMap& refCounts, const Id& id,
     }
 }
 
+// Counts ids present in `ids` that are currently backed by at least one .lua file.
+// Caller holds lua.mutex (shared or unique).
+template <typename IdSet> std::size_t CountConfigured(const IdSet& ids) {
+    const auto& lua = g_state.lua;
+    std::size_t count = 0;
+    for (const steam::AppId appId : ids) {
+        if (lua.depotKeys.count(appId) > 0)
+            ++count;
+    }
+    return count;
+}
+
+// Clears only per-lua spoof/cosmetic-banner flags for `id`. Genuine Steam
+// ownership and real Steam Family shares belong to the account, not the .lua
+// file, and must survive a reload or removal so AppOverview never mistakes a
+// real licence for a retired spoof. Caller holds lua.mutex uniquely.
+void ClearPerLuaFlags(steam::AppId id) {
+    auto& lua = g_state.lua;
+    lua.spoofedAppIds.erase(id);
+    if (lua.bannerFamilyAppIds.erase(id) > 0) {
+        lua.familySharedAppIds.erase(id);
+        lua.mapDerivedFamilyAppIds.erase(id);
+        lua.familyLenderAppIds.erase(id);
+    }
+}
+
 // Appends appId and every depot from the .lua file(s) that advertise it.
 // Caller holds lua.mutex (shared or unique).
 void AppendIdsForApp(steam::AppId appId, std::unordered_set<steam::AppId>& out) {
@@ -242,12 +268,12 @@ std::size_t ConfiguredDepotCount() {
 
 std::size_t OwnedCount() {
     std::shared_lock lock(g_state.lua.mutex);
-    return g_state.lua.ownedAppIds.size();
+    return CountConfigured(g_state.lua.ownedAppIds);
 }
 
 std::size_t SpoofedCount() {
     std::shared_lock lock(g_state.lua.mutex);
-    return g_state.lua.spoofedAppIds.size();
+    return CountConfigured(g_state.lua.spoofedAppIds);
 }
 
 std::size_t FamilySharedCount() {
@@ -255,7 +281,7 @@ std::size_t FamilySharedCount() {
     const auto& lua = g_state.lua;
     std::size_t count = 0;
     for (const steam::AppId appId : lua.familySharedAppIds) {
-        if (!lua.bannerFamilyAppIds.count(appId))
+        if (lua.depotKeys.count(appId) > 0 && !lua.bannerFamilyAppIds.count(appId))
             ++count;
     }
     return count;
@@ -263,7 +289,7 @@ std::size_t FamilySharedCount() {
 
 std::size_t BannerFamilyCount() {
     std::shared_lock lock(g_state.lua.mutex);
-    return g_state.lua.bannerFamilyAppIds.size();
+    return CountConfigured(g_state.lua.bannerFamilyAppIds);
 }
 
 std::size_t LibraryAppCount() {
@@ -367,12 +393,7 @@ void RecordDepot(steam::AppId depotId, const std::string& hexKey) {
         it->second = hexKey;
     }
 
-    lua.ownedAppIds.erase(depotId);
-    lua.familySharedAppIds.erase(depotId);
-    lua.bannerFamilyAppIds.erase(depotId);
-    lua.mapDerivedFamilyAppIds.erase(depotId);
-    lua.spoofedAppIds.erase(depotId);
-    lua.familyLenderAppIds.erase(depotId);
+    ClearPerLuaFlags(depotId);
 
     if (!lua.currentFile.empty()) {
         F& c = lua.fileContributions[lua.currentFile];
@@ -440,14 +461,11 @@ void UnloadFile(const std::string& path) {
     for (steam::AppId id : c.libraryApps)
         DecRefAndCleanup(lua.libraryAppIds, lua.libraryRefCount, id, lua.pendingRemovals);
 
-    // Also clean owned/shared/spoofed flags.
+    // Clear per-lua spoof/cosmetic-banner flags only for depots whose
+    // ref-count dropped to zero.
     for (steam::AppId id : c.depots) {
-        lua.ownedAppIds.erase(id);
-        lua.familySharedAppIds.erase(id);
-        lua.bannerFamilyAppIds.erase(id);
-        lua.mapDerivedFamilyAppIds.erase(id);
-        lua.spoofedAppIds.erase(id);
-        lua.familyLenderAppIds.erase(id);
+        if (lua.depotKeys.count(id) == 0)
+            ClearPerLuaFlags(id);
     }
 
     std::size_t depotCount = c.depots.size();
