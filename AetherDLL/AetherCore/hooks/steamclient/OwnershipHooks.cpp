@@ -399,6 +399,8 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
         IsValveFamilyAnswer(app, familyLender),
         out->packageId == 0 && out->freeLicense,
         out->packageId == 0 && !out->freeLicense,
+        ownership::IsDirectNonZeroPackageLicense(result, out->existInPackageNums, out->releaseState, out->packageId,
+                                                 out->borrowed, out->familyShared),
     };
     // Resolving the account reads the registry; a family lender already names
     // the banner owner, and a pass-through needs no owner at all.
@@ -440,13 +442,16 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
         } else if (decision.needsPackage0Unmask) {
             AC_LOG_INFO(kModule,
                         "CheckAppOwnership: app %u answer masked by package 0 (pkg=%u, exist=%u, free=%d, "
-                        "raw_steamId32=%u); deferring classification until root is pruned.",
-                        app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32);
+                        "raw_steamId32=%u, reclaimed_spoof=%d); deferring classification until root is pruned.",
+                        app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
+                        spoofed ? 1 : 0);
             LicenseManager::RequestRemoveAppFromPackage0(app);
         } else {
             AC_LOG_INFO(kModule,
-                        "CheckAppOwnership: app %u classified as owned (pkg=%u, exist=%u, free=%d, raw_steamId32=%u).",
-                        app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32);
+                        "CheckAppOwnership: app %u classified as owned (pkg=%u, exist=%u, free=%d, raw_steamId32=%u, "
+                        "reclaimed_spoof=%d, direct=%d).",
+                        app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
+                        spoofed ? 1 : 0, facts.directSteamLicense ? 1 : 0);
             luadata::MarkOwned(app);
             LicenseManager::RequestRemoveAppFromPackage0(app);
             RecordOwnershipOutcome(app, OwnershipOutcome::LegitOwned);

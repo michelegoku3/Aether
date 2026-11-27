@@ -233,13 +233,44 @@ void OwnershipDecisionTest() {
         CHECK(d.needsPackage0Unmask);
     }
     {
-        // Sticky spoof survives package0Masked until unmasked family flags win.
+        // A non-zero package license with exist >= 1 (paid single sub after
+        // Package 0 strip, or free license) proves ownership; Steam's
+        // kPackageIdInvalid sentinel (0xFFFFFFFF with exist == 0) must never
+        // match or spoofed .lua games disappear as "owned".
+        CHECK(!ac::ownership::IsDirectNonZeroPackageLicense(true, 0, AppReleaseState::Released, 0xFFFFFFFFu, false,
+                                                            false));
+        CHECK(!ac::ownership::IsDirectNonZeroPackageLicense(true, 1, AppReleaseState::Released, 0xFFFFFFFFu, false,
+                                                            false));
+        CHECK(!ac::ownership::IsDirectNonZeroPackageLicense(true, 1, AppReleaseState::Released, 0u, false, false));
+        CHECK(!ac::ownership::IsDirectNonZeroPackageLicense(true, 0, AppReleaseState::Released, 161242u, false, false));
+        CHECK(ac::ownership::IsDirectNonZeroPackageLicense(true, 1, AppReleaseState::Released, 161242u, false, false));
+        CHECK(!ac::ownership::IsDirectNonZeroPackageLicense(true, 1, AppReleaseState::Released, 161242u, false, true));
+
+        OwnershipFacts f = facts(true, 1, AppReleaseState::Released);
+        f.directSteamLicense =
+            ac::ownership::IsDirectNonZeroPackageLicense(true, 1, AppReleaseState::Released, 161242u, false, false);
+        const auto d = DecideOwnership(f);
+        CHECK(d.action == OwnershipAction::PassThrough);
+        CHECK(d.steamOwned);
+        CHECK(!d.steamFamilyShared);
+
+        // Premature spoof (before Steam finished building license state) is
+        // reclaimed once Steam answers with a direct valid package.
+        f.spoofed = true;
+        const auto reclaimed = DecideOwnership(f);
+        CHECK(reclaimed.action == OwnershipAction::PassThrough);
+        CHECK(reclaimed.steamOwned);
+    }
+    {
+        // Premature spoof + package0Masked (exist > 1, pkg == 0, free == false)
+        // unmasks package 0 so Steam reveals the real license instead of
+        // keeping the owned game locked in Spoof.
         OwnershipFacts f = facts(true, 2, AppReleaseState::Released);
         f.spoofed = true;
         f.package0Masked = true;
         const auto d = DecideOwnership(f);
-        CHECK(d.action == OwnershipAction::Spoof);
-        CHECK(!d.needsPackage0Unmask);
+        CHECK(d.action == OwnershipAction::PassThrough);
+        CHECK(d.needsPackage0Unmask);
     }
     {
         // Sticky Valve family license stays PassThrough+family even when package 0

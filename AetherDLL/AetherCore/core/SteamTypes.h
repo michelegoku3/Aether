@@ -14,6 +14,10 @@ namespace ac::steam {
 
 using AppId = std::uint32_t;
 using PackageId = std::uint32_t;
+// CheckAppOwnership leaves packageId at UINT32_MAX when no package in
+// appToLicenses matched (`existInPackageNums == 0`), even if AppInfo reports
+// `releaseState == Released` and `result == true`.
+inline constexpr PackageId kPackageIdInvalid = 0xFFFFFFFFu;
 using HSteamPipe = std::int32_t;
 using HSteamUser = std::int32_t;
 

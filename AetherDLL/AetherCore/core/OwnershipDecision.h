@@ -53,6 +53,11 @@ struct OwnershipFacts {
     // (package 0 sits in appToLicenses alongside another non-free Valve
     // package and overwrote familyShared/borrowed/steamId32 with self).
     bool package0Masked = false;
+    // True when Steam returned a released, non-shared, non-zero real package
+    // license (`existInPackageNums >= 1` and `packageId` neither `0` nor
+    // `kPackageIdInvalid`). Proves genuine ownership even when Package 0 was
+    // stripped or not yet rebuilt into `appToLicenses`.
+    bool directSteamLicense = false;
 };
 
 enum class OwnershipAction {
@@ -69,12 +74,34 @@ struct OwnershipDecision {
     std::uint32_t ownerAccountId = 0; // spoof: value for steamId32
 };
 
-// Steam already provides the game: a released app present in more than one
-// package. The hook uses this before reading the live account, which costs a
-// registry lookup.
+// True when `packageId` identifies an actual Steam sub rather than Package 0 or
+// CheckAppOwnership's no-license sentinel (`kPackageIdInvalid`).
+inline bool IsRealNonZeroPackageId(std::uint32_t packageId) noexcept {
+    return packageId != 0 && packageId != steam::kPackageIdInvalid;
+}
+
+// Steam already provides the game: a released app either directly licensed by a
+// valid non-zero Steam package on the active account, or present in more than
+// one non-Package-0 package. The hook uses this before reading the live
+// account, which costs a registry lookup.
 inline bool IsSteamProvided(const OwnershipFacts& facts) {
-    return facts.hasDepot && facts.steamResult && !facts.freePackage0Only && !facts.package0Masked &&
-           facts.existInPackageNums > 1 && facts.releaseState == steam::AppReleaseState::Released;
+    if (!facts.hasDepot || !facts.steamResult || facts.freePackage0Only || facts.package0Masked ||
+        facts.releaseState != steam::AppReleaseState::Released) {
+        return false;
+    }
+    return facts.directSteamLicense || facts.existInPackageNums > 1;
+}
+
+// True when Steam's raw answer proves a direct non-shared license on the active
+// account via at least one matched package (`existInPackageNums >= 1`) with a
+// valid non-zero package id. Excluding `existInPackageNums == 0` and
+// `kPackageIdInvalid` prevents unowned `.lua` apps from appearing owned while
+// `appToLicenses` has not indexed Package 0 yet.
+inline bool IsDirectNonZeroPackageLicense(bool steamResult, std::uint32_t existInPackageNums,
+                                          steam::AppReleaseState releaseState, std::uint32_t packageId, bool borrowed,
+                                          bool familyShared) noexcept {
+    return steamResult && existInPackageNums >= 1 && releaseState == steam::AppReleaseState::Released &&
+           IsRealNonZeroPackageId(packageId) && !borrowed && !familyShared;
 }
 
 inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
@@ -97,6 +124,31 @@ inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
         return decision;
     }
 
+    // Reclaim a premature spoof classification only when Steam explicitly proves
+    // a real non-Package-0 license (a valid direct package id or a non-free
+    // Valve license masked by Package 0). An unowned Package-0 app reports
+    // packageId == 0 with freeLicense == true (`freePackage0Only`) or
+    // `exist == 0` with `kPackageIdInvalid`, and ambiguous multi-package counts
+    // without `directSteamLicense`/`package0Masked` preserve sticky spoofing.
+    const bool maskedRealLicense = facts.package0Masked && facts.steamResult && facts.existInPackageNums > 1 &&
+                                   facts.releaseState == steam::AppReleaseState::Released;
+    if (facts.spoofed && facts.familyLenderAccountId == 0) {
+        if (maskedRealLicense) {
+            OwnershipDecision decision;
+            decision.action = OwnershipAction::PassThrough;
+            decision.needsPackage0Unmask = true;
+            return decision;
+        }
+        if (facts.directSteamLicense && facts.steamResult && !facts.freePackage0Only && !facts.package0Masked &&
+            facts.releaseState == steam::AppReleaseState::Released) {
+            OwnershipDecision decision;
+            decision.action = OwnershipAction::PassThrough;
+            decision.steamFamilyShared = facts.borrowed || facts.familyShared;
+            decision.steamOwned = !decision.steamFamilyShared;
+            return decision;
+        }
+    }
+
     // Sticky classification wins over Steam's current answer. Once package 0
     // carries the app, Steam reports it as owned; re-classifying it as a real
     // Steam license would lose the spoof or the family banner.
@@ -113,8 +165,7 @@ inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
     // Package 0 overwrites packageId=0, familyShared=0, borrowed=0, and
     // steamId32=self even when a real Valve license exists in appToLicenses.
     // Unmask by stripping the root id from package 0 before classifying owned.
-    if (facts.package0Masked && facts.steamResult && facts.existInPackageNums > 1 &&
-        facts.releaseState == steam::AppReleaseState::Released) {
+    if (maskedRealLicense) {
         OwnershipDecision decision;
         decision.action = OwnershipAction::PassThrough;
         decision.needsPackage0Unmask = true;
@@ -154,8 +205,8 @@ inline std::uint32_t ResolveObservedFamilyLender(bool steamReportedFamily, std::
 inline bool IsDirectlyLicensedByActiveAccount(bool steamResult, std::uint32_t existInPackageNums,
                                               steam::AppReleaseState releaseState, std::uint32_t packageId,
                                               bool borrowed, bool familyShared, bool freeLicense) {
-    return steamResult && releaseState == steam::AppReleaseState::Released && packageId != 0 && !borrowed &&
-           !familyShared && (existInPackageNums > 1 || freeLicense);
+    return steamResult && existInPackageNums >= 1 && releaseState == steam::AppReleaseState::Released &&
+           IsRealNonZeroPackageId(packageId) && !borrowed && !familyShared && (existInPackageNums > 1 || freeLicense);
 }
 
 } // namespace ac::ownership
