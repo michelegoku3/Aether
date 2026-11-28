@@ -229,6 +229,8 @@ struct DepotHostConfig {
 struct HostFilterContext {
     std::string_view hostOs = "windows";
     std::string_view hostRealm = "steamglobal";
+    std::string_view steamLanguage;
+    std::string_view windowsLanguage;
     bool hostIs64Bit = true;
     bool hostIsArm = false;
     bool hostIsSteamDeck = false;
@@ -241,6 +243,13 @@ struct HostFilterContext {
     // Steam already selected the client's configured language depot, so extra
     // `config/language` depots in the `.lua` must not be forced in.
     bool dropUnplannedLanguageDepots = false;
+    // True when Steam returned 0 own rows for a not-installed app: keep only
+    // depots matching Steam/Windows language (or English fallback if neither
+    // matches any host-compatible candidate depot). Never set for ACF installs.
+    bool filterLanguageByHost = false;
+    // Set when `filterLanguageByHost` is active and no host-compatible depot
+    // matched `steamLanguage` or `windowsLanguage`.
+    bool useEnglishLanguageFallback = false;
 };
 
 enum class DepotRejectReason {
@@ -252,6 +261,7 @@ enum class DepotRejectReason {
     WrongRealm,
     LowViolence,
     UnplannedLanguage,
+    WrongLanguage,
 };
 
 constexpr const char* DepotRejectReasonText(DepotRejectReason reason) noexcept {
@@ -272,14 +282,77 @@ constexpr const char* DepotRejectReasonText(DepotRejectReason reason) noexcept {
         return "low_violence";
     case DepotRejectReason::UnplannedLanguage:
         return "unplanned_language";
+    case DepotRejectReason::WrongLanguage:
+        return "wrong_language";
     }
     return "unknown";
 }
 
-// Evaluates whether a candidate depot applies to this host given its AppInfo
-// config and the surrounding plan context.
-constexpr DepotRejectReason CheckDepotEligibility(const DepotHostConfig& depot,
-                                                  const HostFilterContext& host) noexcept {
+// Maps a Windows BCP-47 UI locale (e.g. "it-IT", "pt-BR", "zh-Hans-CN",
+// "es-419") to Steam's `config/language` token, or "" when unrecognized.
+constexpr std::string_view MapWindowsLocaleToSteamLanguage(std::string_view locale) noexcept {
+    const std::string_view trimmed = TrimAsciiView(locale);
+    if (trimmed.empty())
+        return {};
+
+    // Normalize separators locally so "ja_JP" and "ja-JP" match identically.
+    auto splitNext = [&](std::size_t& pos) -> std::string_view {
+        while (pos < trimmed.size() && (trimmed[pos] == '-' || trimmed[pos] == '_'))
+            ++pos;
+        const std::size_t start = pos;
+        while (pos < trimmed.size() && trimmed[pos] != '-' && trimmed[pos] != '_')
+            ++pos;
+        return trimmed.substr(start, pos - start);
+    };
+
+    std::size_t cursor = 0;
+    const std::string_view primary = splitNext(cursor);
+    const std::string_view sub1 = splitNext(cursor);
+    const std::string_view sub2 = splitNext(cursor);
+
+    if (EqualsAsciiIgnoreCase(primary, "zh")) {
+        if (EqualsAsciiIgnoreCase(sub1, "hant") || EqualsAsciiIgnoreCase(sub1, "tw") ||
+            EqualsAsciiIgnoreCase(sub1, "hk") || EqualsAsciiIgnoreCase(sub1, "mo") ||
+            EqualsAsciiIgnoreCase(sub2, "tw") || EqualsAsciiIgnoreCase(sub2, "hk") ||
+            EqualsAsciiIgnoreCase(sub2, "mo")) {
+            return "tchinese";
+        }
+        return "schinese";
+    }
+    if (EqualsAsciiIgnoreCase(primary, "pt")) {
+        return (EqualsAsciiIgnoreCase(sub1, "br") || EqualsAsciiIgnoreCase(sub2, "br")) ? "brazilian" : "portuguese";
+    }
+    if (EqualsAsciiIgnoreCase(primary, "es")) {
+        constexpr std::string_view kLatamRegions[] = {"419", "mx", "ar", "cl", "co", "pe", "ve", "uy", "ec", "gt"};
+        for (const auto region : kLatamRegions) {
+            if (EqualsAsciiIgnoreCase(sub1, region) || EqualsAsciiIgnoreCase(sub2, region))
+                return "latam";
+        }
+        return "spanish";
+    }
+    if (EqualsAsciiIgnoreCase(primary, "nb") || EqualsAsciiIgnoreCase(primary, "nn"))
+        return "norwegian";
+
+    struct PrimaryMap {
+        std::string_view bcp;
+        std::string_view steam;
+    };
+    constexpr PrimaryMap kTable[] = {
+        {"ar", "arabic"},     {"bg", "bulgarian"}, {"cs", "czech"},     {"da", "danish"},     {"de", "german"},
+        {"el", "greek"},      {"en", "english"},   {"fi", "finnish"},   {"fr", "french"},     {"hu", "hungarian"},
+        {"id", "indonesian"}, {"it", "italian"},   {"ja", "japanese"},  {"ko", "koreana"},    {"nl", "dutch"},
+        {"no", "norwegian"},  {"pl", "polish"},    {"ro", "romanian"},  {"ru", "russian"},    {"sv", "swedish"},
+        {"th", "thai"},       {"tr", "turkish"},   {"uk", "ukrainian"}, {"vi", "vietnamese"},
+    };
+    for (const auto& entry : kTable) {
+        if (EqualsAsciiIgnoreCase(primary, entry.bcp))
+            return entry.steam;
+    }
+    return {};
+}
+
+constexpr DepotRejectReason CheckNonLanguageEligibility(const DepotHostConfig& depot,
+                                                        const HostFilterContext& host) noexcept {
     if (!OsListAllowsHost(depot.osList, host.hostOs))
         return DepotRejectReason::WrongOs;
     if (!RealmAllowsHost(depot.realm, host.hostRealm))
@@ -296,8 +369,57 @@ constexpr DepotRejectReason CheckDepotEligibility(const DepotHostConfig& depot,
     } else if (Is64BitArch(depot.osArch)) {
         return DepotRejectReason::WrongArch;
     }
-    if (host.dropUnplannedLanguageDepots && !TrimAsciiView(depot.language).empty())
+    return DepotRejectReason::Keep;
+}
+
+constexpr bool LanguageMatchesConfigured(std::string_view depotLang, std::string_view configuredLang) noexcept {
+    const std::string_view cfg = TrimAsciiView(configuredLang);
+    return !cfg.empty() && ListAllowsValue(depotLang, cfg);
+}
+
+// True when at least one host-compatible candidate depot matches either the
+// Steam client language or the Windows UI language.
+inline bool HasPreferredLanguageDepot(const std::vector<DepotHostConfig>& candidates,
+                                      const HostFilterContext& host) noexcept {
+    const bool hasSteam = !TrimAsciiView(host.steamLanguage).empty();
+    const bool hasWindows = !TrimAsciiView(host.windowsLanguage).empty();
+    if (!hasSteam && !hasWindows)
+        return false;
+    for (const DepotHostConfig& depot : candidates) {
+        if (CheckNonLanguageEligibility(depot, host) != DepotRejectReason::Keep)
+            continue;
+        if (TrimAsciiView(depot.language).empty())
+            continue;
+        if (LanguageMatchesConfigured(depot.language, host.steamLanguage) ||
+            LanguageMatchesConfigured(depot.language, host.windowsLanguage)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Evaluates whether a candidate depot applies to this host given its AppInfo
+// config and the surrounding plan context.
+constexpr DepotRejectReason CheckDepotEligibility(const DepotHostConfig& depot,
+                                                  const HostFilterContext& host) noexcept {
+    const DepotRejectReason baseReason = CheckNonLanguageEligibility(depot, host);
+    if (baseReason != DepotRejectReason::Keep)
+        return baseReason;
+
+    const std::string_view lang = TrimAsciiView(depot.language);
+    if (lang.empty())
+        return DepotRejectReason::Keep;
+
+    if (host.dropUnplannedLanguageDepots)
         return DepotRejectReason::UnplannedLanguage;
+
+    if (host.filterLanguageByHost) {
+        const bool matchSteam = LanguageMatchesConfigured(lang, host.steamLanguage);
+        const bool matchWindows = LanguageMatchesConfigured(lang, host.windowsLanguage);
+        const bool matchFallback = host.useEnglishLanguageFallback && ListAllowsValue(lang, "english");
+        if (!matchSteam && !matchWindows && !matchFallback)
+            return DepotRejectReason::WrongLanguage;
+    }
     return DepotRejectReason::Keep;
 }
 

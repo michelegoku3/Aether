@@ -524,20 +524,31 @@ instead of skipping the new donor as "already tried". Probe requests are paced
   them.
 * Depot platform and variant filter: a `.lua` lists every depot the store has,
   and a depot's AppInfo entry names the host constraints under
-  `depots/<id>/config/*` (`oslist`, `osarch`, `steamdeck`, `language`).
-  Incompatible siblings can overwrite shared root files (such as a 32-bit
-  `UnityPlayer.dll` overwriting a 64-bit build in RimWorld) or double install
-  size (such as a Steam Deck depot on desktop Windows). Before Aether appends
-  rows from either source, each candidate is checked through
-  `gamename::ReadDepotHostFields` and `policy::CheckDepotEligibility`:
+  `depots/<id>/config/*` (`oslist`, `osarch`, `oscpu`, `steamdeck`, `realm`,
+  `lowviolence`, `language`). Incompatible siblings can overwrite shared root
+  files (such as a 32-bit `UnityPlayer.dll` overwriting a 64-bit build in
+  RimWorld, or a `steamchina` depot overwriting Wallpaper Engine assets) or
+  double install size (such as a Steam Deck depot or every language pack on
+  desktop Windows). Before Aether appends rows from either source, each
+  candidate is checked through `gamename::ReadDepotHostFields` and
+  `policy::CheckDepotEligibility`:
   - `oslist` must allow `"windows"` (absent/empty is unrestricted).
+  - `realm` must match the active client realm (`"steamglobal"` by default, or
+    `"steamchina"` when `-steamchina`/`-perfectworld` is passed; absent/empty is
+    unrestricted).
+  - `lowviolence` truthy depots are dropped unless `-lowviolence` is active.
   - `steamdeck` truthy depots are dropped on non-SteamDeck hosts.
+  - `oscpu` rejects explicit ARM tokens (`"arm"`, `"arm64"`, `"aarch64"`,
+    `"arm64ec"`) on non-ARM hosts (unknown tokens stay fail-open).
   - `osarch` `"32"` depots are dropped on x64 hosts when Steam's own rows or
     the candidate set carry at least one `"64"` sibling (keeping 32-bit-only
     legacy games working).
-  - `language` depots are dropped for not-installed apps when Steam already
-    planned own rows (`own > 0`) for the client's configured language, never for
-    ACF-recorded installs.
+  - `language` depots are never dropped for ACF-recorded installs. For
+    not-installed apps: when Steam already planned own rows (`own > 0`), extra
+    `language` depots omitted by Steam are dropped; when Steam returned `own ==
+    0`, `language` depots matching Steam's configured language (`HKCU\Software\Valve\Steam\Language`)
+    or the Windows UI language (`GetUserPreferredUILanguages`) are kept, falling
+    back to `"english"` if no host-compatible depot matches either.
   Missing AppInfo probes fail open so missing metadata never removes content.
   Steam's own rows are never filtered, and the client removes any depot its
   stored plan no longer carries — files owned by a remaining depot stay.
