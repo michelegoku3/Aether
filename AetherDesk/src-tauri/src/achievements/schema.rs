@@ -16,6 +16,13 @@ pub enum SchemaSource {
     AetherBackup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatValueKind {
+    Int,
+    Float,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressStatSchema {
@@ -48,6 +55,7 @@ pub struct ParsedSchema {
     pub source_path: PathBuf,
     pub achievement_buckets: BTreeSet<u32>,
     pub stat_buckets: BTreeMap<String, u32>,
+    pub stat_types: BTreeMap<u32, StatValueKind>,
     pub achievements: Vec<SchemaAchievement>,
 }
 
@@ -140,6 +148,19 @@ fn resolve_app_root(root: &KvDict, app_id: u32) -> Option<&KvDict> {
     })
 }
 
+fn parse_stat_value_kind(bucket_dict: &KvDict) -> Option<StatValueKind> {
+    match bucket_dict.get_ci("type") {
+        Some(KvValue::Str(s)) => match s.trim().to_ascii_uppercase().as_str() {
+            "INT" | "1" => Some(StatValueKind::Int),
+            "FLOAT" | "AVGRATE" | "2" | "3" => Some(StatValueKind::Float),
+            _ => None,
+        },
+        Some(KvValue::Int32(1)) => Some(StatValueKind::Int),
+        Some(KvValue::Int32(2 | 3)) => Some(StatValueKind::Float),
+        _ => None,
+    }
+}
+
 fn parse_progress_stat(
     bit_dict: &KvDict,
     stat_buckets: &BTreeMap<String, u32>,
@@ -187,11 +208,12 @@ pub fn parse_schema_bytes(
         .map(ToString::to_string);
 
     let mut stat_buckets = BTreeMap::new();
+    let mut stat_types = BTreeMap::new();
     let mut achievement_buckets = BTreeSet::new();
     let mut achievements = Vec::new();
 
     if let Some(stats_dict) = app_dict.get_dict("stats") {
-        // First pass: register stat bucket names so `progress.value.operand1` resolves regardless of order.
+        // First pass: register stat bucket names and types so `progress.value.operand1` resolves regardless of order.
         for (bucket_key, bucket_val) in &stats_dict.entries {
             let Ok(bucket_id) = bucket_key.parse::<u32>() else {
                 continue;
@@ -202,6 +224,11 @@ pub fn parse_schema_bytes(
             if let Some(stat_name) = value_as_str(bucket_dict.get_ci("name")) {
                 if !stat_name.is_empty() {
                     stat_buckets.insert(stat_name.to_string(), bucket_id);
+                }
+            }
+            if bucket_dict.get_dict("bits").is_none() {
+                if let Some(kind) = parse_stat_value_kind(bucket_dict) {
+                    stat_types.insert(bucket_id, kind);
                 }
             }
         }
@@ -281,6 +308,7 @@ pub fn parse_schema_bytes(
         source_path,
         achievement_buckets,
         stat_buckets,
+        stat_types,
         achievements,
     })
 }
@@ -311,7 +339,7 @@ pub fn load_schema_for_app(
                             .count();
                         crate::desk_log_info!(
                             "achievements",
-                            "Schema loaded app_id={} source={:?} path={} version={} count={} buckets={} hidden={} counters={}",
+                            "Schema loaded app_id={} source={:?} path={} version={} count={} buckets={} hidden={} counters={} stat_types={}",
                             app_id,
                             source,
                             path.display(),
@@ -319,7 +347,8 @@ pub fn load_schema_for_app(
                             parsed.achievements.len(),
                             parsed.achievement_buckets.len(),
                             hidden_count,
-                            counter_count
+                            counter_count,
+                            parsed.stat_types.len()
                         );
                         return Ok(parsed);
                     }
@@ -689,5 +718,80 @@ mod tests {
         let err = load_schema_for_app(tmp.path(), &tmp.path().join("data"), 294100)
             .expect_err("missing schema must error");
         assert!(err.ends_with("if the game has achievements."));
+    }
+
+    #[test]
+    fn parses_stat_value_kinds_from_string_and_int_type_tags() {
+        let doc = KvDocument {
+            root: KvDict {
+                entries: vec![(
+                    "383980".to_string(),
+                    kv_dict(vec![(
+                        "stats",
+                        kv_dict(vec![
+                            (
+                                "1",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("TUTORIALS".to_string())),
+                                    ("type", KvValue::Str("INT".to_string())),
+                                ]),
+                            ),
+                            (
+                                "2",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("DISTANCE".to_string())),
+                                    ("type", KvValue::Str("FLOAT".to_string())),
+                                ]),
+                            ),
+                            (
+                                "3",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("PACE".to_string())),
+                                    ("type", KvValue::Str("AVGRATE".to_string())),
+                                ]),
+                            ),
+                            (
+                                "4",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("LEGACY_INT".to_string())),
+                                    ("type", KvValue::Int32(1)),
+                                ]),
+                            ),
+                            (
+                                "5",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("LEGACY_FLOAT".to_string())),
+                                    ("type", KvValue::Int32(2)),
+                                ]),
+                            ),
+                            (
+                                "6",
+                                kv_dict(vec![
+                                    ("name", KvValue::Str("LEGACY_AVG".to_string())),
+                                    ("type", KvValue::Int32(3)),
+                                ]),
+                            ),
+                        ]),
+                    )]),
+                )],
+            },
+            has_outer_end: true,
+        };
+
+        let bytes = serialize_binary(&doc);
+        let parsed = parse_schema_bytes(
+            383980,
+            &bytes,
+            SchemaSource::SteamCache,
+            PathBuf::from("UserGameStatsSchema_383980.bin"),
+        )
+        .expect("schema must parse");
+
+        assert_eq!(parsed.stat_types.get(&1), Some(&StatValueKind::Int));
+        assert_eq!(parsed.stat_types.get(&2), Some(&StatValueKind::Float));
+        assert_eq!(parsed.stat_types.get(&3), Some(&StatValueKind::Float));
+        assert_eq!(parsed.stat_types.get(&4), Some(&StatValueKind::Int));
+        assert_eq!(parsed.stat_types.get(&5), Some(&StatValueKind::Float));
+        assert_eq!(parsed.stat_types.get(&6), Some(&StatValueKind::Float));
     }
 }
