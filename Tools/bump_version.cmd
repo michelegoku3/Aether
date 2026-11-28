@@ -7,6 +7,8 @@ cd /d "%~dp0.."
 echo.
 echo   Aether version bump
 echo   -------------------
+echo   Rewrites the version files, then offers to commit, tag and push.
+echo.
 echo   1^) AetherDesk
 echo   2^) AetherDLL
 echo   0^) Exit

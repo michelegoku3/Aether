@@ -207,12 +207,24 @@ the ZIP download, extraction (which locates the app root inside the archive),
    from `AetherDesk/src-tauri/tauri.conf.json`; the script keeps the other
    copies in sync.
 
+   The script can also cut the release. It asks `Commit and push the release?`
+   and then whether the tag belongs to the test channel;
+   `Tools/bump_version.ps1` takes `-Push`, `-Test` and `-Yes` for the same
+   choices without a prompt, and `-Commit` to stop after the commit. It refuses
+   to continue when the tree is dirty, the branch is not `main`, `main` differs
+   from `origin/main`, the version does not increase or the tag already exists.
+   The commit is a single line (`desk: from 1.5.2 to 1.6.0`) and the tag is
+   `desk-<version>` or `dll-<version>`, prefixed with `t` on the test channel.
+
 2. Build from the repository root with `build_desk.cmd`. It writes the portable
    folder and the ZIP beside it, named after `tauri.conf.json`:
    `AetherDesk/build/portable/AetherDesk-<version>.zip`.
 
-3. Publish the prerelease. The tag carries the test prefix; the asset keeps the
-   name the build gave it:
+3. Publish the test release. A `tdesk-<version>` tag pushed by the script
+   already started the workflow: approve the `release-desk` environment and the
+   draft becomes the test release, with the ZIP the workflow built. When you
+   build locally instead, create the release yourself; the tag carries the test
+   prefix and the asset keeps the name the build gave it:
 
    ```powershell
    $v   = "1.4.4"

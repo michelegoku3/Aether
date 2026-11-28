@@ -76,6 +76,7 @@ the code that implements it and the check that proves it.
 | Touch presence, online or UCO2/OFME | `docs/shared_contracts.md` §7.1 | `online/`, `AetherCore/hooks/aetheronline/` | `npm run verify` + `build_dll.cmd` |
 | Work on Workshop manifests | `docs/shared_contracts.md` §1, §4 | `commands/workshop.rs`, `core/hubcap_update_monitor/` | `cargo test` |
 | A build or lint gate fails | `docs/quality-gates.md` | the configuration named in the failing step | the failing command |
+| Cut a release or bump a version | `docs/updater-testing.md` | `Tools/bump_version.ps1` | `Tools/bump_version.ps1` with `-DryRun` |
 | Make DLL builds fast | `AetherDLL/docs/quick-build.md` | `Tools/sync_aetherdll.cmd`, `Tools/regen_proto.cmd` | `build_dll.cmd` |
 | A term or log line is unclear | `docs/glossary.md` | — | — |
 | Find any document | `docs/INDEX.md` | — | `npm run check:docs` |
