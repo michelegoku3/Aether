@@ -320,8 +320,9 @@ void Drops32BitDepotWhen64BitSiblingExists() {
     ctx.has64BitDepot = true;
     CHECK(Is64BitArch(" 64 "));
     CHECK(Is32BitArch("32"));
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", ""}, ctx) == DepotRejectReason::Keep);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::WrongArch);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64"}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) ==
+          DepotRejectReason::WrongArch);
     CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongArch)) == "wrong_arch");
 }
 
@@ -329,37 +330,43 @@ void Keeps32BitDepotWhenNo64BitSiblingExists() {
     HostFilterContext ctx;
     ctx.hostIs64Bit = true;
     ctx.has64BitDepot = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) == DepotRejectReason::Keep);
 }
 
 void Drops64BitDepotOn32BitHost() {
     HostFilterContext ctx;
     ctx.hostIs64Bit = false;
     ctx.has64BitDepot = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", ""}, ctx) == DepotRejectReason::WrongArch);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64"}, ctx) ==
+          DepotRejectReason::WrongArch);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) == DepotRejectReason::Keep);
 }
 
 void DropsSteamDeckOnlyDepotOnDesktop() {
     HostFilterContext ctx;
     ctx.hostIsSteamDeck = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "1", ""}, ctx) == DepotRejectReason::SteamDeckOnly);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"", "", "true", ""}, ctx) == DepotRejectReason::SteamDeckOnly);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "0", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "1"}, ctx) ==
+          DepotRejectReason::SteamDeckOnly);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.steamDeck = "true"}, ctx) == DepotRejectReason::SteamDeckOnly);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "0"}, ctx) ==
+          DepotRejectReason::Keep);
 
     ctx.hostIsSteamDeck = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "1", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "1"}, ctx) ==
+          DepotRejectReason::Keep);
 }
 
 void DropsUnplannedLanguageDepotOnlyWhenRequested() {
     HostFilterContext ctx;
     ctx.dropUnplannedLanguageDepots = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "french"}, ctx) ==
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "french"}, ctx) ==
           DepotRejectReason::UnplannedLanguage);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "   "}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "   "}, ctx) ==
+          DepotRejectReason::Keep);
 
     ctx.dropUnplannedLanguageDepots = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "french"}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "french"}, ctx) ==
+          DepotRejectReason::Keep);
 }
 
 void MissingAppInfoFieldsStayFailOpen() {
@@ -368,6 +375,79 @@ void MissingAppInfoFieldsStayFailOpen() {
     ctx.has64BitDepot = true;
     ctx.dropUnplannedLanguageDepots = true;
     CHECK(CheckDepotEligibility(DepotHostConfig{}, ctx) == DepotRejectReason::Keep);
+}
+
+void DropsSteamChinaAndOtherNonMatchingRealmDepots() {
+    HostFilterContext ctx;
+    ctx.hostRealm = "steamglobal";
+
+    DepotHostConfig chinaDepot;
+    chinaDepot.osList = "windows";
+    chinaDepot.realm = "steamchina";
+    CHECK(CheckDepotEligibility(chinaDepot, ctx) == DepotRejectReason::WrongRealm);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongRealm)) == "wrong_realm");
+
+    DepotHostConfig globalDepot;
+    globalDepot.realm = "SteamGlobal";
+    CHECK(CheckDepotEligibility(globalDepot, ctx) == DepotRejectReason::Keep);
+
+    // Comma-separated realm lists match whole tokens case-insensitively.
+    DepotHostConfig sharedDepot;
+    sharedDepot.realm = "steamchina, steamglobal";
+    CHECK(CheckDepotEligibility(sharedDepot, ctx) == DepotRejectReason::Keep);
+
+    // Steam China host accepts steamchina and drops steamglobal-only.
+    ctx.hostRealm = "steamchina";
+    CHECK(CheckDepotEligibility(chinaDepot, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(globalDepot, ctx) == DepotRejectReason::WrongRealm);
+}
+
+void DropsLowViolenceDepotsUnlessHostRequestsThem() {
+    HostFilterContext ctx;
+    ctx.hostAllowLowViolence = false;
+
+    DepotHostConfig lvDepot;
+    lvDepot.osList = "windows";
+    lvDepot.lowViolence = "1";
+    CHECK(CheckDepotEligibility(lvDepot, ctx) == DepotRejectReason::LowViolence);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::LowViolence)) == "low_violence");
+
+    DepotHostConfig nonLvDepot;
+    nonLvDepot.lowViolence = "0";
+    CHECK(CheckDepotEligibility(nonLvDepot, ctx) == DepotRejectReason::Keep);
+
+    ctx.hostAllowLowViolence = true;
+    CHECK(CheckDepotEligibility(lvDepot, ctx) == DepotRejectReason::Keep);
+}
+
+void DropsArmCpuDepotsOnX64AndKeepsCompatibleOnes() {
+    HostFilterContext ctx;
+    ctx.hostIs64Bit = true;
+    ctx.hostIsArm = false;
+
+    DepotHostConfig armDepot;
+    armDepot.osArch = "64";
+    armDepot.osCpu = "arm64";
+    CHECK(CheckDepotEligibility(armDepot, ctx) == DepotRejectReason::WrongCpu);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongCpu)) == "wrong_cpu");
+
+    DepotHostConfig arm32Depot;
+    arm32Depot.osCpu = "aarch64";
+    CHECK(CheckDepotEligibility(arm32Depot, ctx) == DepotRejectReason::WrongCpu);
+
+    DepotHostConfig x64Depot;
+    x64Depot.osArch = "64";
+    x64Depot.osCpu = "amd64";
+    CHECK(CheckDepotEligibility(x64Depot, ctx) == DepotRejectReason::Keep);
+
+    DepotHostConfig x86_64Depot;
+    x86_64Depot.osCpu = "x86_64";
+    CHECK(CheckDepotEligibility(x86_64Depot, ctx) == DepotRejectReason::Keep);
+
+    // ARM64 host rejects x64-only CPU restriction and allows arm64.
+    ctx.hostIsArm = true;
+    CHECK(CheckDepotEligibility(armDepot, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(x64Depot, ctx) == DepotRejectReason::WrongCpu);
 }
 
 // --- Public target for an unpinned depot -----------------------------------
@@ -458,6 +538,9 @@ void DepotPlanTest() {
     DropsSteamDeckOnlyDepotOnDesktop();
     DropsUnplannedLanguageDepotOnlyWhenRequested();
     MissingAppInfoFieldsStayFailOpen();
+    DropsSteamChinaAndOtherNonMatchingRealmDepots();
+    DropsLowViolenceDepotsUnlessHostRequestsThem();
+    DropsArmCpuDepotsOnX64AndKeepsCompatibleOnes();
     LeavesARealFamilyShareToSteam();
     PlansAnUnpinnedInstalledOnlyRowAtThePublicBuild();
     LeavesAPinnedRowAlone();

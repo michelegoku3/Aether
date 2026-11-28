@@ -302,11 +302,29 @@ std::vector<policy::RecordedDepot> RecordedDepots(AppId app) {
     return recorded;
 }
 
+bool CommandLineContainsSwitch(std::string_view flag) {
+    const wchar_t* cmdW = GetCommandLineW();
+    if (!cmdW || !*cmdW)
+        return false;
+    std::string lower;
+    for (const wchar_t* p = cmdW; *p; ++p)
+        lower.push_back(policy::FoldAscii(static_cast<char>(*p <= 0x7F ? *p : '?')));
+    return lower.find(flag) != std::string::npos;
+}
+
 bool HostIsSteamDeck() {
     char buf[8] = {};
     const DWORD len = GetEnvironmentVariableA("SteamDeck", buf, sizeof(buf));
     return len > 0 && policy::IsTruthyConfigFlag(std::string_view(buf, len));
 }
+
+std::string_view HostRealm() {
+    if (CommandLineContainsSwitch("-steamchina") || CommandLineContainsSwitch("-perfectworld"))
+        return "steamchina";
+    return "steamglobal";
+}
+
+bool HostAllowLowViolence() { return CommandLineContainsSwitch("-lowviolence"); }
 
 void AppendFormattedRows(std::ostringstream& os, const CUtlVector<DepotEntry>* vec,
                          const std::vector<policy::RecordedDepot>* recorded) {
@@ -533,12 +551,19 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
 
     policy::HostFilterContext filterCtx;
     filterCtx.hostOs = "windows";
+    filterCtx.hostRealm = HostRealm();
 #if defined(_WIN64)
     filterCtx.hostIs64Bit = true;
 #else
     filterCtx.hostIs64Bit = false;
 #endif
+#if defined(_M_ARM64)
+    filterCtx.hostIsArm = true;
+#else
+    filterCtx.hostIsArm = false;
+#endif
     filterCtx.hostIsSteamDeck = HostIsSteamDeck();
+    filterCtx.hostAllowLowViolence = HostAllowLowViolence();
     filterCtx.has64BitDepot = has64BitDepot;
     // Only drop unrequested language depots when Steam already planned >= 1 own
     // row for a not-installed app (never drop an installed language pack in ACF).
@@ -553,7 +578,8 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     std::vector<ExcludedDepotLog> excluded;
     keptRows.reserve(rows.size());
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        const policy::DepotHostConfig cfg{rowFields[i].osList, rowFields[i].osArch, rowFields[i].steamDeck,
+        const policy::DepotHostConfig cfg{rowFields[i].osList,    rowFields[i].osArch, rowFields[i].osCpu,
+                                          rowFields[i].steamDeck, rowFields[i].realm,  rowFields[i].lowViolence,
                                           rowFields[i].language};
         const policy::DepotRejectReason reason = policy::CheckDepotEligibility(cfg, filterCtx);
         if (reason == policy::DepotRejectReason::Keep) {
@@ -570,15 +596,20 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             if (i)
                 os << ", ";
             os << excluded[i].depotId << ':' << policy::DepotRejectReasonText(excluded[i].reason) << "(os='"
-               << excluded[i].fields.osList << "',arch='" << excluded[i].fields.osArch << "',deck='"
-               << excluded[i].fields.steamDeck << "',lang='" << excluded[i].fields.language << "')";
+               << excluded[i].fields.osList << "',arch='" << excluded[i].fields.osArch << "',cpu='"
+               << excluded[i].fields.osCpu << "',deck='" << excluded[i].fields.steamDeck << "',realm='"
+               << excluded[i].fields.realm << "',lv='" << excluded[i].fields.lowViolence << "',lang='"
+               << excluded[i].fields.language << "')";
         }
         os << ']';
         AC_LOG_INFO_ONCE(
             kModule,
-            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u has64=%d deck_host=%d): %s.", app,
-            excluded.size(), sourceLabel, steamOwnCount, filterCtx.has64BitDepot ? 1 : 0,
-            filterCtx.hostIsSteamDeck ? 1 : 0, os.str().c_str());
+            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u has64=%d arm_host=%d deck_host=%d "
+            "realm_host=%.*s lv_host=%d): %s.",
+            app, excluded.size(), sourceLabel, steamOwnCount, filterCtx.has64BitDepot ? 1 : 0,
+            filterCtx.hostIsArm ? 1 : 0, filterCtx.hostIsSteamDeck ? 1 : 0,
+            static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
+            filterCtx.hostAllowLowViolence ? 1 : 0, os.str().c_str());
     }
     if (rows.empty()) {
         if (!excluded.empty()) {
