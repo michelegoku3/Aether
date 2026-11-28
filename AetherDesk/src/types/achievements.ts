@@ -46,6 +46,7 @@ export type GameAchievementsSnapshot = {
   schemaVersion: number;
   schemaSource: SchemaSource;
   luaManaged: boolean;
+  saveWarningDismissed: boolean;
   accountId: number;
   accounts: AchievementAccountOption[];
   unlockedCount: number;

@@ -69,6 +69,77 @@ const stripErrorCode = (raw: string): { code: string | null; text: string } => {
   return { code: null, text: raw };
 };
 
+const SAVE_WARNING_DELAY_S = 10;
+
+/**
+ * 10-second non-skippable warning shown before committing achievement changes,
+ * alerting the user that edits on owned/shared games sync to Steam servers
+ * permanently and that bulk unlocks are discouraged.
+ */
+const SaveAchievementsConfirmModal = ({
+  onConfirm,
+  onCancel,
+}: {
+  onConfirm: (dontShowAgain: boolean) => void;
+  onCancel: () => void;
+}) => {
+  const [remaining, setRemaining] = useState(SAVE_WARNING_DELAY_S);
+  const [dontShowAgain, setDontShowAgain] = useState(false);
+
+  useEffect(() => {
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => setRemaining((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [remaining]);
+
+  return (
+    <ModalShell
+      title="Confirm achievement changes"
+      onClose={onCancel}
+      closeOnOverlayClick={false}
+      closeOnEscape={false}
+      containerClassName="uninstall-modal"
+      bodyClassName="uninstall-modal-body"
+    >
+      <p className="uninstall-modal-lead">Saving achievements on an owned game syncs directly to Steam.</p>
+      <p className="uninstall-modal-copy">
+        If you own this game (or play it via Steam Family), these achievements will be saved to Steam servers, will
+        appear on your profile, and might not be changeable anymore.
+      </p>
+      <p className="uninstall-modal-copy">
+        Unlocking all achievements at once is discouraged to avoid drawing unwanted attention.
+      </p>
+
+      <div className="uninstall-option-card">
+        <label className="uninstall-userdata-row">
+          <span className="uninstall-userdata-text">Don&apos;t show up again</span>
+          <input
+            type="checkbox"
+            className="crack-checkbox-input"
+            checked={dontShowAgain}
+            onChange={(e) => setDontShowAgain(e.target.checked)}
+          />
+          <span className="crack-checkbox-box" aria-hidden="true" />
+        </label>
+      </div>
+
+      <div className="uninstall-modal-actions">
+        <button
+          type="button"
+          className="uninstall-btn uninstall-btn-danger"
+          disabled={remaining > 0}
+          onClick={() => onConfirm(dontShowAgain)}
+        >
+          {remaining > 0 ? `Edit anyway (${remaining})` : 'Edit anyway'}
+        </button>
+        <button type="button" className="uninstall-btn uninstall-btn-secondary" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </ModalShell>
+  );
+};
+
 export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: AchievementsModalProps) => {
   const [snapshot, setSnapshot] = useState<GameAchievementsSnapshot | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<number | undefined>(undefined);
@@ -80,6 +151,8 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmSaveWarning, setConfirmSaveWarning] = useState(false);
+  const [sessionDismissedWarning, setSessionDismissedWarning] = useState(false);
   const [confirmSteamClose, setConfirmSteamClose] = useState(false);
 
   const load = useCallback(
@@ -96,6 +169,8 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
         setSelectedAccountId(data.accountId);
         setPending({});
         setBulkAction(null);
+        setConfirmSaveWarning(false);
+        setConfirmSteamClose(false);
       } catch (err: unknown) {
         setSnapshot(null);
         setError(toErrorMessage(err));
@@ -245,6 +320,31 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
     }
   };
 
+  const handleSaveClick = () => {
+    if (!snapshot || edits.length === 0 || saving) return;
+    if (snapshot.saveWarningDismissed || sessionDismissedWarning) {
+      void commitSave(false);
+    } else {
+      setConfirmSaveWarning(true);
+    }
+  };
+
+  const handleConfirmSaveWarning = async (dontShowAgain: boolean) => {
+    setConfirmSaveWarning(false);
+    if (dontShowAgain) {
+      setSessionDismissedWarning(true);
+      setSnapshot((prev) => (prev ? { ...prev, saveWarningDismissed: true } : prev));
+      setSaving(true);
+      try {
+        // Persist before saving achievements so the post-save load() reads the updated flag.
+        await invoke('dismiss_achievements_save_warning');
+      } catch {
+        // Best-effort persistence: sessionDismissedWarning already keeps this session quiet.
+      }
+    }
+    await commitSave(false);
+  };
+
   const renderAchievementRow = (item: AchievementItemView) => {
     const effectiveUnlocked = pending[item.id] ?? item.unlocked;
     const isModified = pending[item.id] !== undefined && pending[item.id] !== item.unlocked;
@@ -262,13 +362,19 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
       ? 'Details for this hidden achievement stay veiled until unlocked or revealed.'
       : item.description || item.apiName;
 
+    const displayCurrent = item.progress
+      ? isModified && effectiveUnlocked
+        ? Math.max(item.progress.current, item.progress.max)
+        : item.progress.current
+      : 0;
+
     const progressPct =
       item.progress && item.progress.max > item.progress.min
         ? Math.max(
             0,
             Math.min(
               100,
-              Math.round(((item.progress.current - item.progress.min) / (item.progress.max - item.progress.min)) * 100)
+              Math.round(((displayCurrent - item.progress.min) / (item.progress.max - item.progress.min)) * 100)
             )
           )
         : 0;
@@ -308,7 +414,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
                 <div className="ach-counter-fill" style={{ width: `${progressPct}%` }} />
               </div>
               <span className="ach-counter-label">
-                {item.progress.current} / {item.progress.max}
+                {displayCurrent} / {item.progress.max}
               </span>
             </div>
           )}
@@ -493,7 +599,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
                   type="button"
                   className="ach-footer-btn ach-footer-btn--primary"
                   disabled={loading || saving || edits.length === 0}
-                  onClick={() => void commitSave(false)}
+                  onClick={handleSaveClick}
                 >
                   {saving ? 'Saving...' : 'Save'}
                 </button>
@@ -510,6 +616,13 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
           </>
         )}
       </ModalShell>
+
+      {confirmSaveWarning && (
+        <SaveAchievementsConfirmModal
+          onConfirm={(dontShowAgain) => void handleConfirmSaveWarning(dontShowAgain)}
+          onCancel={() => setConfirmSaveWarning(false)}
+        />
+      )}
 
       {confirmSteamClose && (
         <SteamCloseConfirmModal

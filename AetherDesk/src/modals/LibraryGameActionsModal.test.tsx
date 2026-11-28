@@ -333,6 +333,7 @@ describe('Achievements manager entrypoint', () => {
         schemaVersion: 1,
         schemaSource: 'steamCache',
         luaManaged: true,
+        saveWarningDismissed: false,
         accountId: 42,
         accounts: [
           {

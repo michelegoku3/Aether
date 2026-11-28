@@ -19,17 +19,48 @@ pub async fn get_game_achievements(
     }
     let steam_root = PathBuf::from(command_steam_path(&app)?);
     let data_root = LocalAppPaths::data_root();
+    let save_warning_dismissed =
+        crate::core::settings::load_settings(&app).achievements_save_warning_dismissed;
     crate::desk_log_debug!(
         "achievements",
-        "IPC get_game_achievements app_id={} requested_account={:?}",
+        "IPC get_game_achievements app_id={} requested_account={:?} save_warning_dismissed={}",
         app_id,
-        account_id
+        account_id,
+        save_warning_dismissed
     );
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut snapshot = tauri::async_runtime::spawn_blocking(move || {
         inspect_game_achievements(&steam_root, &data_root, app_id, account_id)
     })
     .await
-    .map_err(|err| format!("Achievement inspection task failed: {err}"))?
+    .map_err(|err| format!("Achievement inspection task failed: {err}"))??;
+    snapshot.save_warning_dismissed = save_warning_dismissed;
+    Ok(snapshot)
+}
+
+/// Persists the user's choice to suppress the 10-second achievement save warning.
+#[tauri::command]
+pub fn dismiss_achievements_save_warning(app: tauri::AppHandle) -> Result<(), String> {
+    let manager = crate::core::settings::SettingsManager::new(&app);
+    let mut changed = false;
+    manager.update_or_reset("dismiss-achievements_save_warning", |settings| {
+        if !settings.achievements_save_warning_dismissed {
+            settings.achievements_save_warning_dismissed = true;
+            changed = true;
+        }
+        Ok(())
+    })?;
+    if changed {
+        crate::desk_log_info!(
+            "achievements",
+            "Dismissed achievement save confirmation warning (will not show again)"
+        );
+    } else {
+        crate::desk_log_debug!(
+            "achievements",
+            "Achievement save confirmation warning was already dismissed"
+        );
+    }
+    Ok(())
 }
 
 /// Applies explicit unlock/relock edits atomically across backup JSON, backup

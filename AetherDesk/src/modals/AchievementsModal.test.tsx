@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AchievementsModal } from './AchievementsModal';
@@ -11,6 +11,7 @@ const sampleSnapshot = (overrides: Partial<GameAchievementsSnapshot> = {}): Game
   schemaVersion: 11,
   schemaSource: 'steamCache',
   luaManaged: true,
+  saveWarningDismissed: false,
   accountId: 920691037,
   accounts: [
     {
@@ -233,7 +234,7 @@ describe('AchievementsModal', () => {
 
   it('prompts SteamCloseConfirmModal on STEAM_RUNNING when Save is clicked and retries with allowSteamKill=true', async () => {
     let attempts = 0;
-    const snap = sampleSnapshot();
+    const snap = sampleSnapshot({ saveWarningDismissed: true });
     invokeMock.mockImplementation(async (command: string, args?: unknown) => {
       if (command === 'get_game_achievements') {
         return snap;
@@ -346,5 +347,168 @@ describe('AchievementsModal', () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith('get_game_achievements', { appId: 2124490, accountId: 123456 })
     );
+  });
+
+  it('requires a 10-second non-skippable countdown before Edit anyway on Save and resets on Cancel', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const snap = sampleSnapshot({ saveWarningDismissed: false });
+      mockInvokeCommands({
+        get_game_achievements: snap,
+        save_game_achievements: {
+          appId: 2124490,
+          accountId: 920691037,
+          unlockedAfter: 2,
+          totalCount: 3,
+          appliedUnlocks: 1,
+          appliedRelocks: 0,
+          luaManaged: true,
+        },
+      });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<AchievementsModal appId={2124490} gameName="SILENT HILL 2" onClose={vi.fn()} />);
+
+      await user.click(await screen.findByRole('checkbox', { name: /Archivist/i }));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      expect(invokeMock).not.toHaveBeenCalledWith('save_game_achievements', expect.anything());
+      expect(screen.getByText(/saved to Steam servers/i)).toBeInTheDocument();
+      expect(screen.getByText(/unlocking all achievements at once is discouraged/i)).toBeInTheDocument();
+
+      const editBtn = screen.getByRole('button', { name: /Edit anyway/i });
+      const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+      expect(editBtn).toBeDisabled();
+      expect(editBtn).toHaveTextContent('Edit anyway (10)');
+      expect(cancelBtn).toBeEnabled();
+
+      // Overlay click and Escape cannot skip or dismiss the warning modal
+      const overlays = document.querySelectorAll('.modal-overlay');
+      fireEvent.click(overlays[overlays.length - 1]);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.getByRole('button', { name: /Edit anyway/i })).toBeInTheDocument();
+
+      // Advance 5 seconds, then Cancel -> reopening must restart the 10-second countdown
+      for (let i = 0; i < 5; i += 1) {
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+      }
+      expect(screen.getByRole('button', { name: /Edit anyway/i })).toHaveTextContent('Edit anyway (5)');
+
+      await user.click(cancelBtn);
+      expect(screen.queryByRole('button', { name: /Edit anyway/i })).not.toBeInTheDocument();
+      expect(invokeMock).not.toHaveBeenCalledWith('save_game_achievements', expect.anything());
+
+      // Reopen Save: countdown starts back at 10
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(screen.getByRole('button', { name: /Edit anyway/i })).toHaveTextContent('Edit anyway (10)');
+
+      for (let i = 0; i < 9; i += 1) {
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+      }
+      expect(screen.getByRole('button', { name: /Edit anyway/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /Edit anyway/i })).toHaveTextContent('Edit anyway (1)');
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      const readyBtn = screen.getByRole('button', { name: 'Edit anyway' });
+      expect(readyBtn).toBeEnabled();
+
+      await user.click(readyBtn);
+      await waitFor(() =>
+        expect(invokeMock).toHaveBeenCalledWith('save_game_achievements', {
+          appId: 2124490,
+          accountId: 920691037,
+          edits: [{ id: 1, unlocked: true }],
+          allowSteamKill: false,
+        })
+      );
+      expect(invokeMock).not.toHaveBeenCalledWith('dismiss_achievements_save_warning');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('persists Dont show up again before saving and does not reopen warning on STEAM_RUNNING retry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const callOrder: string[] = [];
+      let saveCalls = 0;
+      const snap = sampleSnapshot({ saveWarningDismissed: false });
+
+      invokeMock.mockImplementation(async (command: string, args?: unknown) => {
+        callOrder.push(command);
+        if (command === 'get_game_achievements') {
+          return snap;
+        }
+        if (command === 'dismiss_achievements_save_warning') {
+          snap.saveWarningDismissed = true;
+          return undefined;
+        }
+        if (command === 'save_game_achievements') {
+          saveCalls += 1;
+          const payload = args as { allowSteamKill: boolean };
+          if (!payload.allowSteamKill) {
+            throw 'STEAM_RUNNING: Steam is currently running.';
+          }
+          return {
+            appId: 2124490,
+            accountId: 920691037,
+            unlockedAfter: 2,
+            totalCount: 3,
+            appliedUnlocks: 1,
+            appliedRelocks: 0,
+            luaManaged: true,
+          };
+        }
+        return undefined;
+      });
+
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<AchievementsModal appId={2124490} gameName="SILENT HILL 2" onClose={vi.fn()} />);
+
+      await user.click(await screen.findByRole('checkbox', { name: /Archivist/i }));
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      const checkbox = screen.getByRole('checkbox', { name: /Don't show up again/i });
+      expect(checkbox).not.toBeChecked();
+      await user.click(checkbox);
+      expect(checkbox).toBeChecked();
+
+      for (let i = 0; i < 10; i += 1) {
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+      }
+      await user.click(screen.getByRole('button', { name: 'Edit anyway' }));
+
+      await screen.findByText('Close Steam?');
+      expect(screen.queryByRole('button', { name: /Edit anyway/i })).not.toBeInTheDocument();
+      expect(callOrder.indexOf('dismiss_achievements_save_warning')).toBeLessThan(
+        callOrder.indexOf('save_game_achievements')
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Yes' }));
+      await waitFor(() => expect(saveCalls).toBe(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('previews maxed progress counter when toggling a progress achievement to unlock', async () => {
+    mockInvokeCommands({ get_game_achievements: sampleSnapshot() });
+    const user = userEvent.setup();
+    render(<AchievementsModal appId={2124490} gameName="SILENT HILL 2" onClose={vi.fn()} />);
+
+    await screen.findByText('14 / 68');
+    const toggle = screen.getByRole('checkbox', { name: /Archivist/i });
+    await user.click(toggle);
+    expect(screen.getByText('68 / 68')).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(screen.getByText('14 / 68')).toBeInTheDocument();
   });
 });
