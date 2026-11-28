@@ -76,8 +76,8 @@ export function LuaToolsLoginModal({
           ) : (
             <>
               <p className="settings-desc">
-                Send <strong>/login</strong> to <strong>@Luie</strong> in Discord, then enter the 6-character code
-                below. Codes are single-use and expire after about 5 minutes.
+                Send <strong>/login</strong> into <strong>#🤖bot-spam</strong> in LuaTools Discord, then enter the
+                6-character code below. Codes are single-use and expire after about 5 minutes.
               </p>
               <input
                 className="settings-input"
