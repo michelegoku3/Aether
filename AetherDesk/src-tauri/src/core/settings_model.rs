@@ -137,6 +137,10 @@ pub struct AppSettings {
     /// `#[serde(default)]` keeps old settings.json files parseable.
     #[serde(default)]
     pub antivirus_exclusion_done: bool,
+    /// Set to true once the user checks "Don't show up again" on the
+    /// achievements save confirmation warning modal.
+    #[serde(default)]
+    pub achievements_save_warning_dismissed: bool,
     /// Records that the one-time safe-default migration for the update policy
     /// has been applied. This lives in settings.json so the migration does not
     /// depend on a standalone filesystem sentinel.
@@ -317,6 +321,7 @@ impl Default for AppSettings {
             alternative_cards_opacity: default_alt_cards_opacity(),
             alternative_cards_fade: default_alt_cards_fade(),
             antivirus_exclusion_done: false,
+            achievements_save_warning_dismissed: false,
             download_updates_default_off_migrated: false,
             store_front_latest_migrated: false,
             build_details_token: String::new(),
@@ -362,6 +367,7 @@ mod tests {
             "alternative_cards_opacity",
             "alternative_cards_fade",
             "antivirus_exclusion_done",
+            "achievements_save_warning_dismissed",
             "download_updates_default_off_migrated",
             "store_front_latest_migrated",
             "build_details_token",
