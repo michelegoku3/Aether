@@ -1,10 +1,11 @@
 //! Minimal read-only reader for Steam's `appcache/appinfo.vdf` (v29).
 //!
 //! Used to surface per-depot host compatibility hints (`oslist`, `osarch`,
-//! `steamdeck`) in the Manual Change Version editor, mirroring the exact
-//! eligibility rules AetherDLL applies at download/plan time. Any missing,
-//! unknown-version, or truncated file fails open (`None` / empty) so the editor
-//! never blocks or mislabels depots on incomplete local cache state.
+//! `oscpu`, `steamdeck`, `realm`, `lowviolence`) in the Manual Change Version
+//! editor, mirroring the host eligibility rules AetherDLL applies at
+//! download/plan time. Any missing, unknown-version, or truncated file fails
+//! open (`None` / empty) so the editor never blocks or mislabels depots on
+//! incomplete local cache state.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,7 +26,10 @@ const MAX_KV_DEPTH: usize = 16;
 pub enum DepotHostSkipReason {
     WrongOs,
     WrongArch,
+    WrongCpu,
     SteamDeckOnly,
+    WrongRealm,
+    LowViolence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,14 +46,20 @@ pub struct DepotHostSkip {
 pub struct DepotConfigInfo {
     pub os_list: String,
     pub os_arch: String,
+    pub os_cpu: String,
     pub steam_deck: String,
+    pub realm: String,
+    pub low_violence: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostTarget {
     pub host_os: &'static str,
+    pub host_realm: &'static str,
     pub host_is_64bit: bool,
+    pub host_is_arm: bool,
     pub host_is_steam_deck: bool,
+    pub host_allow_low_violence: bool,
 }
 
 impl HostTarget {
@@ -65,8 +75,11 @@ impl HostTarget {
             } else {
                 "linux"
             },
+            host_realm: "steamglobal",
             host_is_64bit: cfg!(target_pointer_width = "64"),
+            host_is_arm: cfg!(target_arch = "aarch64"),
             host_is_steam_deck: steam_deck,
+            host_allow_low_violence: false,
         }
     }
 }
@@ -76,15 +89,78 @@ pub fn is_truthy_flag(value: &str) -> bool {
     trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("yes")
 }
 
-pub fn os_list_allows_host(os_list: &str, host: &str) -> bool {
-    let trimmed_list = os_list.trim();
-    if trimmed_list.is_empty() || host.is_empty() {
+pub fn list_allows_value(list: &str, expected: &str) -> bool {
+    let trimmed_list = list.trim();
+    let trimmed_expected = expected.trim();
+    if trimmed_list.is_empty() || trimmed_expected.is_empty() {
         return true;
     }
     trimmed_list
         .split(',')
         .map(str::trim)
-        .any(|token| !token.is_empty() && token.eq_ignore_ascii_case(host))
+        .any(|token| !token.is_empty() && token.eq_ignore_ascii_case(trimmed_expected))
+}
+
+pub fn os_list_allows_host(os_list: &str, host: &str) -> bool {
+    list_allows_value(os_list, host)
+}
+
+pub fn realm_allows_host(realm: &str, host_realm: &str) -> bool {
+    list_allows_value(realm, host_realm)
+}
+
+fn is_arm_cpu_token(token: &str) -> bool {
+    token.eq_ignore_ascii_case("arm")
+        || token.eq_ignore_ascii_case("arm64")
+        || token.eq_ignore_ascii_case("aarch64")
+        || token.eq_ignore_ascii_case("arm64ec")
+}
+
+fn is_x86_or_x64_cpu_token(token: &str) -> bool {
+    token.eq_ignore_ascii_case("x86")
+        || token.eq_ignore_ascii_case("i386")
+        || token.eq_ignore_ascii_case("i686")
+        || token.eq_ignore_ascii_case("x64")
+        || token.eq_ignore_ascii_case("x86_64")
+        || token.eq_ignore_ascii_case("amd64")
+}
+
+pub fn os_cpu_allows_host(os_cpu: &str, host_is_arm: bool, host_is_64bit: bool) -> bool {
+    let trimmed = os_cpu.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let mut saw_known_token = false;
+    for token in trimmed.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        if is_arm_cpu_token(token) {
+            saw_known_token = true;
+            if host_is_arm {
+                return true;
+            }
+        } else if is_x86_or_x64_cpu_token(token) {
+            saw_known_token = true;
+            let requires_64 = token.eq_ignore_ascii_case("x64")
+                || token.eq_ignore_ascii_case("x86_64")
+                || token.eq_ignore_ascii_case("amd64");
+            if !host_is_arm && (!requires_64 || host_is_64bit) {
+                return true;
+            }
+        }
+    }
+    !saw_known_token
+}
+
+fn format_realm_label(realm: &str) -> String {
+    let trimmed = realm.trim();
+    if trimmed.eq_ignore_ascii_case("steamchina") {
+        "Steam China".to_string()
+    } else if trimmed.eq_ignore_ascii_case("steamglobal") {
+        "Steam Global".to_string()
+    } else if trimmed.is_empty() {
+        "Other Realm".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn format_os_label(os_list: &str) -> String {
@@ -125,12 +201,45 @@ pub fn evaluate_depot_skip(
             ),
         });
     }
+    if !realm_allows_host(&cfg.realm, host.host_realm) {
+        let label = format_realm_label(&cfg.realm);
+        return Some(DepotHostSkip {
+            reason: DepotHostSkipReason::WrongRealm,
+            label: label.clone(),
+            detail: format!(
+                "Depot {depot_id} targets the {label} realm, while this client uses global Steam. AetherDLL skips this depot automatically."
+            ),
+        });
+    }
+    if !host.host_allow_low_violence && is_truthy_flag(&cfg.low_violence) {
+        return Some(DepotHostSkip {
+            reason: DepotHostSkipReason::LowViolence,
+            label: "Low Violence".to_string(),
+            detail: format!(
+                "Depot {depot_id} is a censored low-violence build. AetherDLL skips this depot automatically on standard clients."
+            ),
+        });
+    }
     if !host.host_is_steam_deck && is_truthy_flag(&cfg.steam_deck) {
         return Some(DepotHostSkip {
             reason: DepotHostSkipReason::SteamDeckOnly,
             label: "Steam Deck".to_string(),
             detail: format!(
                 "Depot {depot_id} targets Steam Deck hardware. Steam and AetherDLL skip this depot automatically on desktop."
+            ),
+        });
+    }
+    if !os_cpu_allows_host(&cfg.os_cpu, host.host_is_arm, host.host_is_64bit) {
+        let label = if !host.host_is_arm {
+            "ARM".to_string()
+        } else {
+            cfg.os_cpu.trim().to_string()
+        };
+        return Some(DepotHostSkip {
+            reason: DepotHostSkipReason::WrongCpu,
+            label: label.clone(),
+            detail: format!(
+                "Depot {depot_id} targets {label} CPUs, which does not match this PC architecture. AetherDLL skips this depot automatically."
             ),
         });
     }
@@ -464,8 +573,14 @@ fn record_depot_field(
         entry.os_list = value.to_string();
     } else if key.eq_ignore_ascii_case("osarch") {
         entry.os_arch = value.to_string();
+    } else if key.eq_ignore_ascii_case("oscpu") {
+        entry.os_cpu = value.to_string();
     } else if key.eq_ignore_ascii_case("steamdeck") {
         entry.steam_deck = value.to_string();
+    } else if key.eq_ignore_ascii_case("realm") {
+        entry.realm = value.to_string();
+    } else if key.eq_ignore_ascii_case("lowviolence") {
+        entry.low_violence = value.to_string();
     }
 }
 
@@ -571,8 +686,11 @@ mod tests {
 
         let win64 = HostTarget {
             host_os: "windows",
+            host_realm: "steamglobal",
             host_is_64bit: true,
+            host_is_arm: false,
             host_is_steam_deck: false,
+            host_allow_low_violence: false,
         };
         assert_eq!(evaluate_depot_skip(294104, &configs, win64), None);
         assert_eq!(
@@ -597,13 +715,16 @@ mod tests {
             DepotConfigInfo {
                 os_list: "windows".to_string(),
                 os_arch: "32".to_string(),
-                steam_deck: String::new(),
+                ..Default::default()
             },
         );
         let win64 = HostTarget {
             host_os: "windows",
+            host_realm: "steamglobal",
             host_is_64bit: true,
+            host_is_arm: false,
             host_is_steam_deck: false,
+            host_allow_low_violence: false,
         };
         assert_eq!(evaluate_depot_skip(1001, &configs, win64), None);
     }
@@ -701,5 +822,72 @@ mod tests {
         }
         // Syntax issue rows never get host_skip so repair UI keeps priority.
         assert!(rows[2].host_skip.is_none());
+    }
+
+    #[test]
+    fn skips_steamchina_realm_arm_cpu_and_lowviolence_depots() {
+        let strings = [
+            "appinfo",
+            "depots",
+            "config",
+            "oslist",
+            "realm",
+            "oscpu",
+            "lowviolence",
+            "431966",
+            "4185401",
+            "209",
+        ];
+        let mut app_kv = Vec::new();
+        push_obj(&mut app_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_obj(b, 7, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "windows");
+                        push_str(b, 4, "steamchina");
+                    });
+                });
+                push_obj(b, 8, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "windows");
+                        push_str(b, 5, "arm64");
+                    });
+                });
+                push_obj(b, 9, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "windows");
+                        push_str(b, 6, "1");
+                    });
+                });
+            });
+        });
+        app_kv.push(0x08);
+
+        let blob = build_v29_appinfo(&[(431960, app_kv)], &strings);
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("appcache")).expect("appcache");
+        std::fs::write(dir.path().join("appcache").join("appinfo.vdf"), blob).expect("write");
+
+        let configs = read_app_depot_configs(dir.path(), 431960);
+        let win64 = HostTarget {
+            host_os: "windows",
+            host_realm: "steamglobal",
+            host_is_64bit: true,
+            host_is_arm: false,
+            host_is_steam_deck: false,
+            host_allow_low_violence: false,
+        };
+        assert_eq!(
+            evaluate_depot_skip(431966, &configs, win64).map(|s| (s.reason, s.label)),
+            Some((DepotHostSkipReason::WrongRealm, "Steam China".to_string()))
+        );
+        assert_eq!(
+            evaluate_depot_skip(4185401, &configs, win64).map(|s| (s.reason, s.label)),
+            Some((DepotHostSkipReason::WrongCpu, "ARM".to_string()))
+        );
+        assert_eq!(
+            evaluate_depot_skip(209, &configs, win64).map(|s| (s.reason, s.label)),
+            Some((DepotHostSkipReason::LowViolence, "Low Violence".to_string()))
+        );
     }
 }
