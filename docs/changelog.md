@@ -1,5 +1,52 @@
 # Changelog
 
+## AetherDesk V1.6.0
+
+### Achievements
+
+- Achievements can be edited from the Library: unlock or relock a single
+  achievement, or all of them at once, with a live progress count.
+- Hidden achievements can be revealed, and the list can be searched.
+- Every save is written to Steam's stats cache and to Aether's backup together, so
+  AetherDLL does not revert a deliberate relock on the next start.
+- Achievements that track a progress stat move it with them: unlocking raises the
+  stat to the highest unlocked tier, relocking brings it back down.
+- Steam must be closed to save. Aether asks first and, once accepted, closes Steam
+  and the running games.
+- A 10-second confirmation warns that the change reaches the Steam profile and may
+  not be reversible; it can be dismissed for good.
+
+### Store
+
+- DepotBox (`depotbox.lol`) is available as a download source, with its own API key
+  in Settings.
+- A DepotBox download runs as a server-side job: start, poll, then fetch. A build
+  that takes minutes no longer blocks the other sources or another game.
+- A job status whose optional fields are shaped differently from the documentation
+  no longer fails a download that is otherwise readable.
+
+### Depots and versions
+
+- The Manual Change Version editor marks the depots that cannot run on this PC
+  (32-bit on a 64-bit system, Linux, macOS, Steam Deck) with a short reason, and
+  keeps the edit behind a confirmation.
+- Lua manifest rows say why a depot is skipped on this PC.
+
+### Steam updates
+
+- Turning Steam updates back on deletes `steam.cfg` instead of writing `Disable`,
+  so a malformed file can no longer keep updates blocked.
+- The update toggle requires Steam to be closed and offers to close it and the
+  running games.
+
+### UI
+
+- Several screens are more polished: the achievement popup, the version table and
+  the non-host depot rows have cleaner spacing, alignment and colours, and the
+  hover tooltips that duplicated the row text are gone.
+- Instructions are clearer: the LuaTools login popup names the Discord channel to
+  use, and the achievement save warning says plainly what the change does.
+
 ## AetherDesk V1.5.2
 
 ### Library and Lua scripts
@@ -361,6 +408,45 @@
 - Legacy compatibility dropped: Roaming/ProgramFiles and old-settings adoption,
   legacy wallpaper and `aether.ico` paths, `-aetheronline`/`-showonline` launch
   options, and the `dwmapi.dll` proxy bookkeeping in the DLL installer.
+
+## AetherDLL V1.0.3
+
+### Ownership and Family Share
+
+- Fixed: removing the Lua used to unlock DLC could also remove a game the account
+  owns from the library. The card now stays, and only the DLC spoof goes away.
+- A licence counts only when Steam backs it with a valid package: the invalid
+  sentinel no longer marks a game as owned.
+- Genuine Steam ownership and real family shares survive a Lua reload or removal.
+- Apps masked by package 0 are detected and unmasked instead of being reported as
+  owned.
+- Family-shared roots are pruned from both package-0 vectors, and the real lender
+  package is read from the ownership ticket.
+- Steam-confirmed shares survive a package-0 refresh, and pruning and the ownership
+  probe run on Steam's main thread.
+
+### Games and depots
+
+- Depots that cannot run on this PC are filtered before the plan is built: another
+  architecture, Steam Deck only, or another language.
+- When Steam answers with no depot rows, or with only the redistributables, the plan
+  is repaired from the Lua and the appmanifest. If nothing can be restored, Steam's
+  stored plan is kept.
+- Licence rebuilds that were not applied are retried before the UI recheck.
+- Package-0 pruning and licence rebuilds now log what they decided.
+
+### Online and the wire
+
+- Only frames carrying an authenticated identity and a connection handle are
+  accepted as client frames.
+- The unified CNet send path is hooked, so UDP and WebSocket traffic is covered as
+  well.
+
+### Patterns and injection
+
+- Hooking no longer stops when a function is missing from the downloaded pattern
+  set: AetherDLL falls back to a built-in signature, and refuses an ambiguous match
+  instead of hooking the wrong place.
 
 ## AetherDLL V1.0.2
 
