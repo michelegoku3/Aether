@@ -107,7 +107,8 @@ const SaveAchievementsConfirmModal = ({
         appear on your profile, and might not be changeable anymore.
       </p>
       <p className="uninstall-modal-copy">
-        Unlocking all achievements at once is discouraged to avoid drawing unwanted attention.
+        Unlocking all achievements at once is discouraged to avoid drawing unwanted attention even though Steam doesn't
+        really care.
       </p>
 
       <div className="uninstall-option-card">
