@@ -9,7 +9,10 @@
 //! AetherDLL's monotone guard (`SteamStatsCache.cpp`) never reverts explicit relocks.
 
 use crate::achievements::kv1::{parse_binary, serialize_binary, KvDict, KvDocument, KvValue};
-use crate::achievements::schema::{load_schema_for_app, resolve_icon_url, SchemaSource};
+use crate::achievements::schema::{
+    load_schema_for_app, resolve_icon_url, ParsedSchema, SchemaAchievement, SchemaSource,
+    StatValueKind,
+};
 use crate::achievements::state::{
     backup_dir_for_app, backup_user_bin_path, backup_user_json_path, load_reconciled_user_state,
     parse_backup_json, parse_user_stats_bin, steam_user_bin_path, StateSources,
@@ -377,11 +380,128 @@ pub fn inspect_game_achievements(
     })
 }
 
+fn compute_progress_stat_updates(
+    schema: &ParsedSchema,
+    changes: &[AchievementChange],
+    desired_unlocks: &BTreeMap<u32, u32>,
+    current_stats: &BTreeMap<u32, f32>,
+) -> BTreeMap<u32, (f32, StatValueKind)> {
+    let by_id: BTreeMap<u32, &SchemaAchievement> =
+        schema.achievements.iter().map(|a| (a.id, a)).collect();
+
+    let mut touched_stats: BTreeMap<u32, (bool, Option<f32>, Option<f32>)> = BTreeMap::new();
+    for ch in changes {
+        let Some(ach) = by_id.get(&ch.id) else {
+            continue;
+        };
+        let Some(ps) = &ach.progress_stat else {
+            continue;
+        };
+        if ps.max_val <= ps.min_val || schema.achievement_buckets.contains(&ps.stat_id) {
+            continue;
+        }
+        let entry = touched_stats
+            .entry(ps.stat_id)
+            .or_insert((false, None, None));
+        if ch.unlocked {
+            entry.0 = true;
+        } else {
+            entry.1 = Some(entry.1.map_or(ps.max_val, |m| m.min(ps.max_val)));
+            entry.2 = Some(entry.2.map_or(ps.min_val, |m| m.min(ps.min_val)));
+        }
+    }
+
+    let mut updates = BTreeMap::new();
+    for (stat_id, (any_unlock_edit, min_relocked_max, relocked_min_val)) in touched_stats {
+        let mut highest_unlocked_max: Option<f32> = None;
+        let mut min_possible: Option<f32> = None;
+        for ach in &schema.achievements {
+            let Some(ps) = &ach.progress_stat else {
+                continue;
+            };
+            if ps.stat_id != stat_id || ps.max_val <= ps.min_val {
+                continue;
+            }
+            min_possible = Some(min_possible.map_or(ps.min_val, |m| m.min(ps.min_val)));
+            if desired_unlocks.contains_key(&ach.id) {
+                highest_unlocked_max =
+                    Some(highest_unlocked_max.map_or(ps.max_val, |m| m.max(ps.max_val)));
+            }
+        }
+
+        let fallback_min = min_possible.unwrap_or(0.0);
+        let existing = current_stats.get(&stat_id).copied();
+        let current = existing.unwrap_or(fallback_min);
+
+        let next_val = if any_unlock_edit {
+            highest_unlocked_max.map(|floor| current.max(floor))
+        } else if let Some(relock_threshold) = min_relocked_max {
+            match highest_unlocked_max {
+                Some(floor) if current >= relock_threshold || current < floor => Some(floor),
+                None if current >= relock_threshold => {
+                    Some(relocked_min_val.unwrap_or(fallback_min))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(val) = next_val {
+            if existing != Some(val) {
+                let kind = schema.stat_types.get(&stat_id).copied().unwrap_or_else(|| {
+                    if val.fract() != 0.0 {
+                        StatValueKind::Float
+                    } else {
+                        StatValueKind::Int
+                    }
+                });
+                updates.insert(stat_id, (val, kind));
+            }
+        }
+    }
+
+    updates
+}
+
+fn clamp_f32_to_i32(val: f32) -> i32 {
+    if !val.is_finite() {
+        return 0;
+    }
+    let clamped = f64::from(val)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    #[allow(clippy::cast_possible_truncation)] // clamped to exact i32 bounds above
+    {
+        clamped as i32
+    }
+}
+
+fn encode_stat_kv_value(val: f32, existing: Option<&KvValue>, fallback: StatValueKind) -> KvValue {
+    match existing {
+        Some(KvValue::Float32(_)) => KvValue::Float32(val),
+        Some(KvValue::Int32(_)) => KvValue::Int32(clamp_f32_to_i32(val)),
+        _ => match fallback {
+            StatValueKind::Float => KvValue::Float32(val),
+            StatValueKind::Int => KvValue::Int32(clamp_f32_to_i32(val)),
+        },
+    }
+}
+
+fn raw_stat_bits(val: f32, existing: Option<&KvValue>, fallback: StatValueKind) -> u32 {
+    match encode_stat_kv_value(val, existing, fallback) {
+        KvValue::Float32(f) => f.to_bits(),
+        KvValue::Int32(n) => n as u32,
+        _ => unreachable!("encode_stat_kv_value only yields Float32 or Int32"),
+    }
+}
+
 pub fn patch_user_stats_kv1(
     existing_bytes: Option<&[u8]>,
     achievement_buckets: &BTreeSet<u32>,
     desired_unlocks: &BTreeMap<u32, u32>,
     changed_buckets: &BTreeSet<u32>,
+    desired_stats: &BTreeMap<u32, (f32, StatValueKind)>,
 ) -> Result<Vec<u8>, String> {
     let mut doc = match existing_bytes {
         Some(bytes) if !bytes.is_empty() => parse_binary(bytes)?,
@@ -469,6 +589,19 @@ pub fn patch_user_stats_kv1(
             let bit_key = bit.to_string();
             let clamped = ts.min(i32::MAX as u32) as i32;
             times_dict.set(bit_key, KvValue::Int32(clamped));
+        }
+    }
+
+    for (&stat_id, &(val, schema_kind)) in desired_stats {
+        if achievement_buckets.contains(&stat_id) {
+            continue;
+        }
+        let stat_key = stat_id.to_string();
+        let stat_dict = cache.get_or_insert_dict_mut(&stat_key);
+        let next_kv = encode_stat_kv_value(val, stat_dict.get("data"), schema_kind);
+        stat_dict.set("data", next_kv);
+        if stat_dict.get("state").is_none() {
+            stat_dict.set("state", KvValue::Int32(2));
         }
     }
 
@@ -638,6 +771,7 @@ where
     );
 
     let mut desired_unlocks = reconciled.unlocked;
+    let current_stats = reconciled.stat_values;
     let mut changed_buckets = BTreeSet::new();
     let mut applied_unlocks = 0usize;
     let mut applied_relocks = 0usize;
@@ -659,6 +793,9 @@ where
             applied_relocks += 1;
         }
     }
+
+    let desired_stats =
+        compute_progress_stat_updates(&schema, changes, &desired_unlocks, &current_stats);
 
     // Preserve raw int/float stat buckets from the freshest binary cache or JSON.
     let mut preserved_stats = BTreeMap::new();
@@ -686,11 +823,36 @@ where
         },
     };
 
+    if !desired_stats.is_empty() {
+        let base_doc = base_bytes.and_then(|b| parse_binary(b).ok());
+        let base_cache = base_doc.as_ref().and_then(|d| d.root.get_dict("cache"));
+        let mut summary = Vec::with_capacity(desired_stats.len());
+        for (&stat_id, &(val, schema_kind)) in &desired_stats {
+            let existing_kv = base_cache
+                .and_then(|c| c.get_dict(&stat_id.to_string()))
+                .and_then(|d| d.get("data"));
+            preserved_stats.insert(stat_id, raw_stat_bits(val, existing_kv, schema_kind));
+            let prev_display = current_stats
+                .get(&stat_id)
+                .map(|v| format!("{v}"))
+                .unwrap_or_else(|| "none".to_string());
+            summary.push(format!("{stat_id}:{prev_display}->{val}({schema_kind:?})"));
+        }
+        crate::desk_log_info!(
+            "achievements",
+            "Syncing {} progress stat bucket(s) for app_id={}: [{}]",
+            desired_stats.len(),
+            app_id,
+            summary.join(", ")
+        );
+    }
+
     let patched_bin = patch_user_stats_kv1(
         base_bytes,
         &schema.achievement_buckets,
         &desired_unlocks,
         &changed_buckets,
+        &desired_stats,
     )?;
     let mirror_json = build_mirror_json(
         app_id,
@@ -1222,5 +1384,527 @@ mod tests {
         assert_eq!(std::fs::read(&sb).unwrap(), orig_bin);
         assert_eq!(std::fs::read(&bb).unwrap(), orig_bin);
         assert_eq!(std::fs::read_to_string(&bj).unwrap(), orig_json);
+    }
+
+    fn write_progress_schema(steam_root: &Path, app_id: u32) {
+        let doc = KvDocument {
+            root: KvDict {
+                entries: vec![(
+                    app_id.to_string(),
+                    kv_dict(vec![
+                        (
+                            "stats",
+                            kv_dict(vec![
+                                (
+                                    "0",
+                                    kv_dict(vec![
+                                        ("type", KvValue::Str("ACHIEVEMENTS".to_string())),
+                                        (
+                                            "bits",
+                                            kv_dict(vec![
+                                                (
+                                                    "0",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str("ACH_INT".to_string()),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str("17".to_string()),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "LESSONS"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                                (
+                                                    "1",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str("ACH_FLT".to_string()),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str("100".to_string()),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "DIST".to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                                (
+                                                    "2",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str("ACH_HIGH".to_string()),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str("50".to_string()),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "WINS".to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                                (
+                                                    "3",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str(
+                                                                "ACH_COLD_FLT".to_string(),
+                                                            ),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str(
+                                                                        "25.5".to_string(),
+                                                                    ),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "HOURS".to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                                (
+                                                    "4",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str("ACH_TIER_1".to_string()),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str(
+                                                                        "1000".to_string(),
+                                                                    ),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "COINS".to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                                (
+                                                    "5",
+                                                    kv_dict(vec![
+                                                        (
+                                                            "name",
+                                                            KvValue::Str("ACH_TIER_2".to_string()),
+                                                        ),
+                                                        (
+                                                            "progress",
+                                                            kv_dict(vec![
+                                                                (
+                                                                    "min_val",
+                                                                    KvValue::Str("0".to_string()),
+                                                                ),
+                                                                (
+                                                                    "max_val",
+                                                                    KvValue::Str(
+                                                                        "100000".to_string(),
+                                                                    ),
+                                                                ),
+                                                                (
+                                                                    "value",
+                                                                    kv_dict(vec![
+                                                                        (
+                                                                            "operation",
+                                                                            KvValue::Str(
+                                                                                "statvalue"
+                                                                                    .to_string(),
+                                                                            ),
+                                                                        ),
+                                                                        (
+                                                                            "operand1",
+                                                                            KvValue::Str(
+                                                                                "COINS".to_string(),
+                                                                            ),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                    ]),
+                                                ),
+                                            ]),
+                                        ),
+                                    ]),
+                                ),
+                                (
+                                    "9",
+                                    kv_dict(vec![
+                                        ("name", KvValue::Str("LESSONS".to_string())),
+                                        ("type", KvValue::Str("INT".to_string())),
+                                    ]),
+                                ),
+                                (
+                                    "10",
+                                    kv_dict(vec![
+                                        ("name", KvValue::Str("DIST".to_string())),
+                                        ("type", KvValue::Str("FLOAT".to_string())),
+                                    ]),
+                                ),
+                                (
+                                    "11",
+                                    kv_dict(vec![
+                                        ("name", KvValue::Str("WINS".to_string())),
+                                        ("type", KvValue::Str("INT".to_string())),
+                                    ]),
+                                ),
+                                (
+                                    "12",
+                                    kv_dict(vec![
+                                        ("name", KvValue::Str("HOURS".to_string())),
+                                        ("type", KvValue::Str("FLOAT".to_string())),
+                                    ]),
+                                ),
+                                (
+                                    "13",
+                                    kv_dict(vec![
+                                        ("name", KvValue::Str("COINS".to_string())),
+                                        ("type", KvValue::Str("INT".to_string())),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        ("version", KvValue::Int32(1)),
+                    ]),
+                )],
+            },
+            has_outer_end: true,
+        };
+        let path = crate::achievements::schema::steam_schema_path(steam_root, app_id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serialize_binary(&doc)).unwrap();
+    }
+
+    #[test]
+    fn unlock_maxes_linked_int_and_float_progress_stats_and_preserves_higher() {
+        let tmp = TempDir::new().unwrap();
+        let steam = tmp.path().join("steam");
+        let data = tmp.path().join("AetherData");
+        let acct = 101u32;
+        let app = 383980u32;
+        write_progress_schema(&steam, app);
+        write_loginusers(&steam, acct);
+
+        let initial = KvDocument {
+            root: KvDict {
+                entries: vec![(
+                    "cache".to_string(),
+                    kv_dict(vec![
+                        ("crc", KvValue::Int32(1)),
+                        ("PendingChanges", KvValue::Int32(0)),
+                        ("9", kv_dict(vec![("data", KvValue::Int32(3))])),
+                        ("10", kv_dict(vec![("data", KvValue::Float32(12.5))])),
+                        ("11", kv_dict(vec![("data", KvValue::Int32(75))])),
+                    ]),
+                )],
+            },
+            has_outer_end: true,
+        };
+        let sb = steam_user_bin_path(&steam, acct, app);
+        std::fs::create_dir_all(sb.parent().unwrap()).unwrap();
+        std::fs::write(&sb, serialize_binary(&initial)).unwrap();
+
+        commit_achievement_changes_blocking(
+            &steam,
+            &data,
+            app,
+            acct,
+            &[
+                AchievementChange {
+                    id: 0,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+                AchievementChange {
+                    id: 1,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+                AchievementChange {
+                    id: 2,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+                AchievementChange {
+                    id: 3,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+            ],
+            false,
+            1_760_000_000,
+            noop_gate,
+        )
+        .expect("unlock with progress stats must succeed");
+
+        for bin_path in [&sb, &backup_user_bin_path(&data, acct, app)] {
+            let doc = parse_binary(&std::fs::read(bin_path).unwrap()).unwrap();
+            let cache = doc.root.get_dict("cache").unwrap();
+            assert_eq!(
+                cache.get_dict("9").unwrap().get("data"),
+                Some(&KvValue::Int32(17))
+            );
+            assert_eq!(
+                cache.get_dict("10").unwrap().get("data"),
+                Some(&KvValue::Float32(100.0))
+            );
+            assert_eq!(
+                cache.get_dict("11").unwrap().get("data"),
+                Some(&KvValue::Int32(75))
+            );
+            assert_eq!(
+                cache.get_dict("12").unwrap().get("data"),
+                Some(&KvValue::Float32(25.5))
+            );
+        }
+
+        let snap = inspect_game_achievements(&steam, &data, app, Some(acct)).unwrap();
+        assert_eq!(
+            snap.achievements[0].progress.as_ref().unwrap().current,
+            17.0
+        );
+        assert_eq!(
+            snap.achievements[1].progress.as_ref().unwrap().current,
+            100.0
+        );
+        assert_eq!(
+            snap.achievements[2].progress.as_ref().unwrap().current,
+            75.0
+        );
+        assert_eq!(
+            snap.achievements[3].progress.as_ref().unwrap().current,
+            25.5
+        );
+    }
+
+    #[test]
+    fn tiered_progress_stats_take_highest_unlocked_and_clamp_cleanly_on_relock() {
+        let tmp = TempDir::new().unwrap();
+        let steam = tmp.path().join("steam");
+        let data = tmp.path().join("AetherData");
+        let acct = 202u32;
+        let app = 383980u32;
+        write_progress_schema(&steam, app);
+        write_loginusers(&steam, acct);
+
+        // Unlock Tier 2 (100000) and Tier 1 (1000) in reverse order.
+        commit_achievement_changes_blocking(
+            &steam,
+            &data,
+            app,
+            acct,
+            &[
+                AchievementChange {
+                    id: 5,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+                AchievementChange {
+                    id: 4,
+                    unlocked: true,
+                    unlock_time: None,
+                },
+            ],
+            false,
+            1_760_000_000,
+            noop_gate,
+        )
+        .expect("tiered unlock must succeed");
+
+        let sb = steam_user_bin_path(&steam, acct, app);
+        let doc = parse_binary(&std::fs::read(&sb).unwrap()).unwrap();
+        assert_eq!(
+            doc.root
+                .get_dict("cache")
+                .unwrap()
+                .get_dict("13")
+                .unwrap()
+                .get("data"),
+            Some(&KvValue::Int32(100_000))
+        );
+
+        // Relock Tier 2 while Tier 1 remains unlocked -> clamp to Tier 1 max (1000).
+        commit_achievement_changes_blocking(
+            &steam,
+            &data,
+            app,
+            acct,
+            &[AchievementChange {
+                id: 5,
+                unlocked: false,
+                unlock_time: None,
+            }],
+            false,
+            1_760_000_100,
+            noop_gate,
+        )
+        .expect("tier 2 relock must succeed");
+
+        let doc = parse_binary(&std::fs::read(&sb).unwrap()).unwrap();
+        assert_eq!(
+            doc.root
+                .get_dict("cache")
+                .unwrap()
+                .get_dict("13")
+                .unwrap()
+                .get("data"),
+            Some(&KvValue::Int32(1_000))
+        );
+
+        // Relock Tier 1 too -> reset to min_val (0).
+        commit_achievement_changes_blocking(
+            &steam,
+            &data,
+            app,
+            acct,
+            &[AchievementChange {
+                id: 4,
+                unlocked: false,
+                unlock_time: None,
+            }],
+            false,
+            1_760_000_200,
+            noop_gate,
+        )
+        .expect("tier 1 relock must succeed");
+
+        let doc = parse_binary(&std::fs::read(&sb).unwrap()).unwrap();
+        assert_eq!(
+            doc.root
+                .get_dict("cache")
+                .unwrap()
+                .get_dict("13")
+                .unwrap()
+                .get("data"),
+            Some(&KvValue::Int32(0))
+        );
     }
 }
