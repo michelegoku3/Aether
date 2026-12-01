@@ -256,15 +256,19 @@ bool Refresh() {
         lenderSnapshot = s_lenders;
     }
 
+    bool affectsConfigured = false;
     if (changed) {
         for (const auto& [app, entry] : resolved) {
             const auto prev = previousLenders.find(app);
-            if (prev == previousLenders.end() || prev->second != entry.lenderAccountId) {
+            const bool lenderChanged = prev == previousLenders.end() || prev->second != entry.lenderAccountId;
+            if (lenderChanged) {
                 const char* sourceName =
                     entry.source == policy::LenderSource::DirectManifest ? "manifest_lastowner" : "shared_package";
                 AC_LOG_INFO(kModule, "Lender mapped: app=%u -> lender=%u (source=%s, pkg=%u, prev=%u).", app,
                             entry.lenderAccountId, sourceName, entry.packageId,
                             prev != previousLenders.end() ? prev->second : 0u);
+                if (ac::luadata::IsConfigured(app))
+                    affectsConfigured = true;
             }
             const bool isValveShare =
                 !settings
@@ -278,6 +282,8 @@ bool Refresh() {
         for (const auto& [app, prevLender] : previousLenders) {
             if (resolved.find(app) == resolved.end()) {
                 AC_LOG_INFO(kModule, "Lender unmapped: app=%u (was_lender=%u).", app, prevLender);
+                if (ac::luadata::IsConfigured(app))
+                    affectsConfigured = true;
             }
         }
     }
@@ -299,14 +305,16 @@ bool Refresh() {
                         app, currentLender, ownBannerNow ? 1 : 0);
             ac::hooks::LicenseManager::RequestAppInPackage0(app);
             reconciled = true;
+            affectsConfigured = true;
         }
     }
 
-    if (changed || reconciled)
+    if (affectsConfigured)
         ac::hooks::LicenseManager::RequestLicenseRefresh();
 
-    AC_LOG_INFO(kModule, "Family lenders: %zu app(s), %zu ticket(s), %zu skipped, %zu manifest(s).", lenderCount,
-                appPackages.size(), skippedTickets, manifestCount);
+    AC_LOG_INFO(kModule,
+                "Family lenders: %zu app(s), %zu ticket(s), %zu skipped, %zu manifest(s), affects_configured=%d.",
+                lenderCount, appPackages.size(), skippedTickets, manifestCount, affectsConfigured ? 1 : 0);
     return true;
 }
 

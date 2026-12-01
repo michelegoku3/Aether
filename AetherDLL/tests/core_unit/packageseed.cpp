@@ -72,6 +72,26 @@ void PublishTracksRefreshCompletion() {
     CHECK(DecidePublishStep(true, false, false) == PublishStep::Published);
 }
 
+void StartupPollAndStopTrackSeedingIndependentlyOfLicenseRefreshPending() {
+    using ac::hooks::license::policy::ShouldPollPackage0Acquire;
+    using ac::hooks::license::policy::ShouldStopPackage0StartupMonitor;
+
+    // Deferring an unrelated license refresh before package 0 is seeded must
+    // neither stop the startup monitor nor block acquisition polling.
+    CHECK(ShouldPollPackage0Acquire(/*package0Published=*/false, /*package0Seeded=*/false));
+    CHECK(!ShouldPollPackage0Acquire(/*package0Published=*/false, /*package0Seeded=*/true));
+    CHECK(!ShouldPollPackage0Acquire(/*package0Published=*/true, /*package0Seeded=*/true));
+
+    CHECK(!ShouldStopPackage0StartupMonitor(/*stop=*/false, /*published=*/false, /*seeded=*/false,
+                                            /*refreshPending=*/true));
+    CHECK(ShouldStopPackage0StartupMonitor(/*stop=*/false, /*published=*/false, /*seeded=*/true,
+                                           /*refreshPending=*/true));
+    CHECK(ShouldStopPackage0StartupMonitor(/*stop=*/false, /*published=*/true, /*seeded=*/false,
+                                           /*refreshPending=*/false));
+    CHECK(ShouldStopPackage0StartupMonitor(/*stop=*/true, /*published=*/false, /*seeded=*/false,
+                                           /*refreshPending=*/false));
+}
+
 void PrunesFamilyRootFromBothVectorsKeepingDlcs() {
     // Package 0 carries both appIdVec and depotIdVec; Steam's
     // RebuildLicensesCache reads BOTH vectors into appToLicenses. Stripping a
@@ -120,6 +140,7 @@ void PackageSeedTest() {
     ApplyingTwiceChangesNothing();
     NormalizeDropsZeroAndRepeats();
     PublishTracksRefreshCompletion();
+    StartupPollAndStopTrackSeedingIndependentlyOfLicenseRefreshPending();
     PrunesFamilyRootFromBothVectorsKeepingDlcs();
     ExcludeIdsDropsFamilyRootFromMixedDlcSeed();
     PruneEligibilityCoversFamilyAndUnmaskWhileProtectingSpoofs();

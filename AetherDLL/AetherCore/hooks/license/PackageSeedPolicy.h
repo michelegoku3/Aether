@@ -184,4 +184,17 @@ constexpr PublishStep DecidePublishStep(bool package0Acquired, bool seedChanged,
     return PublishStep::Published;
 }
 
+// Polling to acquire package 0 runs until package 0 is either seeded or
+// published; an unrelated pending license refresh must never block it.
+constexpr bool ShouldPollPackage0Acquire(bool package0Published, bool package0Seeded) noexcept {
+    return !package0Published && !package0Seeded;
+}
+
+// Stops the startup monitor only when shutting down, once package 0 is
+// published, or once package 0 is genuinely seeded and waiting for CUser.
+constexpr bool ShouldStopPackage0StartupMonitor(bool stopRequested, bool package0Published, bool package0Seeded,
+                                                bool licenseRefreshPending) noexcept {
+    return stopRequested || package0Published || (package0Seeded && licenseRefreshPending);
+}
+
 } // namespace ac::hooks::license::policy

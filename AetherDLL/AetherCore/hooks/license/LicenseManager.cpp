@@ -292,7 +292,17 @@ void TriggerLibraryRecheck() {
 // Asks Steam to re-evaluate licenses. Must run on `BMainLoop` (`t_draining ==
 // true`) so Steam's `BCheckUserLicensesUpdate` and `CPackageInfo` RB-tree are
 // never mutated concurrently by two threads.
-bool RefreshLicensesOnSteamThread(const char* reason) {
+bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
+    const bool pkgSeeded = g_state.package0Seeded.load(std::memory_order_acquire);
+    const bool pkgPublished = g_state.package0Published.load(std::memory_order_acquire);
+    if (!policy::ShouldRunLicenseRefresh(pkgSeeded, pkgPublished, didMutate)) {
+        AC_LOG_DEBUG_ONCE(
+            kModule, "License refresh (%s) skipped: package 0 not acquired/seeded yet (pkginfo=%d, pkg0=%d, cuser=%d).",
+            reason ? reason : "unknown", g_state.pCPackageInfo.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+            g_state.pPackage0.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+            g_state.pCUser.load(std::memory_order_acquire) != nullptr ? 1 : 0);
+        return false;
+    }
     void* cUser = g_state.pCUser.load(std::memory_order_acquire);
     if (!cUser || !ac::hooks::HasLicenseRefreshHelpers()) {
         g_state.licenseRefreshPending.store(true, std::memory_order_release);
@@ -313,7 +323,8 @@ bool RefreshLicensesOnSteamThread(const char* reason) {
         g_state.licenseRebuildPending.store(g_state.licenseQueue.rebuildPending, std::memory_order_release);
         g_state.nextLicenseRetryMs.store(applied ? 0 : (nowMs + kRebuildRetryIntervalMs), std::memory_order_release);
     }
-    if (g_state.pPackage0.load(std::memory_order_acquire) != nullptr)
+    const bool hasPkg0 = g_state.pPackage0.load(std::memory_order_acquire) != nullptr;
+    if (hasPkg0 && (pkgSeeded || didMutate))
         g_state.package0Published.store(true, std::memory_order_release);
     if (applied) {
         AC_LOG_INFO(kModule, "License refresh (%s, applied=1%s, tid=%lu).", reason ? reason : "unknown",
@@ -330,7 +341,8 @@ bool RefreshLicensesOnSteamThread(const char* reason) {
     const bool steamUiStarted = g_state.overview.fills.load(std::memory_order_relaxed) > 0 ||
                                 g_state.overview.appController.load(std::memory_order_acquire) != nullptr ||
                                 g_state.overview.appChangeSource.load(std::memory_order_acquire) != nullptr;
-    if (policy::ShouldNotifyUiAfterRefresh(wasDeferred, steamUiStarted, applied))
+    const bool package0Ready = g_state.package0Published.load(std::memory_order_acquire) || pkgSeeded;
+    if (policy::ShouldNotifyUiAfterRefresh(wasDeferred, steamUiStarted, applied, package0Ready))
         TriggerLibraryRecheck();
     return true;
 }
@@ -359,6 +371,8 @@ bool AddAppToPackage0OnSteamThread(AppId appId) {
         return false;
     }
     const PackageSeedResult result = SeedPackageVectors(pkg, ids, "ondemand", false);
+    if (result.apps.complete)
+        g_state.package0Seeded.store(true, std::memory_order_release);
     return result.Changed();
 }
 
@@ -450,6 +464,7 @@ void ApplyHotReloadOnSteamThread(bool& didMutate, bool& needRefresh) {
     const PackageSeedResult result = SeedPackageVectors(pkg, SeedableIds(), "hotreload", true);
     if (!result.apps.complete)
         AC_LOG_WARN(kModule, "Package 0 hot-reload containment incomplete; the next add repairs it.");
+    g_state.package0Seeded.store(true, std::memory_order_release);
 
     const std::uint32_t total = pkg->appIdVec.size;
     g_state.package0AppCount.store(static_cast<std::size_t>(total), std::memory_order_relaxed);
@@ -508,9 +523,11 @@ void StartupRetryWorker(std::atomic<bool>& stop) {
             MarkRetryIdle();
             return;
         }
-        if (g_state.package0Published.load(std::memory_order_acquire) ||
-            g_state.licenseRefreshPending.load(std::memory_order_acquire)) {
-            if (g_state.package0Published.load(std::memory_order_acquire)) {
+        const bool published = g_state.package0Published.load(std::memory_order_acquire);
+        const bool seeded = g_state.package0Seeded.load(std::memory_order_acquire);
+        const bool refreshPending = g_state.licenseRefreshPending.load(std::memory_order_acquire);
+        if (policy::ShouldStopPackage0StartupMonitor(false, published, seeded, refreshPending)) {
+            if (published) {
                 AC_LOG_INFO(kModule, "Package 0 published after %d monitor cycle(s).", attempts + 1);
             } else {
                 AC_LOG_INFO(kModule, "Package 0 seeded after %d monitor cycle(s); waiting for CUser capture.",
@@ -524,8 +541,13 @@ void StartupRetryWorker(std::atomic<bool>& stop) {
             RequestAcquirePackage0();
         }
         if (attempts == 0 || attempts % 30 == 0) {
-            AC_LOG_INFO(kModule, "Startup monitor #%d: waiting for package 0 on steamclient main thread.",
-                        attempts + 1);
+            AC_LOG_INFO(kModule,
+                        "Startup monitor #%d: waiting for package 0 on steamclient main thread (pkginfo=%d, pkg0=%d, "
+                        "cuser=%d, seeded=%d, refresh_pending=%d).",
+                        attempts + 1, g_state.pCPackageInfo.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+                        g_state.pPackage0.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+                        g_state.pCUser.load(std::memory_order_acquire) != nullptr ? 1 : 0, seeded ? 1 : 0,
+                        refreshPending ? 1 : 0);
         }
         ++attempts;
 
@@ -533,15 +555,21 @@ void StartupRetryWorker(std::atomic<bool>& stop) {
                                                      std::chrono::milliseconds(constants::kPackageRetryIntervalMs));
         std::unique_lock<std::mutex> lock(s_retryMutex);
         s_retryCv.wait_until(lock, wakeAt, [&] {
-            return stop.load(std::memory_order_relaxed) || g_state.package0Published.load(std::memory_order_relaxed) ||
-                   g_state.licenseRefreshPending.load(std::memory_order_relaxed) || s_retrySignalled;
+            return policy::ShouldStopPackage0StartupMonitor(
+                       stop.load(std::memory_order_relaxed), g_state.package0Published.load(std::memory_order_relaxed),
+                       g_state.package0Seeded.load(std::memory_order_relaxed),
+                       g_state.licenseRefreshPending.load(std::memory_order_relaxed)) ||
+                   s_retrySignalled;
         });
         s_retrySignalled = false;
     }
-    AC_LOG_WARN(
-        kModule,
-        "Package 0 was not published after %d monitor cycle(s); on-demand additions remain queued for BMainLoop.",
-        attempts);
+    AC_LOG_WARN(kModule,
+                "Package 0 was not published after %d monitor cycle(s) (pkginfo=%d, pkg0=%d, cuser=%d, seeded=%d); "
+                "on-demand additions remain queued for BMainLoop.",
+                attempts, g_state.pCPackageInfo.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+                g_state.pPackage0.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+                g_state.pCUser.load(std::memory_order_acquire) != nullptr ? 1 : 0,
+                g_state.package0Seeded.load(std::memory_order_acquire) ? 1 : 0);
     MarkRetryIdle();
 }
 
@@ -604,8 +632,8 @@ void RecordSteamMainThread(const char* source) {
 }
 
 void RequestAcquirePackage0() {
-    if (g_state.package0Published.load(std::memory_order_acquire) ||
-        g_state.licenseRefreshPending.load(std::memory_order_acquire)) {
+    if (!policy::ShouldPollPackage0Acquire(g_state.package0Published.load(std::memory_order_acquire),
+                                           g_state.package0Seeded.load(std::memory_order_acquire))) {
         return;
     }
     EnqueueWork([](policy::LicenseDispatchQueue& q) { q.RequestAcquirePackage0(); });
@@ -765,7 +793,7 @@ void TryDrainOnSteamThread() {
             }
         }
         if (pkg && !g_state.package0Published.load(std::memory_order_acquire) &&
-            !g_state.licenseRefreshPending.load(std::memory_order_acquire)) {
+            !g_state.package0Seeded.load(std::memory_order_acquire)) {
             // Seed every configured id on first acquisition: later on-demand
             // requests already queued before this publish are covered by the same
             // pass.
@@ -775,6 +803,7 @@ void TryDrainOnSteamThread() {
                 publishSeedChanged = result.Changed();
                 didMutate = didMutate || publishSeedChanged;
             }
+            g_state.package0Seeded.store(true, std::memory_order_release);
             publishAttempted = true;
             if (publishSeedChanged)
                 needRefresh = true;
@@ -798,7 +827,7 @@ void TryDrainOnSteamThread() {
 
     bool refreshed = true;
     if (needRefresh) {
-        refreshed = RefreshLicensesOnSteamThread(refreshReason);
+        refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate);
     }
 
     if (publishAttempted) {

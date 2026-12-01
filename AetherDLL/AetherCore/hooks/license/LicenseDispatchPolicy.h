@@ -27,10 +27,21 @@ constexpr bool CanDrainLicenseWork(bool onSteamMainThread, int nestedSteamCallDe
     return onSteamMainThread && nestedSteamCallDepth == 0 && !alreadyDraining;
 }
 
+// Running MarkLicenseAsChanged(0, true) + ProcessPendingLicenseUpdates on
+// Steam's main thread is meaningful only once package 0 has been seeded or
+// published, or when this batch just mutated package 0. Running it prematurely
+// before package 0 exists (e.g. on a 0-license account) triggers an empty
+// reload cycle in SteamUI.
+constexpr bool ShouldRunLicenseRefresh(bool package0Seeded, bool package0Published, bool didMutate) noexcept {
+    return package0Seeded || package0Published || didMutate;
+}
+
 // SteamUI cards must only be asked to rebuild after ProcessPendingLicenseUpdates
-// actually rebuilt Steam's appToLicenses cache (`applied == true`).
-constexpr bool ShouldNotifyUiAfterRefresh(bool hadDeferredRefresh, bool steamUiStarted, bool applied) noexcept {
-    return applied && (hadDeferredRefresh || steamUiStarted);
+// actually rebuilt Steam's appToLicenses cache (`applied == true`) and package 0
+// has been seeded or published.
+constexpr bool ShouldNotifyUiAfterRefresh(bool hadDeferredRefresh, bool steamUiStarted, bool applied,
+                                          bool package0Ready) noexcept {
+    return applied && package0Ready && (hadDeferredRefresh || steamUiStarted);
 }
 
 struct LicenseDispatchBatch {

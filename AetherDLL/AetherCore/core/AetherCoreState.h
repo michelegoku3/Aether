@@ -394,6 +394,7 @@ struct AetherCoreState {
     std::atomic<void*> steamEngine{nullptr};
     std::atomic<void*> pConfigStoreUserLocal{nullptr};
     std::atomic<void*> pPackage0{nullptr}; // Cached package-0 PackageInfo*
+    std::atomic<bool> package0Seeded{false};
     std::atomic<bool> package0Published{false};
     std::atomic<std::size_t> package0AppCount{0};
     // True when package 0 received new ids before CUser/captures were ready,

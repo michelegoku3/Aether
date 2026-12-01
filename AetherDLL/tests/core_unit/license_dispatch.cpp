@@ -125,9 +125,19 @@ void RemoveAppCancelsPendingAddAndDefersUiRecheck() {
 
 void UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied() {
     using ac::hooks::license::policy::ShouldNotifyUiAfterRefresh;
-    CHECK(!ShouldNotifyUiAfterRefresh(true, true, false));
-    CHECK(ShouldNotifyUiAfterRefresh(false, true, true));
-    CHECK(ShouldNotifyUiAfterRefresh(true, false, true));
+    using ac::hooks::license::policy::ShouldRunLicenseRefresh;
+
+    // Unrelated refreshes before package 0 has been acquired/seeded (and without
+    // any package-0 mutation) must not ask Steam to mark license 0 changed.
+    CHECK(!ShouldRunLicenseRefresh(/*package0Seeded=*/false, /*package0Published=*/false, /*didMutate=*/false));
+    CHECK(ShouldRunLicenseRefresh(/*package0Seeded=*/true, /*package0Published=*/false, /*didMutate=*/false));
+    CHECK(ShouldRunLicenseRefresh(/*package0Seeded=*/false, /*package0Published=*/true, /*didMutate=*/false));
+    CHECK(ShouldRunLicenseRefresh(/*package0Seeded=*/false, /*package0Published=*/false, /*didMutate=*/true));
+
+    CHECK(!ShouldNotifyUiAfterRefresh(true, true, false, true));
+    CHECK(!ShouldNotifyUiAfterRefresh(true, true, true, false));
+    CHECK(ShouldNotifyUiAfterRefresh(false, true, true, true));
+    CHECK(ShouldNotifyUiAfterRefresh(true, false, true, true));
 
     LicenseDispatchQueue q;
     q.RequestRemoveApp(2868840);
