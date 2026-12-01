@@ -310,9 +310,16 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
         return false;
     }
     const bool wasDeferred = g_state.licenseRefreshPending.exchange(false, std::memory_order_acq_rel);
-    ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
-    ++g_state.licenseReloadDirectCount;
-    const bool applied = ac::hooks::ProcessPendingLicenseUpdatesOnSteamThread(cUser);
+    bool applied = false;
+    {
+        struct InFlightGuard {
+            InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(true, std::memory_order_release); }
+            ~InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(false, std::memory_order_release); }
+        } inFlightGuard;
+        ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
+        ++g_state.licenseReloadDirectCount;
+        applied = ac::hooks::ProcessPendingLicenseUpdatesOnSteamThread(cUser);
+    }
     const std::uint64_t nowMs = GetTickCount64();
     bool clearedPending = false;
     std::uint32_t attempt = 0;

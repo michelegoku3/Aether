@@ -190,6 +190,27 @@ void UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied() {
     CHECK(!q.rebuildPending);
 }
 
+void GuardsAppLicensesReloadForcingUntilPackage0Ready() {
+    using ac::hooks::license::policy::ShouldForceAppLicensesReload;
+
+    // On a 0-license account before package 0 has been seeded/published,
+    // forcing m_bReloadAll on Steam's empty AppLicensesChanged traps SteamUI in
+    // GetAppsToSendToLibrary ("failed to get subscribed apps").
+    CHECK(!ShouldForceAppLicensesReload(/*package0Ready=*/false, /*package0AppCount=*/0,
+                                        /*aetherRefreshInFlight=*/false));
+    CHECK(!ShouldForceAppLicensesReload(/*package0Ready=*/true, /*package0AppCount=*/0,
+                                        /*aetherRefreshInFlight=*/false));
+    CHECK(!ShouldForceAppLicensesReload(/*package0Ready=*/false, /*package0AppCount=*/5,
+                                        /*aetherRefreshInFlight=*/false));
+
+    // Once package 0 is ready with configured/owned apps, or while Aether's
+    // own license refresh is actively executing, m_bReloadAll is forced.
+    CHECK(ShouldForceAppLicensesReload(/*package0Ready=*/true, /*package0AppCount=*/1,
+                                       /*aetherRefreshInFlight=*/false));
+    CHECK(ShouldForceAppLicensesReload(/*package0Ready=*/false, /*package0AppCount=*/0,
+                                       /*aetherRefreshInFlight=*/true));
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -199,4 +220,5 @@ void LicenseDispatchTest() {
     UiRecheckDefersWhileLicenseWorkPendingUpToTimeout();
     RemoveAppCancelsPendingAddAndDefersUiRecheck();
     UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied();
+    GuardsAppLicensesReloadForcingUntilPackage0Ready();
 }

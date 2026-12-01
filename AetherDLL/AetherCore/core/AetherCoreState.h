@@ -413,6 +413,7 @@ struct AetherCoreState {
     // false (0) because package/AppInfo caches were not ready yet; cleared when
     // a retry or Steam's own ProcessPendingLicenseUpdates returns true.
     std::atomic<bool> licenseRebuildPending{false};
+    std::atomic<bool> aetherRefreshInFlight{false};
     std::atomic<std::uint64_t> nextLicenseRetryMs{0};
     mutable std::mutex licenseQueueMutex;
     hooks::license::policy::LicenseDispatchQueue licenseQueue;

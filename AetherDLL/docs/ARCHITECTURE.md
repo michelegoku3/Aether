@@ -720,12 +720,19 @@ requests under `g_state.licenseQueueMutex` (`LicenseDispatchQueue`), and
 after the outermost license/package hook returns (`t_steamLicenseDepth == 0 &&
 !t_draining`).
 
-If `CUser` or the license helpers are unavailable when package 0 is seeded,
-`RefreshLicenses` marks `licenseRefreshPending` instead of marking
-`package0Published`, and the capture path queues a refresh once `CUser` arrives.
-`IsSteamProvided` ignores a `packageId == 0 && freeLicense` answer even if
-`existInPackageNums > 1` so a package-0 duplicate never permanently locks a
-`.lua` app as owned.
+If `CUser` or the license helpers are unavailable when package 0 is seeded
+(`package0Seeded`), `RefreshLicenses` marks `licenseRefreshPending` without
+marking `package0Published`, and the capture path queues a refresh once `CUser`
+arrives. `package0Seeded` is tracked independently of `licenseRefreshPending` so
+unrelated deferred refreshes (e.g. `FamilyLenders` only refreshes when configured
+`.lua` apps are affected) never block `AcquirePackage0` or stop the startup
+monitor early. When an account receives an empty `ClientLicenseList` and
+package 0 is neither seeded nor populated, `RefreshLicenses` skips premature
+`MarkLicenseAsChanged` calls and `SendCallbackToPipe` preserves Steam's original
+`m_bReloadAll` value instead of forcing `GetAppsToSendToLibrary` while
+`GetSubscribedApps` is still empty. `IsSteamProvided` ignores a `packageId == 0
+&& freeLicense` answer even if `existInPackageNums > 1` so a package-0 duplicate
+never permanently locks a `.lua` app as owned.
 Steam then asks for the app's AppInfo and builds the card, the depot plan and
 the launch config from that. The seed covers both of package 0's id vectors —
 the app ids (`appIdVec`, "is this app owned") and the depot ids (`depotIdVec`,

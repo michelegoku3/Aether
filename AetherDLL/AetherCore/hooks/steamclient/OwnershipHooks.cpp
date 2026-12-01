@@ -24,6 +24,7 @@
 #include "credentials/CredentialStore.h"
 #include "family/FamilyLenders.h"
 #include "hooks/aetheronline/PresenceSession.h"
+#include "hooks/license/LicenseDispatchPolicy.h"
 #include "hooks/license/LicenseManager.h"
 #include "hooks/steamclient/CallbackCopy.h"
 #include "hooks/steamui/AppOverviewHooks.h"
@@ -293,7 +294,12 @@ void CaptureCUser(void* self, const char* source) {
         return;
     void* prev = nullptr;
     if (g_state.pCUser.compare_exchange_strong(prev, self)) {
-        AC_LOG_INFO(kModule, "Captured CUser pointer 0x%p (%s).", self, source);
+        const bool hasPkgInfo = g_state.pCPackageInfo.load(std::memory_order_acquire) != nullptr;
+        AC_LOG_INFO(kModule, "Captured CUser pointer 0x%p (%s, pkginfo=%d).", self, source, hasPkgInfo ? 1 : 0);
+        if (!hasPkgInfo) {
+            AC_LOG_INFO(kModule, "CUser captured before CPackageInfo (empty ClientLicenseList?); package-0 seeding and "
+                                 "AppLicensesChanged reload forcing stay paused until Steam loads a package.");
+        }
         // First capture is post-login: Steam may have logged into a different
         // account since startup, so re-apply the owner policy (the "From the
         // library of <account>" banner reads it) and refresh the family lender map.
@@ -566,14 +572,34 @@ void* h_GetPackageInfo(void* self, std::uint32_t packageId, std::int64_t p3) {
 }
 
 bool h_SendCallbackToPipe(void* engine, HSteamPipe pipe, HSteamUser user, int cb, void* data, int size) {
-    // Force the "licenses changed" flag so Steam re-reads ownership.
+    // Force the "licenses changed" flag so Steam re-reads ownership when
+    // package 0 actually carries entries or Aether's refresh is in flight. On
+    // 0-license accounts before package 0 exists, forcing m_bReloadAll triggers
+    // GetAppsToSendToLibrary -> GetSubscribedApps() == 0 and stalls SteamUI.
     if (cb == constants::kCallbackAppLicensesChanged && data) {
-        *static_cast<bool*>(data) = true;
-        ++g_state.licenseReloadForcedCount;
-        // Debounce: SmartIdLog-style — the first call logs immediately, then
-        // subsequent identical calls within the burst are suppressed. The full
-        // count is visible in status.json as license_reload_forced_count.
-        AC_LOG_DEBUG_ONCE(kModule, "SendCallbackToPipe: forced m_bReloadAll on AppLicensesChanged.");
+        auto* reloadAll = static_cast<bool*>(data);
+        const bool origReload = *reloadAll;
+        const bool pkgReady = g_state.package0Published.load(std::memory_order_acquire) ||
+                              g_state.package0Seeded.load(std::memory_order_acquire);
+        const std::size_t pkgApps = g_state.package0AppCount.load(std::memory_order_relaxed);
+        const bool inFlight = g_state.aetherRefreshInFlight.load(std::memory_order_acquire);
+        if (ac::hooks::license::policy::ShouldForceAppLicensesReload(pkgReady, pkgApps, inFlight)) {
+            *reloadAll = true;
+            ++g_state.licenseReloadForcedCount;
+            // Debounce: SmartIdLog-style — the first call logs immediately, then
+            // subsequent identical calls within the burst are suppressed. The full
+            // count is visible in status.json as license_reload_forced_count.
+            AC_LOG_DEBUG_ONCE(
+                kModule,
+                "SendCallbackToPipe: forced m_bReloadAll=1 on AppLicensesChanged (orig=%d, pkg0_ready=%d, "
+                "pkg0_apps=%zu, in_flight=%d).",
+                origReload ? 1 : 0, pkgReady ? 1 : 0, pkgApps, inFlight ? 1 : 0);
+        } else {
+            AC_LOG_INFO_ONCE(kModule,
+                             "SendCallbackToPipe: preserved m_bReloadAll=%d on AppLicensesChanged (pkg0_ready=%d, "
+                             "pkg0_apps=%zu, in_flight=%d).",
+                             origReload ? 1 : 0, pkgReady ? 1 : 0, pkgApps, inFlight ? 1 : 0);
+        }
     } else if (cb == constants::kCallbackAppLicensesChanged) {
         AC_LOG_WARN(kModule, "SendCallbackToPipe: AppLicensesChanged without reload payload; "
                              "ownership may not refresh.");

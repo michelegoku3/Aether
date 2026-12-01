@@ -44,6 +44,17 @@ constexpr bool ShouldNotifyUiAfterRefresh(bool hadDeferredRefresh, bool steamUiS
     return applied && package0Ready && (hadDeferredRefresh || steamUiStarted);
 }
 
+// SendCallbackToPipe only forces `m_bReloadAll = true` on `AppLicensesChanged`
+// when package 0 is actually ready with entries or Aether's own refresh is in
+// flight. On accounts with 0 Steam licenses (empty ClientLicenseList) before
+// package 0 exists, forcing `m_bReloadAll = true` triggers
+// CSteamUIAppController::GetAppsToSendToLibrary -> GetSubscribedApps() == 0
+// and locks SteamUI on the startup spinner.
+constexpr bool ShouldForceAppLicensesReload(bool package0Ready, std::size_t package0AppCount,
+                                            bool aetherRefreshInFlight) noexcept {
+    return (package0Ready && package0AppCount > 0) || aetherRefreshInFlight;
+}
+
 struct LicenseDispatchBatch {
     bool acquirePackage0 = false;
     bool hotReload = false;
