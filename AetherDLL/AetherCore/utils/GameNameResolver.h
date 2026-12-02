@@ -45,13 +45,17 @@ std::uint64_t PublicDepotGid(steam::AppId appId, steam::AppId depotId);
 struct DepotHostFields {
     std::string osList;
     std::string osArch;
+    std::string osCpu;
     std::string steamDeck;
+    std::string realm;
+    std::string lowViolence;
     std::string language;
 };
 
-// Reads the host-filter fields (`oslist`, `osarch`, `steamdeck`, `language`)
-// from AppInfo for `depotId` under `appId`. Missing or faulted probes leave
-// fields empty so missing AppInfo never drops content.
+// Reads the host-filter fields (`oslist`, `osarch`, `oscpu`, `steamdeck`,
+// `realm`, `lowviolence`, `language`) from AppInfo for `depotId` under
+// `appId`. Missing or faulted probes leave fields empty so missing AppInfo
+// never drops content.
 DepotHostFields ReadDepotHostFields(steam::AppId appId, steam::AppId depotId);
 
 // Reverse lookup: app id whose localized name equals `name`, searched across the

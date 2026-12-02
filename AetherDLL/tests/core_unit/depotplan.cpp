@@ -320,8 +320,9 @@ void Drops32BitDepotWhen64BitSiblingExists() {
     ctx.has64BitDepot = true;
     CHECK(Is64BitArch(" 64 "));
     CHECK(Is32BitArch("32"));
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", ""}, ctx) == DepotRejectReason::Keep);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::WrongArch);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64"}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) ==
+          DepotRejectReason::WrongArch);
     CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongArch)) == "wrong_arch");
 }
 
@@ -329,37 +330,43 @@ void Keeps32BitDepotWhenNo64BitSiblingExists() {
     HostFilterContext ctx;
     ctx.hostIs64Bit = true;
     ctx.has64BitDepot = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) == DepotRejectReason::Keep);
 }
 
 void Drops64BitDepotOn32BitHost() {
     HostFilterContext ctx;
     ctx.hostIs64Bit = false;
     ctx.has64BitDepot = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", ""}, ctx) == DepotRejectReason::WrongArch);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "32", "", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64"}, ctx) ==
+          DepotRejectReason::WrongArch);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "32"}, ctx) == DepotRejectReason::Keep);
 }
 
 void DropsSteamDeckOnlyDepotOnDesktop() {
     HostFilterContext ctx;
     ctx.hostIsSteamDeck = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "1", ""}, ctx) == DepotRejectReason::SteamDeckOnly);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"", "", "true", ""}, ctx) == DepotRejectReason::SteamDeckOnly);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "0", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "1"}, ctx) ==
+          DepotRejectReason::SteamDeckOnly);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.steamDeck = "true"}, ctx) == DepotRejectReason::SteamDeckOnly);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "0"}, ctx) ==
+          DepotRejectReason::Keep);
 
     ctx.hostIsSteamDeck = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "1", ""}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .steamDeck = "1"}, ctx) ==
+          DepotRejectReason::Keep);
 }
 
 void DropsUnplannedLanguageDepotOnlyWhenRequested() {
     HostFilterContext ctx;
     ctx.dropUnplannedLanguageDepots = true;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "french"}, ctx) ==
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "french"}, ctx) ==
           DepotRejectReason::UnplannedLanguage);
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "   "}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "   "}, ctx) ==
+          DepotRejectReason::Keep);
 
     ctx.dropUnplannedLanguageDepots = false;
-    CHECK(CheckDepotEligibility(DepotHostConfig{"windows", "64", "", "french"}, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(DepotHostConfig{.osList = "windows", .osArch = "64", .language = "french"}, ctx) ==
+          DepotRejectReason::Keep);
 }
 
 void MissingAppInfoFieldsStayFailOpen() {
@@ -368,6 +375,162 @@ void MissingAppInfoFieldsStayFailOpen() {
     ctx.has64BitDepot = true;
     ctx.dropUnplannedLanguageDepots = true;
     CHECK(CheckDepotEligibility(DepotHostConfig{}, ctx) == DepotRejectReason::Keep);
+}
+
+void DropsSteamChinaAndOtherNonMatchingRealmDepots() {
+    HostFilterContext ctx;
+    ctx.hostRealm = "steamglobal";
+
+    DepotHostConfig chinaDepot;
+    chinaDepot.osList = "windows";
+    chinaDepot.realm = "steamchina";
+    CHECK(CheckDepotEligibility(chinaDepot, ctx) == DepotRejectReason::WrongRealm);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongRealm)) == "wrong_realm");
+
+    DepotHostConfig globalDepot;
+    globalDepot.realm = "SteamGlobal";
+    CHECK(CheckDepotEligibility(globalDepot, ctx) == DepotRejectReason::Keep);
+
+    // Comma-separated realm lists match whole tokens case-insensitively.
+    DepotHostConfig sharedDepot;
+    sharedDepot.realm = "steamchina, steamglobal";
+    CHECK(CheckDepotEligibility(sharedDepot, ctx) == DepotRejectReason::Keep);
+
+    // Steam China host accepts steamchina and drops steamglobal-only.
+    ctx.hostRealm = "steamchina";
+    CHECK(CheckDepotEligibility(chinaDepot, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(globalDepot, ctx) == DepotRejectReason::WrongRealm);
+}
+
+void DropsLowViolenceDepotsUnlessHostRequestsThem() {
+    HostFilterContext ctx;
+    ctx.hostAllowLowViolence = false;
+
+    DepotHostConfig lvDepot;
+    lvDepot.osList = "windows";
+    lvDepot.lowViolence = "1";
+    CHECK(CheckDepotEligibility(lvDepot, ctx) == DepotRejectReason::LowViolence);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::LowViolence)) == "low_violence");
+
+    DepotHostConfig nonLvDepot;
+    nonLvDepot.lowViolence = "0";
+    CHECK(CheckDepotEligibility(nonLvDepot, ctx) == DepotRejectReason::Keep);
+
+    ctx.hostAllowLowViolence = true;
+    CHECK(CheckDepotEligibility(lvDepot, ctx) == DepotRejectReason::Keep);
+}
+
+void DropsArmCpuDepotsOnX64AndKeepsCompatibleOnes() {
+    HostFilterContext ctx;
+    ctx.hostIs64Bit = true;
+    ctx.hostIsArm = false;
+
+    DepotHostConfig armDepot;
+    armDepot.osArch = "64";
+    armDepot.osCpu = "arm64";
+    CHECK(CheckDepotEligibility(armDepot, ctx) == DepotRejectReason::WrongCpu);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongCpu)) == "wrong_cpu");
+
+    DepotHostConfig arm32Depot;
+    arm32Depot.osCpu = "aarch64";
+    CHECK(CheckDepotEligibility(arm32Depot, ctx) == DepotRejectReason::WrongCpu);
+
+    DepotHostConfig x64Depot;
+    x64Depot.osArch = "64";
+    x64Depot.osCpu = "amd64";
+    CHECK(CheckDepotEligibility(x64Depot, ctx) == DepotRejectReason::Keep);
+
+    DepotHostConfig x86_64Depot;
+    x86_64Depot.osCpu = "x86_64";
+    CHECK(CheckDepotEligibility(x86_64Depot, ctx) == DepotRejectReason::Keep);
+
+    // ARM64 host rejects x64-only CPU restriction and allows arm64.
+    ctx.hostIsArm = true;
+    CHECK(CheckDepotEligibility(armDepot, ctx) == DepotRejectReason::Keep);
+    CHECK(CheckDepotEligibility(x64Depot, ctx) == DepotRejectReason::WrongCpu);
+}
+
+using ac::hooks::steamclient::policy::HasPreferredLanguageDepot;
+using ac::hooks::steamclient::policy::MapWindowsLocaleToSteamLanguage;
+
+void MapsWindowsLocalesToSteamLanguages() {
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("it-IT"), std::string_view("italian"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("en-US"), std::string_view("english"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("pt-BR"), std::string_view("brazilian"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("pt-PT"), std::string_view("portuguese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("zh-CN"), std::string_view("schinese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("zh-Hans-CN"), std::string_view("schinese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("zh-TW"), std::string_view("tchinese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("zh-HK"), std::string_view("tchinese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("zh-Hant"), std::string_view("tchinese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("es-419"), std::string_view("latam"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("es-MX"), std::string_view("latam"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("es-ES"), std::string_view("spanish"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("ko-KR"), std::string_view("koreana"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("ja_JP"), std::string_view("japanese"));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage("unknown-XX"), std::string_view(""));
+    CHECK_EQ(MapWindowsLocaleToSteamLanguage(""), std::string_view(""));
+}
+
+void MatchesLanguageDepotsToSteamAndWindowsOrFallsBackToEnglish() {
+    const DepotHostConfig baseDepot{.osList = "windows", .language = ""};
+    const DepotHostConfig itDepot{.osList = "windows", .language = "italian"};
+    const DepotHostConfig enDepot{.osList = "windows", .language = "english"};
+    const DepotHostConfig frDepot{.osList = "windows", .language = "french"};
+    const DepotHostConfig linuxItDepot{.osList = "linux", .language = "italian"};
+
+    // Case 1: Both Steam and Windows are Italian -> keep base + italian, drop english/french.
+    {
+        HostFilterContext ctx;
+        ctx.steamLanguage = "italian";
+        ctx.windowsLanguage = "italian";
+        ctx.filterLanguageByHost = true;
+        const std::vector<DepotHostConfig> all{baseDepot, itDepot, enDepot, frDepot};
+        ctx.useEnglishLanguageFallback = !HasPreferredLanguageDepot(all, ctx);
+        CHECK(!ctx.useEnglishLanguageFallback);
+        CHECK(CheckDepotEligibility(baseDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(itDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(enDepot, ctx) == DepotRejectReason::WrongLanguage);
+        CHECK(CheckDepotEligibility(frDepot, ctx) == DepotRejectReason::WrongLanguage);
+        CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::WrongLanguage)) == "wrong_language");
+    }
+
+    // Case 2: Steam in English, Windows in Italian -> keep both italian and english.
+    {
+        HostFilterContext ctx;
+        ctx.steamLanguage = "english";
+        ctx.windowsLanguage = "italian";
+        ctx.filterLanguageByHost = true;
+        const std::vector<DepotHostConfig> all{baseDepot, itDepot, enDepot, frDepot};
+        ctx.useEnglishLanguageFallback = !HasPreferredLanguageDepot(all, ctx);
+        CHECK(!ctx.useEnglishLanguageFallback);
+        CHECK(CheckDepotEligibility(itDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(enDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(frDepot, ctx) == DepotRejectReason::WrongLanguage);
+    }
+
+    // Case 3: Neither matches -> fall back to English (host-incompatible Linux Italian ignored).
+    {
+        HostFilterContext ctx;
+        ctx.steamLanguage = "polish";
+        ctx.windowsLanguage = "italian";
+        ctx.filterLanguageByHost = true;
+        const std::vector<DepotHostConfig> all{baseDepot, enDepot, frDepot, linuxItDepot};
+        ctx.useEnglishLanguageFallback = !HasPreferredLanguageDepot(all, ctx);
+        CHECK(ctx.useEnglishLanguageFallback);
+        CHECK(CheckDepotEligibility(baseDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(enDepot, ctx) == DepotRejectReason::Keep);
+        CHECK(CheckDepotEligibility(frDepot, ctx) == DepotRejectReason::WrongLanguage);
+    }
+
+    // Case 4: filterLanguageByHost = false (e.g. ACF-recorded install) preserves all languages.
+    {
+        HostFilterContext ctx;
+        ctx.steamLanguage = "italian";
+        ctx.windowsLanguage = "italian";
+        ctx.filterLanguageByHost = false;
+        CHECK(CheckDepotEligibility(frDepot, ctx) == DepotRejectReason::Keep);
+    }
 }
 
 // --- Public target for an unpinned depot -----------------------------------
@@ -458,6 +621,11 @@ void DepotPlanTest() {
     DropsSteamDeckOnlyDepotOnDesktop();
     DropsUnplannedLanguageDepotOnlyWhenRequested();
     MissingAppInfoFieldsStayFailOpen();
+    DropsSteamChinaAndOtherNonMatchingRealmDepots();
+    DropsLowViolenceDepotsUnlessHostRequestsThem();
+    DropsArmCpuDepotsOnX64AndKeepsCompatibleOnes();
+    MapsWindowsLocalesToSteamLanguages();
+    MatchesLanguageDepotsToSteamAndWindowsOrFallsBackToEnglish();
     LeavesARealFamilyShareToSteam();
     PlansAnUnpinnedInstalledOnlyRowAtThePublicBuild();
     LeavesAPinnedRowAlone();

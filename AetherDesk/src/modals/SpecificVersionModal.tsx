@@ -9,7 +9,7 @@ import { StatusAlert } from '../ui/StatusAlert';
 import { StatusMessage } from '../types/ui';
 import { toErrorMessage } from '../util/errors';
 
-export type DepotHostSkipReason = 'wrongOs' | 'wrongArch' | 'steamDeckOnly';
+export type DepotHostSkipReason = 'wrongOs' | 'wrongArch' | 'wrongCpu' | 'steamDeckOnly' | 'wrongRealm' | 'lowViolence';
 
 export interface DepotHostSkip {
   reason: DepotHostSkipReason;

@@ -153,6 +153,23 @@ fn test_lua_manifest_row_camel_case_contract() {
             .and_then(Value::as_str),
         Some("32-bit")
     );
+
+    for (variant, wire_name) in [
+        (DepotHostSkipReason::WrongCpu, "wrongCpu"),
+        (DepotHostSkipReason::WrongRealm, "wrongRealm"),
+        (DepotHostSkipReason::LowViolence, "lowViolence"),
+    ] {
+        let extra_json = serde_json::to_value(DepotHostSkip {
+            reason: variant,
+            label: "x".to_string(),
+            detail: "x".to_string(),
+        })
+        .expect("serialize variant");
+        assert_eq!(
+            extra_json.get("reason").and_then(Value::as_str),
+            Some(wire_name)
+        );
+    }
 }
 
 // The FE <-> BE contract is verified against the real sources in

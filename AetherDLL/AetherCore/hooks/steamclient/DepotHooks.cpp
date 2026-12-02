@@ -27,6 +27,7 @@
 #include "utils/SmartIdLog.h"
 #include "utils/SteamKeyPaths.h"
 #include "utils/SteamLibraryPaths.h"
+#include "utils/Strings.h"
 #include "utils/WinFile.h"
 
 namespace ac::hooks {
@@ -302,10 +303,60 @@ std::vector<policy::RecordedDepot> RecordedDepots(AppId app) {
     return recorded;
 }
 
+bool CommandLineContainsSwitch(std::string_view flag) {
+    const wchar_t* cmdW = GetCommandLineW();
+    if (!cmdW || !*cmdW)
+        return false;
+    std::string lower;
+    for (const wchar_t* p = cmdW; *p; ++p)
+        lower.push_back(policy::FoldAscii(static_cast<char>(*p <= 0x7F ? *p : '?')));
+    return lower.find(flag) != std::string::npos;
+}
+
 bool HostIsSteamDeck() {
     char buf[8] = {};
     const DWORD len = GetEnvironmentVariableA("SteamDeck", buf, sizeof(buf));
     return len > 0 && policy::IsTruthyConfigFlag(std::string_view(buf, len));
+}
+
+std::string_view HostRealm() {
+    if (CommandLineContainsSwitch("-steamchina") || CommandLineContainsSwitch("-perfectworld"))
+        return "steamchina";
+    return "steamglobal";
+}
+
+bool HostAllowLowViolence() { return CommandLineContainsSwitch("-lowviolence"); }
+
+std::string HostSteamLanguage() {
+    wchar_t buffer[64]{};
+    DWORD size = static_cast<DWORD>(sizeof(buffer));
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"Language", RRF_RT_REG_SZ, nullptr, buffer,
+                     &size) != ERROR_SUCCESS) {
+        return {};
+    }
+    std::string out = ac::strings::Narrow(buffer);
+    for (char& c : out)
+        c = policy::FoldAscii(c);
+    return std::string(policy::TrimAsciiView(out));
+}
+
+std::string HostWindowsLanguage() {
+    ULONG count = 0;
+    ULONG charCount = 0;
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, nullptr, &charCount) || charCount == 0)
+        return {};
+    std::wstring buf(charCount, L'\0');
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, buf.data(), &charCount))
+        return {};
+    for (std::size_t pos = 0; pos < buf.size() && buf[pos] != L'\0';) {
+        const std::wstring_view tag(&buf[pos]);
+        const std::string narrow = ac::strings::Narrow(tag);
+        const std::string_view mapped = policy::MapWindowsLocaleToSteamLanguage(narrow);
+        if (!mapped.empty())
+            return std::string(mapped);
+        pos += tag.size() + 1;
+    }
+    return {};
 }
 
 void AppendFormattedRows(std::ostringstream& os, const CUtlVector<DepotEntry>* vec,
@@ -531,18 +582,40 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         rowFields.push_back(std::move(fields));
     }
 
+    const std::string steamLang = !recordedSource && steamOwnCount == 0 ? HostSteamLanguage() : std::string{};
+    const std::string windowsLang = !recordedSource && steamOwnCount == 0 ? HostWindowsLanguage() : std::string{};
+
     policy::HostFilterContext filterCtx;
     filterCtx.hostOs = "windows";
+    filterCtx.hostRealm = HostRealm();
+    filterCtx.steamLanguage = steamLang;
+    filterCtx.windowsLanguage = windowsLang;
 #if defined(_WIN64)
     filterCtx.hostIs64Bit = true;
 #else
     filterCtx.hostIs64Bit = false;
 #endif
+#if defined(_M_ARM64)
+    filterCtx.hostIsArm = true;
+#else
+    filterCtx.hostIsArm = false;
+#endif
     filterCtx.hostIsSteamDeck = HostIsSteamDeck();
+    filterCtx.hostAllowLowViolence = HostAllowLowViolence();
     filterCtx.has64BitDepot = has64BitDepot;
     // Only drop unrequested language depots when Steam already planned >= 1 own
     // row for a not-installed app (never drop an installed language pack in ACF).
     filterCtx.dropUnplannedLanguageDepots = !recordedSource && steamOwnCount > 0;
+    filterCtx.filterLanguageByHost = !recordedSource && steamOwnCount == 0;
+
+    std::vector<policy::DepotHostConfig> rowConfigs;
+    rowConfigs.reserve(rowFields.size());
+    for (const auto& fields : rowFields) {
+        rowConfigs.push_back(policy::DepotHostConfig{fields.osList, fields.osArch, fields.osCpu, fields.steamDeck,
+                                                     fields.realm, fields.lowViolence, fields.language});
+    }
+    if (filterCtx.filterLanguageByHost)
+        filterCtx.useEnglishLanguageFallback = !policy::HasPreferredLanguageDepot(rowConfigs, filterCtx);
 
     struct ExcludedDepotLog {
         AppId depotId = 0;
@@ -553,9 +626,7 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     std::vector<ExcludedDepotLog> excluded;
     keptRows.reserve(rows.size());
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        const policy::DepotHostConfig cfg{rowFields[i].osList, rowFields[i].osArch, rowFields[i].steamDeck,
-                                          rowFields[i].language};
-        const policy::DepotRejectReason reason = policy::CheckDepotEligibility(cfg, filterCtx);
+        const policy::DepotRejectReason reason = policy::CheckDepotEligibility(rowConfigs[i], filterCtx);
         if (reason == policy::DepotRejectReason::Keep) {
             keptRows.push_back(rows[i]);
         } else {
@@ -570,15 +641,21 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             if (i)
                 os << ", ";
             os << excluded[i].depotId << ':' << policy::DepotRejectReasonText(excluded[i].reason) << "(os='"
-               << excluded[i].fields.osList << "',arch='" << excluded[i].fields.osArch << "',deck='"
-               << excluded[i].fields.steamDeck << "',lang='" << excluded[i].fields.language << "')";
+               << excluded[i].fields.osList << "',arch='" << excluded[i].fields.osArch << "',cpu='"
+               << excluded[i].fields.osCpu << "',deck='" << excluded[i].fields.steamDeck << "',realm='"
+               << excluded[i].fields.realm << "',lv='" << excluded[i].fields.lowViolence << "',lang='"
+               << excluded[i].fields.language << "')";
         }
         os << ']';
         AC_LOG_INFO_ONCE(
             kModule,
-            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u has64=%d deck_host=%d): %s.", app,
-            excluded.size(), sourceLabel, steamOwnCount, filterCtx.has64BitDepot ? 1 : 0,
-            filterCtx.hostIsSteamDeck ? 1 : 0, os.str().c_str());
+            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u has64=%d arm_host=%d deck_host=%d "
+            "realm_host=%.*s lv_host=%d steam_lang='%s' win_lang='%s' lang_fallback_en=%d): %s.",
+            app, excluded.size(), sourceLabel, steamOwnCount, filterCtx.has64BitDepot ? 1 : 0,
+            filterCtx.hostIsArm ? 1 : 0, filterCtx.hostIsSteamDeck ? 1 : 0,
+            static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
+            filterCtx.hostAllowLowViolence ? 1 : 0, steamLang.c_str(), windowsLang.c_str(),
+            filterCtx.useEnglishLanguageFallback ? 1 : 0, os.str().c_str());
     }
     if (rows.empty()) {
         if (!excluded.empty()) {

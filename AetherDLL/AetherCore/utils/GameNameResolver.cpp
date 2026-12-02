@@ -227,7 +227,10 @@ DepotHostFields ReadDepotHostFields(steam::AppId appId, steam::AppId depotId) {
         return fields;
     fields.osList = ReadDepotConfigField(appId, depotId, "oslist");
     fields.osArch = ReadDepotConfigField(appId, depotId, "osarch");
+    fields.osCpu = ReadDepotConfigField(appId, depotId, "oscpu");
     fields.steamDeck = ReadDepotConfigField(appId, depotId, "steamdeck");
+    fields.realm = ReadDepotConfigField(appId, depotId, "realm");
+    fields.lowViolence = ReadDepotConfigField(appId, depotId, "lowviolence");
     fields.language = ReadDepotConfigField(appId, depotId, "language");
     return fields;
 }
