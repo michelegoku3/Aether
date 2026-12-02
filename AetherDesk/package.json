@@ -52,7 +52,7 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "minimatch": "11.0.5"
+    "minimatch": "11.0.10"
   },
   "engines": {
     "node": "^22.22.2 || >=24.15.0"
