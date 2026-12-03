@@ -150,8 +150,8 @@ Because Steam never acks `StoreUserStats2` for apps the account does not own,
 the client's local cache (`appcache\stats\UserGameStats_<account>_<appid>.bin`)
 is the ONLY copy of the user's progress (`PendingChanges > 0` in that file is
 the tell-tale). Every unlock is therefore also mirrored into the AetherDesk
-backup tree (resolved via `aethercore\desk_path.cfg`, with an `aethercore\backup`
-fallback), using Steam's own per-(account, app) naming:
+backup tree (resolved via `aethercore\desk_path.cfg`), using Steam's own
+per-(account, app) naming:
 
 ```
 <AetherData>\backup\<appid>\achievements\
@@ -160,6 +160,12 @@ fallback), using Steam's own per-(account, app) naming:
     UserGameStatsSchema_<appid>.bin         copy of the game schema, transcribed
                                             when Steam sends none (below)
 ```
+
+The pointer is validated once at boot (`utils/DeskPaths.h`): a target that no
+longer exists means AetherDesk was moved, and a stale pointer disables every
+`<AetherData>` writer for the session instead of recreating the abandoned tree
+at the old location. That is also the only reason the startup notice order
+treats "folder moved" as more severe than an inactive Hubcap key (below).
 
 All disk I/O runs on the lazy-started `achievement_backup` worker owned by
 `core/Workers` (`RecordUnlock()` only enqueues — no filesystem work on

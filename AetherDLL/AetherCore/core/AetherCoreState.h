@@ -333,14 +333,17 @@ struct AetherCoreState {
     // ---- Resolved runtime paths -------------------------------------------
     std::string steamInstallPath; // Folder containing steam.exe
     std::string deskDataDir;      // Startup bridge snapshot shared by config and backups
-    std::string aetherCoreDir;    // <steam>\\aethercore
-    std::string steamclientPath;  // <steam>\\steamclient64.dll
-    std::string steamuiPath;      // <steam>\\steamui.dll
-    std::string logFilePath;      // <steam>\\aethercore\\main.log
-    std::string configPath;       // <steam>\\aethercore\\aethercore.toml
-    std::string patternDir;       // <steam>\\aethercore\\pattern
-    std::string luaDir;           // <steam>\\config\\stplug-in
-    std::string payloadDllPath;   // <steam>\\AetherPayload.dll
+    // deskpaths::BridgeStatus of the pointer read at ResolveStage, published for
+    // status.json (absent = no pointer, stale = the pointed folder is gone).
+    std::atomic<int> deskBridgeState{0};
+    std::string aetherCoreDir;   // <steam>\\aethercore
+    std::string steamclientPath; // <steam>\\steamclient64.dll
+    std::string steamuiPath;     // <steam>\\steamui.dll
+    std::string logFilePath;     // <steam>\\aethercore\\main.log
+    std::string configPath;      // <steam>\\aethercore\\aethercore.toml
+    std::string patternDir;      // <steam>\\aethercore\\pattern
+    std::string luaDir;          // <steam>\\config\\stplug-in
+    std::string payloadDllPath;  // <steam>\\AetherPayload.dll
 
     // ---- Pattern diagnostics ---------------------------------------------
     // Guard mutable status strings/flags during startup and late retry.

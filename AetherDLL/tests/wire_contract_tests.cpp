@@ -197,6 +197,21 @@ void BackupRules() {
     CHECK(f.StagingResidue().empty());
 }
 
+// A stale bridge pointer clears the only shared snapshot, so every AetherData
+// writer answers "" and creates nothing: no AetherData tree may reappear at the
+// abandoned location.
+void BackupUnavailable() {
+    Fixture f;
+    std::error_code ec;
+    fs::remove_all(f.deskData, ec);
+    ac::g_state.deskDataDir.clear();
+
+    CHECK(ac::backup::io::CachedDeskDataDir().empty());
+    CHECK(ac::backup::io::BackupDirForApp(480).empty());
+    CHECK(ac::backup::io::BackupPlaytimeDir().empty());
+    CHECK(!fs::exists(f.deskData));
+}
+
 // B1: a present-but-unreadable quota file refuses generation (fail closed)
 // and preserves a .corrupt copy; a missing file starts fresh (allowed).
 void QuotaCorrupt() {
@@ -468,6 +483,7 @@ int main(int argc, char** argv) {
         {"staging_unique", StagingUnique},
         {"size_verify", SizeVerify},
         {"backup_rules", BackupRules},
+        {"backup_unavailable", BackupUnavailable},
         {"backup_concurrent_writers", BackupConcurrentWriters},
         {"pin_scan", PinScan},
         {"http_gate", HttpGate},

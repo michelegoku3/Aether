@@ -52,6 +52,23 @@ The `<depot>_<gid>.manifest` file name is the manifest's **complete identity**:
 two different bytes under the same name do not happen in practice; hence the
 copy contract never overwrites (§2).
 
+**Desk bridge pointer.** `<Steam>\aethercore\desk_path.cfg` holds the absolute
+path of `<AetherData>`.
+Only AetherDesk writes it, and it rewrites it on every start; the DLL reads it
+once per process.
+
+The pointer is a **hint**, not a promise: AetherDesk is a portable folder, so it
+can be moved while AetherDesk is closed. The consumer therefore validates the
+target — the pointed directory must exist — before using it. A pointer naming a
+missing directory means "the data folder moved": the DLL uses
+`<Steam>\aethercore\aethercore.toml`, turns every `<AetherData>` writer off for
+the session (backups, quota, manifests, achievements), creates nothing at the
+stale path and raises the single startup notice described in
+[AetherDLL/docs/ARCHITECTURE.md](../AetherDLL/docs/ARCHITECTURE.md). A missing
+or empty pointer is normal (AetherDesk never ran against that Steam install) and
+raises nothing. Neither side ever creates the pointer or the data folder on the
+other's behalf; the next AetherDesk start repairs the pointer.
+
 ## 2. Manifest backup/restore contract
 
 Twins:

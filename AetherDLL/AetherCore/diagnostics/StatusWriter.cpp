@@ -24,6 +24,7 @@
 #include "network/EticketFetcher.h"
 #include "scripting/LuaData.h"
 #include "security/HubcapKeyCheck.h"
+#include "utils/DeskPaths.h"
 #include "utils/IpcSpec.h"
 #include "utils/JsonWriter.h"
 #include "utils/WinFile.h"
@@ -264,6 +265,10 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.Str("manifest_fetch_production_route", "authenticated_hubcap_standalone");
     w.Str("hubcap_key_state", hubcapkey::StateName(static_cast<hubcapkey::State>(g_state.hubcapKeyState.load())));
     w.Int64("hubcap_key_checked_epoch", static_cast<long long>(g_state.hubcapKeyCheckedEpoch.load()));
+    // Desk bridge: "stale" names a pointer whose folder is gone, which is what
+    // turns every AetherData writer off for the session.
+    w.Str("desk_bridge",
+          deskpaths::BridgeStatusName(static_cast<deskpaths::BridgeStatus>(g_state.deskBridgeState.load())));
     w.Bool("online_payload_present", winfile::Exists(g_state.payloadDllPath));
     w.SizeT("online_payload_injected_pids", hooks::onlinepayload::InjectedPidCount());
     w.UInt64("online_payload_inject_successes", g_state.onlinePayload.injectSuccessCount.load());

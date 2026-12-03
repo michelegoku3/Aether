@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/Settings.h"
+#include "utils/DeskPaths.h"
 
 // ---------------------------------------------------------------------------
 // BootSteps — one function per bootstrap stage.
@@ -24,6 +25,9 @@ struct BootContext {
     std::shared_ptr<const Settings> settings;
     bool configValid = false;
     bool patternsOk = false;
+    // Desk bridge diagnosis for this boot: the startup notice and status.json
+    // report it, while g_state.deskDataDir carries the only shared snapshot.
+    deskpaths::Bridge deskBridge;
 };
 
 // Paths + aethercore dir. False = module path unavailable/truncated: the

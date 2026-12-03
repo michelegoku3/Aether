@@ -116,7 +116,13 @@ bool ResolveStage(HMODULE self, BootContext& ctx) {
     g_state.patternDir = g_state.aetherCoreDir + "\\pattern";
     g_state.payloadDllPath = g_state.steamInstallPath + "\\AetherPayload.dll";
 
-    g_state.deskDataDir = deskpaths::ReadDataDir(g_state.aetherCoreDir);
+    // Validate the pointer before anything can write through it: a moved
+    // AetherDesk leaves a path that no longer exists, and every writer under it
+    // would recreate the abandoned tree (empty AetherData + fresh backups) at
+    // the old location. Stale therefore means "no bridge" for this session.
+    ctx.deskBridge = deskpaths::ResolveBridge(g_state.aetherCoreDir);
+    g_state.deskBridgeState.store(static_cast<int>(ctx.deskBridge.status));
+    g_state.deskDataDir = ctx.deskBridge.dataDir;
     if (!g_state.deskDataDir.empty()) {
         g_state.configPath = deskpaths::ConfigPath(g_state.deskDataDir).string();
     }
@@ -137,7 +143,12 @@ bool InitLoggingStage(BootContext& ctx) {
     status::Start();
     if (!ctx.configValid)
         AC_LOG_WARN(kModule, "Startup config missing/invalid: using defaults (%s).", g_state.configPath.c_str());
-    if (g_state.deskDataDir.empty()) {
+    if (ctx.deskBridge.status == deskpaths::BridgeStatus::Stale) {
+        AC_LOG_WARN(kModule,
+                    "desk_path.cfg points to a missing data folder (%s): using local config, Desk backups disabled "
+                    "for this session, nothing created there.",
+                    ctx.deskBridge.rawPath.c_str());
+    } else if (g_state.deskDataDir.empty()) {
         AC_LOG_WARN(kModule,
                     "desk_path.cfg missing/empty: using local config; Desk backups disabled for this session.");
     } else {

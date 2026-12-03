@@ -24,6 +24,30 @@ void Paths() {
     CHECK(ac::deskpaths::ReadDataDir(f.dir).empty());
 
     CHECK(ac::deskpaths::ConfigPath("data") == fs::path("data") / "config" / "aethercore.toml");
+
+    // Bridge validation: the pointer is a hint. Only an existing folder is Ok;
+    // a folder that is gone is Stale and hands no path to any writer, so the
+    // abandoned location is never recreated.
+    CHECK(ac::deskpaths::ResolveBridge(f.dir).status == ac::deskpaths::BridgeStatus::Absent);
+
+    const auto live = f.dir / "Live";
+    fs::create_directories(live / "config");
+    f.Write("desk_path.cfg", live.string());
+    auto bridge = ac::deskpaths::ResolveBridge(f.dir);
+    CHECK(bridge.status == ac::deskpaths::BridgeStatus::Ok);
+    CHECK(bridge.dataDir == live.string());
+    CHECK(std::string(ac::deskpaths::BridgeStatusName(bridge.status)) == "ok");
+
+    const auto moved = f.dir / "Moved" / "AetherData";
+    f.Write("desk_path.cfg", moved.string());
+    bridge = ac::deskpaths::ResolveBridge(f.dir);
+    CHECK(bridge.status == ac::deskpaths::BridgeStatus::Stale);
+    CHECK(bridge.dataDir.empty());
+    CHECK(bridge.rawPath == moved.string());
+    CHECK(std::string(ac::deskpaths::BridgeStatusName(bridge.status)) == "stale");
+    CHECK(!fs::exists(moved));
+
+    CHECK(std::string(ac::deskpaths::BridgeStatusName(ac::deskpaths::BridgeStatus::Absent)) == "absent");
 }
 
 void Settings() {
