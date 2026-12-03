@@ -24,8 +24,8 @@ export type AchievementItemView = {
   hidden: boolean;
   unlocked: boolean;
   unlockTime: number;
-  iconUrl?: string | null;
-  iconGrayUrl?: string | null;
+  iconUrls: string[];
+  iconGrayUrls: string[];
   progress?: AchievementProgressView | null;
 };
 

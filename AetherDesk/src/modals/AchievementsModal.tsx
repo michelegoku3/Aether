@@ -22,32 +22,6 @@ export interface AchievementsModalProps {
 
 type BulkActionState = 'unlockAll' | 'lockAll' | null;
 
-const STEAM_APP_IMAGE_HOSTS = [
-  'cdn.fastly.steamstatic.com',
-  'cdn.akamai.steamstatic.com',
-  'steamcdn-a.akamaihd.net',
-  'media.steampowered.com',
-];
-
-const buildIconCandidates = (primary?: string | null): string[] => {
-  const trimmed = primary?.trim();
-  if (!trimmed) return [];
-  const marker = '/steamcommunity/public/images/apps/';
-  const markerIdx = trimmed.indexOf(marker);
-  if (markerIdx === -1) {
-    return [trimmed];
-  }
-  const suffix = trimmed.slice(markerIdx);
-  const candidates: string[] = [trimmed];
-  for (const host of STEAM_APP_IMAGE_HOSTS) {
-    const url = `https://${host}${suffix}`;
-    if (!candidates.includes(url)) {
-      candidates.push(url);
-    }
-  }
-  return candidates;
-};
-
 const formatUnlockTime = (unixSeconds: number): string => {
   if (!unixSeconds || unixSeconds <= 0) return 'Unlocked (date unknown)';
   try {
@@ -352,9 +326,16 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
     const isMasked = item.hidden && !item.unlocked && !revealHidden;
 
     // Mask hidden achievement artwork too unless Show Hidden is enabled (or unlocked on disk).
-    const baseIconUrl = isMasked ? null : effectiveUnlocked ? item.iconUrl : (item.iconGrayUrl ?? item.iconUrl);
-    const candidates = buildIconCandidates(baseIconUrl);
-    const attemptKey = `${item.id}:${baseIconUrl ?? ''}`;
+    // The backend supplies the ordered CDN candidates; masked achievements hide
+    // every candidate so only the placeholder renders.
+    const candidates = isMasked
+      ? []
+      : effectiveUnlocked
+        ? item.iconUrls
+        : item.iconGrayUrls.length > 0
+          ? item.iconGrayUrls
+          : item.iconUrls;
+    const attemptKey = `${item.id}:${candidates[0] ?? ''}`;
     const attemptIdx = iconAttempts[attemptKey] ?? 0;
     const activeIconUrl = attemptIdx < candidates.length ? candidates[attemptIdx] : null;
 
@@ -385,7 +366,9 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
         key={item.id}
         className={`ach-row${effectiveUnlocked ? ' ach-row--unlocked' : ' ach-row--locked'}${isModified ? ' ach-row--dirty' : ''}`}
       >
-        <div className={`ach-icon-box${!effectiveUnlocked && !item.iconGrayUrl ? ' ach-icon-box--dim' : ''}`}>
+        <div
+          className={`ach-icon-box${!effectiveUnlocked && item.iconGrayUrls.length === 0 ? ' ach-icon-box--dim' : ''}`}
+        >
           {activeIconUrl ? (
             <img
               src={activeIconUrl}

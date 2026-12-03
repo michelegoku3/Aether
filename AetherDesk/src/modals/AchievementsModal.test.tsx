@@ -5,6 +5,12 @@ import { AchievementsModal } from './AchievementsModal';
 import { invokeMock, mockInvokeCommands } from '../test/tauriMocks';
 import type { GameAchievementsSnapshot } from '../types/achievements';
 
+const iconCandidates = (appId: number, name: string): string[] => [
+  `https://shared.fastly.steamstatic.com/community_assets/images/apps/${appId}/${name}.jpg`,
+  `https://shared.akamai.steamstatic.com/community_assets/images/apps/${appId}/${name}.jpg`,
+  `https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/${appId}/${name}.jpg`,
+];
+
 const sampleSnapshot = (overrides: Partial<GameAchievementsSnapshot> = {}): GameAchievementsSnapshot => ({
   appId: 2124490,
   gameName: 'SILENT HILL 2',
@@ -52,8 +58,8 @@ const sampleSnapshot = (overrides: Partial<GameAchievementsSnapshot> = {}): Game
       hidden: false,
       unlocked: true,
       unlockTime: 1732660000,
-      iconUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/first.jpg',
-      iconGrayUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/first_gray.jpg',
+      iconUrls: iconCandidates(2124490, 'first'),
+      iconGrayUrls: iconCandidates(2124490, 'first_gray'),
       progress: null,
     },
     {
@@ -66,8 +72,8 @@ const sampleSnapshot = (overrides: Partial<GameAchievementsSnapshot> = {}): Game
       hidden: false,
       unlocked: false,
       unlockTime: 0,
-      iconUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/col.jpg',
-      iconGrayUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/col_gray.jpg',
+      iconUrls: iconCandidates(2124490, 'col'),
+      iconGrayUrls: iconCandidates(2124490, 'col_gray'),
       progress: { current: 14, min: 0, max: 68 },
     },
     {
@@ -80,8 +86,8 @@ const sampleSnapshot = (overrides: Partial<GameAchievementsSnapshot> = {}): Game
       hidden: true,
       unlocked: false,
       unlockTime: 0,
-      iconUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/secret.jpg',
-      iconGrayUrl: 'https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/secret_gray.jpg',
+      iconUrls: iconCandidates(2124490, 'secret'),
+      iconGrayUrls: iconCandidates(2124490, 'secret_gray'),
       progress: null,
     },
   ],
@@ -162,24 +168,18 @@ describe('AchievementsModal', () => {
     render(<AchievementsModal appId={2124490} gameName="SILENT HILL 2" onClose={vi.fn()} />);
 
     const img = (await screen.findByAltText('Enjoy Your Stay')) as HTMLImageElement;
-    expect(img.src).toContain('cdn.fastly.steamstatic.com');
+    expect(img.src).toContain('shared.fastly.steamstatic.com/community_assets');
 
     fireEvent.error(img);
     await waitFor(() => {
       const retryImg = screen.getByAltText('Enjoy Your Stay') as HTMLImageElement;
-      expect(retryImg.src).toContain('cdn.akamai.steamstatic.com');
+      expect(retryImg.src).toContain('shared.akamai.steamstatic.com/community_assets');
     });
 
     fireEvent.error(screen.getByAltText('Enjoy Your Stay'));
     await waitFor(() => {
       const retryImg2 = screen.getByAltText('Enjoy Your Stay') as HTMLImageElement;
-      expect(retryImg2.src).toContain('steamcdn-a.akamaihd.net');
-    });
-
-    fireEvent.error(screen.getByAltText('Enjoy Your Stay'));
-    await waitFor(() => {
-      const retryImg3 = screen.getByAltText('Enjoy Your Stay') as HTMLImageElement;
-      expect(retryImg3.src).toContain('media.steampowered.com');
+      expect(retryImg2.src).toContain('cdn.fastly.steamstatic.com/steamcommunity');
     });
 
     fireEvent.error(screen.getByAltText('Enjoy Your Stay'));
