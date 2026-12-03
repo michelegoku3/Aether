@@ -400,23 +400,34 @@ pub fn load_schema_for_app(
     ))
 }
 
-pub fn resolve_icon_url(app_id: u32, icon_value: &str) -> Option<String> {
+/// Steam migrated part of its achievement artwork to the `community_assets`
+/// path, while older files remain under the legacy `steamcommunity` path.
+/// Returning every known base lets the webview try them in order; the legacy
+/// entry stays last because migrated apps answer 404 there.
+const ICON_URL_BASES: [&str; 3] = [
+    "https://shared.fastly.steamstatic.com/community_assets/images/apps",
+    "https://shared.akamai.steamstatic.com/community_assets/images/apps",
+    "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps",
+];
+
+pub fn resolve_icon_urls(app_id: u32, icon_value: &str) -> Vec<String> {
     let trimmed = icon_value.trim();
     if trimmed.is_empty() {
-        return None;
+        return Vec::new();
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Some(trimmed.to_string());
+        return vec![trimmed.to_string()];
     }
     let clean = trimmed.trim_start_matches('/');
-    if clean.contains('/') {
-        return Some(format!(
-            "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/{clean}"
-        ));
-    }
-    Some(format!(
-        "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{clean}"
-    ))
+    let suffix = if clean.contains('/') {
+        clean.to_string()
+    } else {
+        format!("{app_id}/{clean}")
+    };
+    ICON_URL_BASES
+        .iter()
+        .map(|base| format!("{base}/{suffix}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -702,14 +713,26 @@ mod tests {
     #[test]
     fn icon_urls_normalize_filenames_and_full_urls() {
         assert_eq!(
-            resolve_icon_url(2124490, "abc.jpg").as_deref(),
-            Some("https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/abc.jpg")
+            resolve_icon_urls(2124490, "abc.jpg"),
+            vec![
+                "https://shared.fastly.steamstatic.com/community_assets/images/apps/2124490/abc.jpg",
+                "https://shared.akamai.steamstatic.com/community_assets/images/apps/2124490/abc.jpg",
+                "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/abc.jpg",
+            ]
         );
         assert_eq!(
-            resolve_icon_url(2124490, "https://example.com/x.jpg").as_deref(),
-            Some("https://example.com/x.jpg")
+            resolve_icon_urls(2124490, "730/abc.jpg"),
+            vec![
+                "https://shared.fastly.steamstatic.com/community_assets/images/apps/730/abc.jpg",
+                "https://shared.akamai.steamstatic.com/community_assets/images/apps/730/abc.jpg",
+                "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/730/abc.jpg",
+            ]
         );
-        assert_eq!(resolve_icon_url(2124490, "  "), None);
+        assert_eq!(
+            resolve_icon_urls(2124490, "https://example.com/x.jpg"),
+            vec!["https://example.com/x.jpg"]
+        );
+        assert!(resolve_icon_urls(2124490, "  ").is_empty());
     }
 
     #[test]

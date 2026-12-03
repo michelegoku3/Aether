@@ -10,7 +10,7 @@
 
 use crate::achievements::kv1::{parse_binary, serialize_binary, KvDict, KvDocument, KvValue};
 use crate::achievements::schema::{
-    load_schema_for_app, resolve_icon_url, ParsedSchema, SchemaAchievement, SchemaSource,
+    load_schema_for_app, resolve_icon_urls, ParsedSchema, SchemaAchievement, SchemaSource,
     StatValueKind,
 };
 use crate::achievements::state::{
@@ -76,8 +76,8 @@ pub struct AchievementItemView {
     pub hidden: bool,
     pub unlocked: bool,
     pub unlock_time: u32,
-    pub icon_url: Option<String>,
-    pub icon_gray_url: Option<String>,
+    pub icon_urls: Vec<String>,
+    pub icon_gray_urls: Vec<String>,
     pub progress: Option<AchievementProgressView>,
 }
 
@@ -347,8 +347,8 @@ pub fn inspect_game_achievements(
             hidden: item.hidden,
             unlocked,
             unlock_time: unlock_time.unwrap_or(0),
-            icon_url: resolve_icon_url(app_id, &item.icon),
-            icon_gray_url: resolve_icon_url(app_id, &item.icon_gray),
+            icon_urls: resolve_icon_urls(app_id, &item.icon),
+            icon_gray_urls: resolve_icon_urls(app_id, &item.icon_gray),
             progress,
         });
     }
@@ -1334,8 +1334,12 @@ mod tests {
         assert_eq!(snap.account_id, 77);
         assert_eq!(snap.total_count, 2);
         assert_eq!(
-            snap.achievements[0].icon_url.as_deref(),
-            Some("https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/one.jpg")
+            snap.achievements[0].icon_urls,
+            vec![
+                "https://shared.fastly.steamstatic.com/community_assets/images/apps/2124490/one.jpg",
+                "https://shared.akamai.steamstatic.com/community_assets/images/apps/2124490/one.jpg",
+                "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps/2124490/one.jpg",
+            ]
         );
     }
 
