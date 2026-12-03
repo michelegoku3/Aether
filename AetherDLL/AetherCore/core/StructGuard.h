@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "core/SteamTypes.h"
@@ -58,7 +59,8 @@ static_assert(offsetof(steam::AppOwnership, freeLicense) == 0x28, "AppOwnership 
 // "borrowed" made Steam show the family-sharing banner on .lua apps.
 static_assert(offsetof(steam::AppOwnership, borrowed) == 0x2F, "AppOwnership borrowed");
 static_assert(offsetof(steam::AppOwnership, familyShared) == 0x35, "AppOwnership bool block");
-static_assert(sizeof(steam::AppOwnership) == 0x38, "AppOwnership size (0x36 used + padding)");
+static_assert(offsetof(steam::AppOwnership, devComp) == 0x36, "AppOwnership devComp");
+static_assert(sizeof(steam::AppOwnership) == 0x38, "AppOwnership size (0x36/0x37 used + padding)");
 
 // SteamUI app-overview prefix. Only the fields below 0x24 are declared (see
 // SteamTypes.h); these offsets are the ones Aether reads and the one it writes.
@@ -76,9 +78,11 @@ static_assert(offsetof(steam::DepotEntry, manifestGid) == 0x08, "DepotEntry layo
 static_assert(offsetof(steam::DepotEntry, manifestSize) == 0x10, "DepotEntry layout");
 static_assert(offsetof(steam::CUtlVector<steam::AppId>, size) == 0x10, "CUtlVector::size");
 
-// First and last byte of the contiguous 18-bool block.
+// First byte and size of the contiguous bool block (18 bytes in 0x36 builds,
+// 19 bytes in 0x37 builds that append devComp at +0x36).
 inline constexpr std::size_t kOwnershipBoolFirst = 0x24;
 inline constexpr std::size_t kOwnershipBoolCount = 18;
+inline constexpr std::size_t kOwnershipBoolCountExtended = 19;
 
 // ---- the published table --------------------------------------------------
 //
@@ -86,21 +90,28 @@ inline constexpr std::size_t kOwnershipBoolCount = 18;
 // layout this DLL was compiled against can be CHECKED instead of merely
 // asserted at build time.
 //
-// What we deliberately do NOT do: adapt. A C++ struct cannot be re-laid-out at
-// runtime, so if the published table disagrees with the compiled layout the
-// only safe move is to stop writing and say so loudly. That converts a silent
-// corruption into a visible, diagnosable degradation — which is the whole
-// point of the exercise.
+// What we deliberately do NOT do: adapt arbitrary shifts. A C++ struct cannot
+// be re-laid-out at runtime, so if the published table disagrees with the
+// compiled layout the only safe move is to stop writing and say so loudly.
+// When a trailing field extends the struct without moving any earlier member
+// (such as devComp extending AppOwnership from 0x36 to 0x37 inside the same
+// 0x38-byte padded layout), listing `compatible` lets one DLL safely serve
+// both builds.
 struct ExpectedLayout {
-    const char* key;      // "Struct.field" as published
-    std::size_t compiled; // what this binary was built with
+    const char* key;            // "Struct.field" as published
+    std::size_t compiled;       // what this binary was built with
+    std::size_t compatible = 0; // optional trailing-compatible value (0 = none)
+
+    constexpr bool Matches(std::uint32_t published) const noexcept {
+        return published == compiled || (compatible != 0 && published == compatible);
+    }
 };
 
 //: Checked against the table at startup. Every entry is proven by
 //: disassembly of both shipped builds.
 inline constexpr ExpectedLayout kExpectedLayout[] = {
     {"AppOwnership.bool_block_start", 0x24},
-    {"AppOwnership.size_bytes", 0x36},
+    {"AppOwnership.size_bytes", 0x37, 0x36},
     {"AppOwnership.timeStamp", 0x1C},
     {"AppOwnership.timeExpire", 0x20},
     {"AppOwnership.borrowed", 0x2F},
@@ -195,6 +206,7 @@ namespace detail {
 inline std::atomic<bool> g_contradicted{false};
 inline std::atomic<std::uint32_t> g_rejections{0};
 inline std::atomic<std::size_t> g_tableFields{0};
+inline std::atomic<std::size_t> g_ownershipBoolCount{kOwnershipBoolCount};
 } // namespace detail
 
 // Set when the published table disagrees with the compiled layout: every
@@ -208,7 +220,8 @@ inline Reason CheckOwnership(const steam::AppOwnership* o) {
         return Reason::TableMismatch;
 
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(o);
-    for (std::size_t i = 0; i < kOwnershipBoolCount; ++i) {
+    const std::size_t boolCount = detail::g_ownershipBoolCount.load(std::memory_order_relaxed);
+    for (std::size_t i = 0; i < boolCount; ++i) {
         if (bytes[kOwnershipBoolFirst + i] > 1)
             return Reason::BoolBlockNotBoolean;
     }
@@ -311,7 +324,13 @@ inline std::size_t ApplyTable(const std::unordered_map<std::string, std::uint32_
         const auto it = published.find(expected.key);
         if (it == published.end())
             continue; // older table: not an opinion
-        if (it->second == expected.compiled) {
+        if (expected.Matches(it->second)) {
+            if (std::string_view(expected.key) == "AppOwnership.size_bytes") {
+                const std::size_t count = it->second >= kOwnershipBoolFirst + kOwnershipBoolCountExtended
+                                              ? kOwnershipBoolCountExtended
+                                              : kOwnershipBoolCount;
+                detail::g_ownershipBoolCount.store(count, std::memory_order_relaxed);
+            }
             ++matched;
             continue;
         }
@@ -335,6 +354,7 @@ inline void ResetCounters() {
     detail::g_rejections.store(0, std::memory_order_relaxed);
     detail::g_contradicted.store(false, std::memory_order_relaxed);
     detail::g_tableFields.store(0, std::memory_order_relaxed);
+    detail::g_ownershipBoolCount.store(kOwnershipBoolCount, std::memory_order_relaxed);
 }
 
 } // namespace ac::abi::guard

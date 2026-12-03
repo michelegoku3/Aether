@@ -70,9 +70,10 @@ struct AppOwnership {
     std::uint32_t timeStamp;          // +0x1C proven offset
     std::uint32_t timeExpire;         // +0x20 proven offset
 
-    // ---- the eighteen booleans, +0x24..+0x35, contiguous (proven) --------
+    // ---- the boolean block, +0x24..+0x35 (18-bool) or +0x24..+0x36 (19-bool) ----
     // Valve only ever stores 0 or 1 here; StructGuard uses that to detect a
-    // shifted layout.
+    // shifted layout. Both 0x36-byte and 0x37-byte builds share identical
+    // offsets up to +0x35 and pad to sizeof(AppOwnership) == 0x38.
     bool ownsLicense;           // +0x24 likely  (= IsOwnedNow(license))
     bool licenseExpired;        // +0x25 likely  (bit 2 of license flags)
     bool isPermanent;           // +0x26 likely  (permanent/commercial helper)
@@ -93,6 +94,8 @@ struct AppOwnership {
     bool guestPass;             // +0x34 guess   (defaults 1, ANDead with bit 12)
     bool familyShared;          // +0x35 likely  (flags & 0x4000 + subscription
                                 //                match) <- read by Aether
+    bool devComp;               // +0x36 likely  ("DevComp" KV > 0; trailing padding on
+                                //                0x36-byte builds)
 };
 
 // Valve's CUtlMemory<T>: a growable, relocatable backing buffer.

@@ -704,6 +704,10 @@ void StructGuard() {
 
     CHECK(offsetof(AppOwnership, familyShared) == 0x35);
 
+    CHECK(offsetof(AppOwnership, devComp) == 0x36);
+
+    CHECK(sizeof(AppOwnership) == 0x38);
+
     CHECK(offsetof(PackageInfo, appIdVec) == 0x40);
 
     CHECK(offsetof(PackageInfo, depotIdVec) == 0x58);
@@ -886,6 +890,47 @@ void StructGuard() {
         CHECK(ApplyTable({{"Unrelated.field", 1}}, "test") == 0);
 
         CHECK(!LayoutContradicted());
+
+        // Extended 0x37-byte AppOwnership layout (19 bools, devComp at +0x36)
+        // is accepted alongside the 0x36-byte layout while incompatible sizes
+        // still latch LayoutContradicted().
+        ResetCounters();
+
+        table["AppOwnership.bool_block_start"] = 0x24;
+
+        table["AppOwnership.size_bytes"] = 0x37;
+
+        CHECK(ApplyTable(table, "beta-test") == 5);
+
+        CHECK(!LayoutContradicted());
+
+        AppOwnership betaOut{};
+
+        betaOut.releaseState = ac::steam::AppReleaseState::Released;
+
+        reinterpret_cast<std::uint8_t*>(&betaOut)[0x36] = 0x7F;
+
+        CHECK(CheckOwnership(&betaOut) == Reason::BoolBlockNotBoolean);
+
+        // Under the 0x36-byte layout, +0x36 is trailing padding and stays unchecked.
+        ResetCounters();
+
+        table["AppOwnership.size_bytes"] = 0x36;
+
+        CHECK(ApplyTable(table, "stable-test") == 5);
+
+        CHECK(!LayoutContradicted());
+
+        CHECK(Passed(CheckOwnership(&betaOut)));
+
+        // Any other size_bytes is still a contradiction.
+        ResetCounters();
+
+        table["AppOwnership.size_bytes"] = 0x38;
+
+        ApplyTable(table, "bad-size-test");
+
+        CHECK(LayoutContradicted());
     }
 
     // 8b. The steamui table publishes the app-overview prefix. Same contract:
