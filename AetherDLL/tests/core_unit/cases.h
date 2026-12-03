@@ -117,6 +117,7 @@ void PayloadAttestTest();
 void ProductInfoQueueTest();
 void HubcapKeyPolicyTest();
 void SteamBetaChannelTest();
+void StartupNoticePolicyTest();
 void AppOverviewTest();
 void DepotPlanTest();
 void PackageSeedTest();

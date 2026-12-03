@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
         {"productinfo_queue", ProductInfoQueueTest},
         {"hubcap_key", HubcapKeyPolicyTest},
         {"steam_beta", SteamBetaChannelTest},
+        {"startup_notice_policy", StartupNoticePolicyTest},
         {"overview", AppOverviewTest},
         {"depot_plan", DepotPlanTest},
         {"package_seed", PackageSeedTest},

@@ -87,8 +87,9 @@ inline const char* ReasonName(Reason reason) {
 // key (no key -> nothing to check), asks `/user/stats`, stores the verdict in
 // g_state for status.json, and shows ONE warning box when the key is inactive.
 // `showNotice=false` keeps the probe and the status but suppresses the box: a
-// Steam beta client already raises its own startup notice, and Steam must never
-// open two popups at once. Never blocks Steam's startup thread and never logs
+// more severe startup notice (Steam beta, AetherDesk data folder moved) already
+// owns the single popup for this start (`core/StartupNoticePolicy.h`), and Steam
+// must never open two popups. Never blocks Steam's startup thread and never logs
 // the key. The flag has no default so every call site states the decision.
 bool StartCheck(bool showNotice);
 

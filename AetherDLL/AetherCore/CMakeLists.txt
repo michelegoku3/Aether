@@ -20,6 +20,7 @@ add_library(AetherCore SHARED
     core/StructGuard.cpp
     core/SteamVersion.cpp
     core/SteamBetaNotice.cpp
+    core/DeskBridgeNotice.cpp
     core/AppManifestOwner.cpp
     core/InstalledDepotRepair.cpp
 

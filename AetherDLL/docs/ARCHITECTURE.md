@@ -420,10 +420,11 @@ instead of skipping the new donor as "already tried". Probe requests are paced
   `statusMetadataMutex`; runtime counters keep their existing locks/atomics.
 * IPC maps are published ONCE before setting atomic `loaded`; no reader may
   touch the maps before acquiring that flag. Init attempts are serialized.
-* Startup notices never stack: the Steam client channel (`<Steam>\package\beta`,
-  BootSteps step 11) decides first, so a beta client shows only the "Steam Beta
-  detected" box and the Hubcap key box is suppressed (`StartCheck(false)`) while
-  its probe still updates `status.json`.
+* Startup notices never stack: exactly one box per Steam start, chosen by
+  severity — Steam beta, then a moved AetherDesk data folder, then an inactive
+  Hubcap key (`core/StartupNoticePolicy.h`). Each kind suppresses the ones below
+  it, so a beta client shows only the "Steam Beta detected" box and a suppressed
+  Hubcap check still probes and updates `status.json` (`StartCheck(false)`).
 * Pattern indexes are built from the local cache first (with missing tables
   fetched synchronously without polling the remote index) and refreshed in the
   background after hooks install, then published under `patterns.mutex`;

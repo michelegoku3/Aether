@@ -60,7 +60,8 @@ void RunCheck(bool showNotice) {
                 ReasonName(verdict.reason), response.networkError ? 1 : 0, response.status);
     if (verdict.state == State::Inactive) {
         if (!showNotice) {
-            AC_LOG_WARN(kModule, "Saved Hubcap key is not active; startup warning suppressed (Steam beta).");
+            AC_LOG_WARN(kModule,
+                        "Saved Hubcap key is not active; startup warning suppressed by a higher-priority notice.");
             return;
         }
         AC_LOG_WARN(kModule, "Saved Hubcap key is not active; showing the startup warning.");

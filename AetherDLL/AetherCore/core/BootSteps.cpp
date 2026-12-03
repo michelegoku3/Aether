@@ -10,12 +10,14 @@
 #include "core/AetherCoreState.h"
 #include "core/AppManifestOwner.h"
 #include "core/Constants.h"
+#include "core/DeskBridgeNotice.h"
 #include "core/HookBootstrap.h"
 #include "core/HookManager.h"
 #include "core/InstalledDepotRepair.h"
 #include "core/Logger.h"
 #include "core/NetPacketAbi.h"
 #include "core/Settings.h"
+#include "core/StartupNoticePolicy.h"
 #include "core/SteamBetaNotice.h"
 #include "core/SteamVersion.h"
 #include "core/StructGuard.h"
@@ -84,8 +86,11 @@ std::vector<std::string> CollectAcfWatchDirs() { return steamlibrary::SteamAppsD
 //   10f. DirWatch              (depends on: lua scripts — startup files already
 //                              scanned, so they don't look like hot-reload adds)
 //   11. Steam client channel   (depends on: resolve + logger + status writer;
-//                              the beta notice replaces the Hubcap one)
-//   12. Hubcap key check       (depends on: logger + status writer + Desk bridge)
+//                              the beta notice owns the popup slot)
+//   11b. Desk bridge notice    (depends on: resolve + step 11; only when the
+//                              data folder moved on a stable client)
+//   12. Hubcap key check       (depends on: logger + status writer + the two
+//                              notices above, which suppress its box)
 
 bool ResolveStage(HMODULE self, BootContext& ctx) {
     (void)ctx;
@@ -396,10 +401,11 @@ void InitThreadLogic(HMODULE self) {
 
     // 11. Steam client channel: read <steam>\package\beta, the branch marker
     //     Steam writes (empty/absent on stable), and publish it for status.json.
-    //     The beta client is not supported, so it raises the ONE startup notice
-    //     and the Hubcap box is suppressed: Steam must never open two popups,
-    //     and replacing a key would not make Aether work on an unsupported
-    //     client. Depends on: resolve (steamInstallPath) + logger + status writer.
+    //     The beta client is not supported, so it owns the startup notice slot
+    //     for this session and suppresses both the moved-folder and the Hubcap
+    //     boxes: Steam must never open two popups, and replacing a key would not
+    //     make Aether work on an unsupported client.
+    //     Depends on: resolve (steamInstallPath) + logger + status writer.
     std::string betaBranch = ac::DetectSteamBetaBranch(g_state.steamInstallPath);
     {
         // The read happens above: the mutex only publishes the string, and the
@@ -407,8 +413,16 @@ void InitThreadLogic(HMODULE self) {
         std::lock_guard lock(g_state.statusMetadataMutex);
         g_state.steamBetaBranch = betaBranch;
     }
-    if (!betaBranch.empty())
+    // One startup notice per session, chosen by severity: an unsupported client
+    // breaks everything, a moved data folder costs backups and configuration, an
+    // inactive key only blocks Hubcap features. Each kind suppresses the ones
+    // below it, so Steam never stacks two boxes.
+    const bool deskMoved = ctx.deskBridge.status == deskpaths::BridgeStatus::Stale;
+    const notices::Kind primary = notices::Select(!betaBranch.empty(), deskMoved, false);
+    if (primary == notices::Kind::SteamBeta)
         ac::steambeta::StartNotice(betaBranch);
+    else if (primary == notices::Kind::DeskMoved)
+        ac::deskbridge::StartNotice(ctx.deskBridge.rawPath);
     // Publish the channel now: with no saved Hubcap key the probe returns before
     // its own write, and status.json must still carry the field.
     status::Write();
@@ -416,10 +430,11 @@ void InitThreadLogic(HMODULE self) {
     // 12. Hubcap key check: one `/user/stats` probe on its own named worker so
     //     a player who never opens AetherDesk still learns at Steam startup
     //     that the saved key is expired. No key -> no probe, no warning; a
-    //     transport failure stays unknown and never raises a box. On a beta
-    //     client the probe still runs (status.json stays truthful) but the box
-    //     is suppressed. Depends on: logger + status writer + Desk bridge.
-    ac::hubcapkey::StartCheck(betaBranch.empty());
+    //     transport failure stays unknown and never raises a box. The probe
+    //     always runs (status.json stays truthful); its box appears only when no
+    //     more severe notice owns the startup slot for this session.
+    //     Depends on: logger + status writer + the notices above.
+    ac::hubcapkey::StartCheck(notices::Select(!betaBranch.empty(), deskMoved, true) == notices::Kind::HubcapInactive);
 
     // 13. Pattern index refresh: consult state/patterns.txt in the background
     //     after hooks are armed, updating cached tables on disk for future

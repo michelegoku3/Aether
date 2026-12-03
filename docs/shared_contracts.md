@@ -69,6 +69,10 @@ or empty pointer is normal (AetherDesk never ran against that Steam install) and
 raises nothing. Neither side ever creates the pointer or the data folder on the
 other's behalf; the next AetherDesk start repairs the pointer.
 
+The startup notice order is Steam beta → AetherDesk data folder moved → Hubcap
+key inactive. Exactly one box is shown per Steam start, and each kind suppresses
+the ones below it.
+
 ## 2. Manifest backup/restore contract
 
 Twins:
