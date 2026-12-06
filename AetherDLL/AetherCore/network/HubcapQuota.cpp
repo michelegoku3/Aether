@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "network/HubcapQuota.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -149,16 +150,26 @@ bool WriteQuota(const std::string& path, const QuotaState& state) {
                                       static_cast<unsigned long long>(state.workshopUsed));
     if (written <= 0 || written >= static_cast<int>(sizeof(body)))
         return false;
-    const std::string temporary = path + ".tmp";
+    static std::atomic<std::uint64_t> s_tmpSeq{0};
+    const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
+    const std::string temporary =
+        path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
     {
         std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
         if (!output)
             return false;
         output.write(body, static_cast<std::streamsize>(std::strlen(body)));
-        if (!output)
+        if (!output) {
+            output.close();
+            winfile::Delete(temporary);
             return false;
+        }
     }
-    return backup::io::AtomicReplace(temporary, path);
+    if (!backup::io::AtomicReplace(temporary, path)) {
+        winfile::Delete(temporary);
+        return false;
+    }
+    return true;
 }
 
 // Exclusive create-new lock with delete-on-close semantics: closing the handle

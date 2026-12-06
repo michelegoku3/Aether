@@ -258,8 +258,9 @@ fn quota_path() -> PathBuf {
 // ============================================================================
 
 /// Creates the lock file exclusively. On Windows the handle carries
-/// FILE_FLAG_DELETE_ON_CLOSE: closing it — normally or on a crash — removes
-/// the file, so a lock can never outlive its owner.
+/// `share_mode(0)` and `FILE_FLAG_DELETE_ON_CLOSE` (matching `HubcapQuota.cpp`):
+/// no other process can unlink a live lock, and closing the handle — normally
+/// or on a crash — removes the file automatically.
 #[cfg(windows)]
 fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -267,6 +268,7 @@ fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .share_mode(0)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
         .open(path)
 }
@@ -311,7 +313,12 @@ impl QuotaFileGuard {
                         _file: file,
                     })
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
                     let stale = std::fs::metadata(&lock_path)
                         .and_then(|meta| meta.modified())
                         .ok()
@@ -319,18 +326,25 @@ impl QuotaFileGuard {
                         .map(|age| age > QUOTA_LOCK_STALE_AFTER)
                         .unwrap_or(false);
                     if stale {
-                        // The previous holder died without releasing: break the
-                        // lock and retry. A live holder keeps the file, so the
-                        // remove simply re-races on the next iteration.
-                        let _ = std::fs::remove_file(&lock_path);
-                        crate::desk_log_warn!(
-                            "hubcap",
-                            "Broke stale Hubcap quota lock path={}",
-                            lock_path.display()
-                        );
-                        continue;
+                        // A live Windows holder opens the lock with share_mode(0),
+                        // so `remove_file` only succeeds when the previous holder
+                        // is gone. Never log or busy-spin when unlink fails.
+                        if std::fs::remove_file(&lock_path).is_ok() {
+                            crate::desk_log_warn!(
+                                "hubcap",
+                                "Broke stale Hubcap quota lock path={}",
+                                lock_path.display()
+                            );
+                            continue;
+                        }
                     }
                     if Instant::now() >= deadline {
+                        crate::desk_log_error!(
+                            "hubcap",
+                            "Hubcap quota lock stayed busy for {}s path={}",
+                            QUOTA_LOCK_TIMEOUT.as_secs(),
+                            lock_path.display()
+                        );
                         return Err(format!(
                             "Hubcap quota lock stayed busy for {}s: {}",
                             QUOTA_LOCK_TIMEOUT.as_secs(),
@@ -407,53 +421,93 @@ fn quota_slot(quota: &mut PersistedQuota, kind: GenerationKind) -> &mut u32 {
     }
 }
 
-/// Reads the persisted quota, resetting it when the fixed-EST day rolled
-/// over. Any read/parse failure yields a fresh zeroed quota for today:
-/// accounting is best-effort and must never wedge generation.
-fn read_quota(quota_path: &Path) -> PersistedQuota {
+/// Preserves an unreadable or corrupt quota file as `<path>.corrupt-<epoch>`
+/// for forensics before refusing generation. Best-effort by design.
+fn preserve_corrupt_quota_copy(quota_path: &Path) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut backup = quota_path.as_os_str().to_os_string();
+    backup.push(format!(".corrupt-{ts}"));
+    let backup_path = PathBuf::from(backup);
+    match std::fs::copy(quota_path, &backup_path) {
+        Ok(_) => crate::desk_log_warn!(
+            "hubcap",
+            "Preserved corrupt Hubcap quota file backup={}",
+            backup_path.display()
+        ),
+        Err(error) => crate::desk_log_warn!(
+            "hubcap",
+            "Could not copy corrupt Hubcap quota file path={} backup={}: {}",
+            quota_path.display(),
+            backup_path.display(),
+            error
+        ),
+    }
+}
+
+/// Reads the persisted quota, resetting it when the fixed-EST day rolled over.
+///
+/// Fail-closed by contract (§4, matching `HubcapQuota.cpp`): a missing file is
+/// a fresh install (starts at zero), while a present file that cannot be read
+/// or parsed is quarantined to `.corrupt-<epoch>` and returns `Err` instead of
+/// resetting the daily budget.
+fn read_quota(quota_path: &Path) -> Result<PersistedQuota, String> {
     let today = current_est_day();
     let fresh = || PersistedQuota {
         day: today.clone(),
         ..PersistedQuota::default()
     };
-    let Ok(bytes) = std::fs::read(quota_path) else {
-        return fresh();
-    };
-    match serde_json::from_slice::<PersistedQuota>(&bytes) {
-        Ok(quota) if quota.day == today => quota,
-        Ok(_) => fresh(),
+    let bytes = match std::fs::read(quota_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(fresh()),
         Err(error) => {
             crate::desk_log_warn!(
                 "hubcap",
-                "Quota state parse failed path={}: {}",
+                "Quota state unreadable path={}: {}",
                 quota_path.display(),
                 error
             );
-            fresh()
+            preserve_corrupt_quota_copy(quota_path);
+            return Err(format!(
+                "Hubcap quota state file is unreadable (see {}.corrupt-*): {error}",
+                quota_path.display()
+            ));
+        }
+    };
+    match serde_json::from_slice::<PersistedQuota>(&bytes) {
+        Ok(quota) if quota.day == today => Ok(quota),
+        Ok(_) => Ok(fresh()),
+        Err(error) => {
+            crate::desk_log_warn!(
+                "hubcap",
+                "Quota state corrupt path={}: {}",
+                quota_path.display(),
+                error
+            );
+            preserve_corrupt_quota_copy(quota_path);
+            Err(format!(
+                "Hubcap quota state file is corrupt (see {}.corrupt-*): {error}",
+                quota_path.display()
+            ))
         }
     }
 }
 
 fn write_quota(quota_path: &Path, quota: &PersistedQuota) -> Result<(), String> {
-    if let Some(parent) = quota_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create Hubcap quota directory: {e}"))?;
-    }
-    let temporary = quota_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec(quota)
         .map_err(|e| format!("Could not serialize Hubcap quota state: {e}"))?;
-    std::fs::write(&temporary, bytes)
-        .map_err(|e| format!("Could not write Hubcap quota state: {e}"))?;
-    std::fs::rename(&temporary, quota_path)
+    crate::core::state_io::write_atomic(quota_path, &bytes)
         .map_err(|e| format!("Could not commit Hubcap quota state: {e}"))
 }
 
 /// Blocking reserve: one read-modify-write cycle under the cross-process
 /// lock. `Err` means the budget is exhausted OR the shared state is
-/// unavailable — both must block the generation.
+/// unavailable/corrupt — both block generation.
 pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Result<(), String> {
     let _guard = QuotaFileGuard::acquire(quota_path)?;
-    let mut quota = read_quota(quota_path);
+    let mut quota = read_quota(quota_path)?;
     let used = *quota_slot(&mut quota, kind);
     let limit = quota_limit(kind);
     crate::desk_log_debug!(
@@ -507,7 +561,18 @@ pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
             return;
         }
     };
-    let mut quota = read_quota(quota_path);
+    let mut quota = match read_quota(quota_path) {
+        Ok(quota) => quota,
+        Err(error) => {
+            crate::desk_log_warn!(
+                "hubcap",
+                "Quota release skipped because state is unreadable kind={:?}: {}",
+                kind,
+                error
+            );
+            return;
+        }
+    };
     let used = *quota_slot(&mut quota, kind);
     *quota_slot(&mut quota, kind) = used.saturating_sub(1);
     if let Err(error) = write_quota(quota_path, &quota) {

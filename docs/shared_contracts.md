@@ -139,7 +139,14 @@ Twins: `AetherDesk/src-tauri/src/providers/hubcap_generation.rs` ↔
 - Daily budget: **1500 game/day**, **500 workshop/day**; reset at fixed **EST
   midnight** (like the provider), not local midnight.
 - One state file + `.lock` sibling: every read-modify-write cycle happens under
-  lock, so counters stay coherent no matter which process writes.
+  an exclusive lock (`CREATE_NEW | FILE_FLAG_DELETE_ON_CLOSE` with `dwShareMode = 0`
+  on Windows, stale break after 5 s only when unlink succeeds, 10 s timeout,
+  20 ms retry) and publishes through a unique per-process temp file + atomic
+  replace, so counters stay coherent no matter which process writes.
+- **Fail-closed on corrupt state**: a missing quota file is a fresh install
+  (starts at zero), while a present file that cannot be read or parsed is
+  preserved as `<path>.corrupt-<epoch>` and refuses generation without
+  overwriting the file in both halves.
 - **reserve → request → release-on-failure**: a failed attempt returns the
   reserved unit (no transient error burns quota).
 - The DLL reserves game generations only (workshop is Desk-only).
