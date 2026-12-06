@@ -28,6 +28,41 @@ impl Default for SpecificInstallPolicy {
     }
 }
 
+/// Emits `notify_store_change` when dropped once armed, ensuring the UI
+/// observes any committed Lua/manifest change even when a post-commit step
+/// returns `Err`.
+struct StoreChangeNotifier<'a> {
+    app: &'a tauri::AppHandle,
+    app_id: u32,
+    armed: bool,
+}
+
+impl<'a> StoreChangeNotifier<'a> {
+    fn armed(app: &'a tauri::AppHandle, app_id: u32) -> Self {
+        Self {
+            app,
+            app_id,
+            armed: true,
+        }
+    }
+
+    fn fire_now(mut self) {
+        if self.armed {
+            self.armed = false;
+            notify_store_change(self.app, self.app_id);
+        }
+    }
+}
+
+impl Drop for StoreChangeNotifier<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            notify_store_change(self.app, self.app_id);
+        }
+    }
+}
+
 pub(super) async fn install_standard_package(
     app: &tauri::AppHandle,
     app_id: u32,
@@ -39,8 +74,18 @@ pub(super) async fn install_standard_package(
     let mutation = plan.commit_for(app).await?;
     let steam = SteamCompat::new(steam_path);
     steam.clear_residual_download_state(app_id);
-    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
+    // Contract §3 (manifest first, Lua last): publish any locally backed-up
+    // manifests into depotcache and verify completeness BEFORE committing the
+    // Lua hot-reload trigger.
     restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
+    verify_package_completeness_before_commit(
+        app_id,
+        steam_path,
+        &package.lua_content,
+        &package.manifest_files,
+    )?;
+    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
+    let notifier = StoreChangeNotifier::armed(app, app_id);
     verify_referenced_manifests(app_id, steam_path, &package.lua_content)?;
     apply_update_policy_and_backup(
         app,
@@ -68,7 +113,7 @@ pub(super) async fn install_standard_package(
             error
         ),
     }
-    notify_store_change(app, app_id);
+    notifier.fire_now();
     Ok(format!(
         "Successfully completed {} download for App ID {}. Lua installed, {} manifest file(s) preloaded into Steam depotcache.",
         source,
@@ -99,8 +144,17 @@ pub(super) async fn install_specific_package(
     if policy.clear_residual_download {
         steam.clear_residual_download_state(app_id);
     }
-    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
+    // Contract §3 (manifest first, Lua last): restore backup manifests and
+    // verify completeness BEFORE committing the Lua trigger.
     restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
+    verify_package_completeness_before_commit(
+        app_id,
+        steam_path,
+        &package.lua_content,
+        &package.manifest_files,
+    )?;
+    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
+    let notifier = StoreChangeNotifier::armed(app, app_id);
     verify_referenced_manifests(app_id, steam_path, &package.lua_content)?;
     apply_update_policy_and_backup(
         app,
@@ -124,7 +178,7 @@ pub(super) async fn install_specific_package(
         app_id,
         &mut installed_rows,
     );
-    notify_store_change(app, app_id);
+    notifier.fire_now();
     Ok(installed_rows)
 }
 
@@ -140,6 +194,67 @@ async fn restore_local_manifests(
         generation: resolver::Generation::LocalOnly,
     })
     .await?;
+    Ok(())
+}
+
+/// Pre-commit completeness gate (§3): verifies every enabled pin in
+/// `lua_content` is either bundled (non-empty) in `manifest_files` or already
+/// available locally on disk, so a package with missing manifests is rejected
+/// BEFORE `install_lua_and_manifest_files` publishes `<app_id>.lua`.
+fn verify_package_completeness_before_commit(
+    app_id: u32,
+    steam_path: &str,
+    lua_content: &str,
+    manifest_files: &[ManifestPackageFile],
+) -> Result<(), String> {
+    let pins = enabled_pins_from_content(lua_content);
+    if pins.is_empty() {
+        return Ok(());
+    }
+    let bundled: std::collections::HashSet<String> = manifest_files
+        .iter()
+        .filter(|file| !file.bytes.is_empty())
+        .filter_map(|file| {
+            std::path::Path::new(&file.file_name)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.to_ascii_lowercase())
+        })
+        .collect();
+    let not_bundled: Vec<_> = pins
+        .into_iter()
+        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin).to_ascii_lowercase()))
+        .collect();
+    if not_bundled.is_empty() {
+        return Ok(());
+    }
+    let completeness = resolver::verify_available(steam_path, app_id, &not_bundled);
+    if !completeness.missing.is_empty() {
+        let missing = completeness
+            .missing
+            .iter()
+            .map(|pin| format!("{}_{}", pin.depot_id, pin.manifest_id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::desk_log_error!(
+            "store",
+            "Pre-commit manifest completeness gate failed app_id={} missing={}",
+            app_id,
+            completeness.missing.len()
+        );
+        return Err(format!(
+            "Package was not installed: {} referenced manifest(s) are missing or empty before Lua commit: {}",
+            completeness.missing.len(),
+            missing
+        ));
+    }
+    crate::desk_log_debug!(
+        "store",
+        "Pre-commit manifest completeness gate passed app_id={} bundled={} local={}",
+        app_id,
+        bundled.len(),
+        completeness.verified
+    );
     Ok(())
 }
 
@@ -236,4 +351,41 @@ fn notify_store_change(app: &tauri::AppHandle, app_id: u32) {
         crate::core::library_events::LibraryChangeOrigin::Store,
         [app_id],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_commit_completeness_gate_rejects_missing_pin_and_accepts_bundled_or_local() {
+        let steam = tempfile::tempdir().expect("temp steam dir");
+        std::fs::write(steam.path().join("steam.exe"), b"fake-steam").expect("steam.exe");
+        std::fs::create_dir_all(steam.path().join("depotcache")).expect("depotcache");
+        let steam_path = steam.path().display().to_string();
+
+        let lua = "addappid(100)\nsetManifestid(101, \"1001\")\nsetManifestid(102, \"2002\")\n";
+        let bundled = vec![ManifestPackageFile {
+            file_name: "101_1001.manifest".to_string(),
+            bytes: b"bundled-101".to_vec(),
+        }];
+
+        // Pin 102:2002 is neither bundled nor on disk -> must fail BEFORE Lua commit.
+        let err =
+            verify_package_completeness_before_commit(987_654_321, &steam_path, lua, &bundled)
+                .expect_err("missing non-bundled pin must fail before Lua commit");
+        assert!(
+            err.contains("102_2002"),
+            "error must name missing pin: {err}"
+        );
+
+        // Once 102_2002.manifest is present in depotcache, pre-commit gate passes.
+        std::fs::write(
+            steam.path().join("depotcache").join("102_2002.manifest"),
+            b"local-102",
+        )
+        .expect("write local manifest");
+        verify_package_completeness_before_commit(987_654_321, &steam_path, lua, &bundled)
+            .expect("bundled + local manifests satisfy pre-commit gate");
+    }
 }

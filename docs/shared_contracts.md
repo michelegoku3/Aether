@@ -112,8 +112,11 @@ archive **pre AND post** (see §5).
 The Lua in `config\stplug-in\` is the DLL hot-reload **trigger**: the moment it
 appears, every manifest it references must already be visible in depotcache.
 Implementations:
-- Desk: `steam/compat.rs` → `install_lua_and_manifest_files` (staging → remove
-  old targets → rename manifests → verify → rename Lua → verify).
+- Desk: `steam/compat.rs` → `install_lua_and_manifest_files` (staging →
+  pre-rename verification → atomic rename manifests → verify → atomic rename
+  Lua → verify); `application/store/installation.rs` restores locally backed-up
+  manifests and passes the pre-commit completeness gate before invoking
+  `install_lua_and_manifest_files`.
 - Desk: `manifest/pin_refresh.rs` → `refresh_game_pins_from_hubcap` (completeness
   gate BEFORE `realign_commented_pins`).
 - DLL: live generation writes to depotcache (temp + `AtomicReplace` + size
