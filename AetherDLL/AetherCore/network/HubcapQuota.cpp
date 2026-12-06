@@ -152,8 +152,7 @@ bool WriteQuota(const std::string& path, const QuotaState& state) {
         return false;
     static std::atomic<std::uint64_t> s_tmpSeq{0};
     const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
-    const std::string temporary =
-        path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
+    const std::string temporary = path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
     {
         std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
         if (!output)

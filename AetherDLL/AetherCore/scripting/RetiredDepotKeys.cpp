@@ -114,8 +114,8 @@ void PreserveCorruptCopy(const std::string& path) {
     try {
         const std::string backup = path + ".corrupt-" + std::to_string(std::time(nullptr));
         std::error_code ec;
-        std::filesystem::copy_file(winfile::ToPath(path), winfile::ToPath(backup),
-                                   std::filesystem::copy_options::none, ec);
+        std::filesystem::copy_file(winfile::ToPath(path), winfile::ToPath(backup), std::filesystem::copy_options::none,
+                                   ec);
         if (!ec)
             AC_LOG_WARN(kModule, "Preserved corrupt retired depot keys store as %s.", backup.c_str());
         // Forensics copy is best-effort; failure must not alter the abort path.
@@ -156,8 +156,7 @@ bool WriteStoreAtomic(const std::string& path, const std::unordered_map<steam::A
     const std::string body = SerializeJson(keys);
     static std::atomic<std::uint64_t> s_tmpSeq{0};
     const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
-    const std::string temporary =
-        path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
+    const std::string temporary = path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
     {
         std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
         if (!output)
