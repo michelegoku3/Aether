@@ -31,6 +31,7 @@ must agree on, or you add/rename an IPC command.
 - [9. ACF ownership: who writes which field](#9-acf-ownership-who-writes-which-field)
 - [10. Log line contract](#10-log-line-contract)
 - [11. Client achievement page: local state only](#11-client-achievement-page-local-state-only)
+- [12. Retired depot keys (Steam teardown fallback)](#12-retired-depot-keys-steam-teardown-fallback)
 
 ---
 
@@ -44,6 +45,7 @@ must agree on, or you add/rename an IPC command.
 | `<AetherData>\backup\<app_id>\lua\history\<app>-<millis>[-n].lua` | modified versions, content-deduplicated | Desk (`archive_lua_history`), DLL ("as-missing" copy only) |
 | `<AetherData>\backup\<app_id>\lua\<depot>_<gid>.manifest` | referenced manifests (active AND commented pins) + Workshop manifests | Desk and DLL (contract §2) |
 | `<AetherData>\state\hubcap_generation_quota.json` (+ `.lock` sibling) | shared daily budget | Desk and DLL (contract §4) |
+| `<AetherData>\state\retired_depot_keys.json` (+ `.lock` sibling) | retired depot decryption keys for Steam teardown | Desk and DLL (contract §12) |
 | `<AetherData>\temp\hubcap\workshop\<item>.manifest` | per-item keyed Workshop cache (Desk only) | Desk |
 | `<AetherData>\state\workshop_unavailable.json` | terminal Workshop `404`s, keyed by item + manifest, 24 h lifetime | Desk only |
 | `<AetherData>\state\hubcap_game_updates.json` | monitor checkpoint (fingerprint, `contents_checked`, …) | Desk only |
@@ -633,6 +635,24 @@ Twins: Desk (`AetherDesk/src-tauri/src/achievements/`), DLL (`AetherDLL/AetherCo
 - **Three-target atomic commit with rollback.** Desk updates `<AetherData>\backup\<app_id>\achievements\UserGameStats_<account>_<app_id>.json` (`aether-achievement-mirror-v1`), `<AetherData>\backup\<app_id>\achievements\UserGameStats_<account>_<app_id>.bin`, and `<Steam>\appcache\stats\UserGameStats_<account>_<app_id>.bin` under the per-game mutation lock (`core::game_mutations`). Updating both backups alongside Steam's cache keeps achievement counts equal so AetherDLL's monotone guard never reverts intentional relocks.
 - **Lossless KV1 patching and progress stat sync.** Desk preserves unrelated stat buckets, unknown keys, and outer dictionary markers; relocking clears bits in both `data` and `pendingbits` and removes the corresponding entry from `AchievementTimes`. For achievements with a schema `progress` stat (`statvalue` operation), unlocking raises the linked stat bucket (`Int32`/`Float32`, preserving existing binary type or falling back to schema `"type"`) to at least the highest unlocked achievement's `max_val` across all tiers sharing that `stat_id`, and relocking clamps it back to the highest still-unlocked tier's `max_val` (or `min_val` when none remain unlocked) so both Desk and Steam's client page reflect the new state.
 - **Save confirmation gate.** Saving pending edits presents a 10-second non-skippable confirmation popup (`Edit anyway` / `Cancel`) warning that changes on owned/shared games sync to Steam servers and bulk unlocks are discouraged, unless `achievements_save_warning_dismissed` is persisted in `settings.json`.
+
+---
+
+## 12. Retired depot keys (Steam teardown fallback)
+
+Twins:
+- Desk: `AetherDesk/src-tauri/src/core/retired_depot_keys.rs`, `AetherDesk/src-tauri/src/core/library_removal.rs`
+- DLL: `AetherDLL/AetherCore/scripting/RetiredDepotKeysCodec.h`, `AetherDLL/AetherCore/scripting/RetiredDepotKeys.cpp`, `AetherDLL/AetherCore/scripting/LuaData.cpp`, `AetherDLL/AetherCore/hooks/steamclient/DepotHooks.cpp`, `AetherDLL/AetherCore/hooks/steamclient/DecryptionKeyHook.cpp`
+
+When a `.lua` is removed (or drops a DLC depot) on a genuinely owned, installed game, Steam marks the dropped depots as removed and runs a `Reconfiguring` update to delete their files and restore any overwritten base-game files. To read each removed depot's local `.manifest` during `Reconfiguring`, Steam calls `LoadDepotDecryptionKey` / `ConfigStoreGetBinary` for that depot. Without the decryption key, Steam aborts in a loop with `Missing decryption key` ("Content still encrypted").
+
+- **Format.** `<AetherData>\state\retired_depot_keys.json` stores `{"version":1,"keys":{"<depot_id>":"<hex_key>",...}}` with positive numeric depot IDs sorted ascending and even-length hex keys.
+- **Locking and publication.** Both halves serialize read-modify-write through the sibling `retired_depot_keys.lock` (`CREATE_NEW | FILE_FLAG_DELETE_ON_CLOSE` on Windows, stale break after 60 s, 5 s timeout, 25 ms retry) and publish via atomic temp-file rename. Reads are fail-open (missing or corrupt file is treated as an empty map with a warning).
+- **Zero-race handoff.**
+  - In AetherDLL, `LuaData::UnloadFile` copies every non-empty key whose depot ref-count drops to zero into `retiredDepotKeys` under the same unique lock before `NotifyLicenseChanged` runs; `DirWatch` persists the retired map to disk so it survives a restart. Re-adding a depot clears its retired entry.
+  - In AetherDesk, `remove_lua_from_library` persists the `.lua`'s depot keys (when the app has an installed `appmanifest_*.acf`) and restores any missing `InstalledDepots` manifests from local backup into `Steam\depotcache` **before** deleting `<app_id>.lua`.
+- **Key lookup precedence.** `LoadDepotDecryptionKey` and `ConfigStoreGetBinary` check: (1) active `LuaData::DepotKeyHex`, (2) Steam's original function, (3) `LuaData::RetiredDepotKeyHex` only when Steam's lookup returns `<= 0`. Retired keys are never consulted for ownership, licensing, or `package0`.
+- **Fail-safe pruning.** At DLL startup and after ACF changes in `DirWatch`, AetherDLL scans `InstalledDepots` and `MountedDepots` across every Steam library's `appmanifest_*.acf` and drops retired keys no longer referenced by any ACF. If any ACF cannot be opened or read, the prune aborts without dropping any key.
 
 ---
 
