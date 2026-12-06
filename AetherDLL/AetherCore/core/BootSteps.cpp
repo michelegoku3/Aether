@@ -31,6 +31,7 @@
 #include "inject/SteamclientAttach.h"
 #include "inject/SteamuiAttach.h"
 #include "scripting/DirWatch.h"
+#include "scripting/RetiredDepotKeys.h"
 #include "scripting/ScriptEngine.h"
 #include "security/HubcapKeyCheck.h"
 #include "utils/DeskPaths.h"
@@ -391,6 +392,9 @@ void InitThreadLogic(HMODULE self) {
     ctx.patternsOk = InitPatternsStage(ctx);
     SeedAbiStage();
     InitLuaStage();
+    // Seed persisted retired depot keys before hooks go live so Steam can
+    // decrypt local manifests if a previous session left a DLC teardown pending.
+    ac::retiredkeys::LoadAndPruneAtStartup();
     // Apply owner policy synchronously after Lua init and before hook install
     // (FamilyLenders::Init) and Steam's manifest reads so stale LastOwner
     // banner stamps cannot look like real Valve Steam Family licenses.

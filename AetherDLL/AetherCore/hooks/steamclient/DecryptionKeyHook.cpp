@@ -37,20 +37,31 @@ std::int32_t h_ConfigStoreGetBinary(void* self, std::int32_t storeType, const ch
 
     // First path: feed depot decryption keys directly when Steam asks through
     // ConfigStore instead of LoadDepotDecryptionKey.
-    if (keyName && keyOut && keySize > 0) {
-        if (auto depot = keypath::DepotIdFromDecryptionKeyName(keyName)) {
-            if (auto hexKey = luadata::DepotKeyHex(*depot)) {
-                if (auto bytes = ac::hex::Decode(*hexKey); bytes && bytes->size() <= keySize) {
-                    std::memcpy(keyOut, bytes->data(), bytes->size());
-                    AC_LOG_INFO(kModule, "Fed ConfigStore decryption key for depot %u (%zu bytes).", *depot,
-                                bytes->size());
-                    return static_cast<std::int32_t>(bytes->size());
-                }
+    const auto depot =
+        (keyName && keyOut && keySize > 0) ? keypath::DepotIdFromDecryptionKeyName(keyName) : std::nullopt;
+    if (depot) {
+        if (auto hexKey = luadata::DepotKeyHex(*depot)) {
+            if (auto bytes = ac::hex::Decode(*hexKey); bytes && bytes->size() <= keySize) {
+                std::memcpy(keyOut, bytes->data(), bytes->size());
+                AC_LOG_INFO(kModule, "Fed ConfigStore decryption key for depot %u (%zu bytes).", *depot, bytes->size());
+                return static_cast<std::int32_t>(bytes->size());
             }
         }
     }
 
     const std::int32_t got = o_ConfigStoreGetBinary(self, storeType, keyName, keyOut, keySize);
+
+    if (got <= 0 && depot) {
+        if (auto hexKey = luadata::RetiredDepotKeyHex(*depot)) {
+            if (auto bytes = ac::hex::Decode(*hexKey); bytes && bytes->size() <= keySize) {
+                std::memcpy(keyOut, bytes->data(), bytes->size());
+                AC_LOG_INFO(kModule,
+                            "Served retired ConfigStore decryption key for depot %u (%zu bytes) for Steam teardown.",
+                            *depot, bytes->size());
+                return static_cast<std::int32_t>(bytes->size());
+            }
+        }
+    }
 
     // Second path: passively cache AppTickets that Steam reads from its
     // user-local config store.

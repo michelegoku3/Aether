@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
         {"signature_scan", SignatureScanTest},
         {"send_origin", SendOriginPolicyTest},
         {"retired_depot_keys", RetiredDepotKeysTest},
+        {"retired_depot_keys_codec", RetiredDepotKeysCodecTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
 #endif

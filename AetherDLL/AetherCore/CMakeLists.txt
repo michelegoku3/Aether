@@ -32,6 +32,7 @@ add_library(AetherCore SHARED
     scripting/LuaSandbox.cpp
     scripting/LuaBindings.cpp
     scripting/LuaData.cpp
+    scripting/RetiredDepotKeys.cpp
     scripting/DirWatch.cpp
 
     # Network

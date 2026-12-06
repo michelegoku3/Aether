@@ -33,6 +33,7 @@
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/ProductInfoRequest.h"
 #include "scripting/LuaData.h"
+#include "scripting/RetiredDepotKeys.h"
 #include "scripting/ScriptEngine.h"
 #include "utils/Paths.h"
 #include "utils/SmartIdLog.h"
@@ -371,6 +372,9 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     }
 
     if (luaChanged) {
+        // Persist any keys retired by this reload before Steam starts or
+        // defers its Reconfiguring teardown, so they survive a restart.
+        ac::retiredkeys::PersistFromMemory();
         diag::Record("lua_hot_reload", std::to_string(order.size()) + " change(s)");
         hooks::LicenseManager::NotifyLicenseChanged();
         // A new .lua app needs its AppInfo before Steam lists it; the queue is
@@ -428,6 +432,8 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     // writes nothing and this does not loop.
     if (manifestChanged)
         ac::appmanifest::RequestOwnerApply();
+    if (manifestChanged || !removedApps.empty())
+        ac::retiredkeys::PruneAgainstInstalledAcfs();
 }
 
 void Run() {

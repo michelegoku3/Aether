@@ -72,7 +72,8 @@ std::string ManifestPatchArray(const std::vector<ManifestPatchLog>& patches) {
 
 std::int32_t h_LoadDepotDecryptionKey(void* self, std::uint32_t foo, char* keyName, char* keyOut,
                                       std::uint32_t keySize) {
-    if (auto depot = keypath::DepotIdFromDecryptionKeyName(keyName)) {
+    const auto depot = keypath::DepotIdFromDecryptionKeyName(keyName);
+    if (depot) {
         if (auto hexKey = luadata::DepotKeyHex(*depot)) {
             if (auto bytes = ac::hex::Decode(*hexKey); bytes && bytes->size() <= keySize) {
                 std::memcpy(keyOut, bytes->data(), bytes->size());
@@ -81,7 +82,18 @@ std::int32_t h_LoadDepotDecryptionKey(void* self, std::uint32_t foo, char* keyNa
             }
         }
     }
-    return o_LoadDepotDecryptionKey(self, foo, keyName, keyOut, keySize);
+    const std::int32_t got = o_LoadDepotDecryptionKey(self, foo, keyName, keyOut, keySize);
+    if (got <= 0 && depot && keyOut && keySize > 0) {
+        if (auto hexKey = luadata::RetiredDepotKeyHex(*depot)) {
+            if (auto bytes = ac::hex::Decode(*hexKey); bytes && bytes->size() <= keySize) {
+                std::memcpy(keyOut, bytes->data(), bytes->size());
+                AC_LOG_INFO(kModule, "Served retired decryption key for depot %u (%zu bytes) for Steam teardown.",
+                            *depot, bytes->size());
+                return static_cast<std::int32_t>(bytes->size());
+            }
+        }
+    }
+    return got;
 }
 
 // The gid the appmanifest records for a depot, or 0 when it records none.
