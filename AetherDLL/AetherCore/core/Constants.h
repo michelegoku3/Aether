@@ -288,4 +288,9 @@ inline constexpr int kHubcapLockStaleAfterSec = 5;
 inline constexpr int kHubcapLockTimeoutSec = 10;
 inline constexpr int kHubcapLockRetryMs = 20;
 
+// Retired depot keys shared store (contract twins in docs/shared_contracts.md §12).
+inline constexpr int kRetiredKeysLockStaleAfterSec = 60;
+inline constexpr int kRetiredKeysLockTimeoutSec = 5;
+inline constexpr int kRetiredKeysLockRetryMs = 25;
+
 } // namespace ac::constants
