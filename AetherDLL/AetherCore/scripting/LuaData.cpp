@@ -160,6 +160,19 @@ std::optional<std::string> DepotKeyHex(steam::AppId depotId) {
     return it->second;
 }
 
+std::optional<std::string> RetiredDepotKeyHex(steam::AppId depotId) {
+    std::shared_lock lock(g_state.lua.mutex);
+    auto it = g_state.lua.retiredDepotKeys.find(depotId);
+    if (it == g_state.lua.retiredDepotKeys.end() || it->second.empty())
+        return std::nullopt;
+    return it->second;
+}
+
+std::unordered_map<steam::AppId, std::string> RetiredDepotKeysSnapshot() {
+    std::shared_lock lock(g_state.lua.mutex);
+    return g_state.lua.retiredDepotKeys;
+}
+
 std::uint64_t AccessToken(steam::AppId appId) {
     std::shared_lock lock(g_state.lua.mutex);
     auto it = g_state.lua.accessTokens.find(appId);
@@ -392,6 +405,8 @@ void RecordDepot(steam::AppId depotId, const std::string& hexKey) {
     } else if (!hexKey.empty()) {
         it->second = hexKey;
     }
+    if (!hexKey.empty())
+        lua.retiredDepotKeys.erase(depotId);
 
     ClearPerLuaFlags(depotId);
 
@@ -456,8 +471,21 @@ void UnloadFile(const std::string& path) {
     F& c = it->second;
 
     // Ref-counted fields: remove depots and library apps whose count drops to 0.
-    for (steam::AppId id : c.depots)
+    // Retain non-empty decryption keys in retiredDepotKeys under the same lock
+    // so there is no window between license removal and Steam's Reconfiguring
+    // teardown where LoadDepotDecryptionKey could miss the key.
+    std::size_t retiredKeyCount = 0;
+    for (steam::AppId id : c.depots) {
+        const auto refIt = lua.depotRefCount.find(id);
+        if (refIt != lua.depotRefCount.end() && refIt->second == 1) {
+            const auto keyIt = lua.depotKeys.find(id);
+            if (keyIt != lua.depotKeys.end() && !keyIt->second.empty()) {
+                lua.retiredDepotKeys[id] = keyIt->second;
+                ++retiredKeyCount;
+            }
+        }
         DecRefAndCleanup(lua.depotKeys, lua.depotRefCount, id, lua.pendingRemovals);
+    }
     for (steam::AppId id : c.libraryApps)
         DecRefAndCleanup(lua.libraryAppIds, lua.libraryRefCount, id, lua.pendingRemovals);
 
@@ -481,10 +509,39 @@ void UnloadFile(const std::string& path) {
 
     if (depotCount || libCount || tokenCount || manifestCount || eticketUrlChanged) {
         AC_LOG_INFO(kModule,
-                    "Unloaded %zu depot(s), %zu library app(s), %zu token(s), %zu manifest override(s), "
-                    "eticketUrlChanged=%d from %s.",
-                    depotCount, libCount, tokenCount, manifestCount, eticketUrlChanged ? 1 : 0, path.c_str());
+                    "Unloaded %zu depot(s) (retired_keys=%zu), %zu library app(s), %zu token(s), "
+                    "%zu manifest override(s), eticketUrlChanged=%d from %s.",
+                    depotCount, retiredKeyCount, libCount, tokenCount, manifestCount, eticketUrlChanged ? 1 : 0,
+                    path.c_str());
     }
+}
+
+void SeedRetiredDepotKeys(const std::unordered_map<steam::AppId, std::string>& keys) {
+    std::unique_lock lock(g_state.lua.mutex);
+    auto& lua = g_state.lua;
+    for (const auto& [depotId, hexKey] : keys) {
+        if (depotId == 0 || hexKey.empty())
+            continue;
+        const auto active = lua.depotKeys.find(depotId);
+        if (active != lua.depotKeys.end() && !active->second.empty())
+            continue;
+        lua.retiredDepotKeys[depotId] = hexKey;
+    }
+}
+
+std::size_t PruneRetiredDepotKeys(const std::unordered_set<steam::AppId>& keepDepots) {
+    std::unique_lock lock(g_state.lua.mutex);
+    auto& retired = g_state.lua.retiredDepotKeys;
+    std::size_t removed = 0;
+    for (auto it = retired.begin(); it != retired.end();) {
+        if (keepDepots.count(it->first) == 0) {
+            it = retired.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
 }
 
 std::vector<steam::AppId> TakePendingAdditions() {

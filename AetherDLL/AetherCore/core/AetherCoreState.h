@@ -86,7 +86,12 @@ struct AetherCoreState {
     // watcher).
     struct LuaStore {
         mutable std::shared_mutex mutex;
-        std::unordered_map<steam::AppId, std::string> depotKeys;               // depot -> hex key
+        std::unordered_map<steam::AppId, std::string> depotKeys; // depot -> hex key
+        // Decryption keys kept after a .lua drops a depot so Steam can decrypt
+        // local manifests while removing that depot during Reconfiguring.
+        // Never consulted for ownership or licensing — fallback only after
+        // Steam's own LoadDepotDecryptionKey / ConfigStoreGetBinary fails.
+        std::unordered_map<steam::AppId, std::string> retiredDepotKeys;
         std::unordered_map<steam::AppId, std::uint64_t> accessTokens;          // app -> token
         std::unordered_map<std::uint64_t, ManifestOverride> manifestOverrides; // depot -> override
         std::unordered_set<steam::AppId> ownedAppIds;

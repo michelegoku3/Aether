@@ -136,3 +136,4 @@ void PatternStateParseTest();
 void PatternSidecarTest();
 void SignatureScanTest();
 void SendOriginPolicyTest();
+void RetiredDepotKeysTest();

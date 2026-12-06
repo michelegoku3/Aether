@@ -29,6 +29,7 @@ struct AetherCoreState {
     struct LuaStore {
         mutable std::shared_mutex mutex;
         std::unordered_map<steam::AppId, std::string> depotKeys;
+        std::unordered_map<steam::AppId, std::string> retiredDepotKeys;
         std::unordered_map<steam::AppId, std::uint64_t> accessTokens;
         std::unordered_map<std::uint64_t, ManifestOverride> manifestOverrides;
         std::unordered_set<steam::AppId> ownedAppIds;

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/AetherCoreState.h"
@@ -70,6 +71,13 @@ std::vector<steam::AppId> MapDerivedFamilyAppIds();
 
 // Hex depot key for a depot, or nullopt if none/empty.
 std::optional<std::string> DepotKeyHex(steam::AppId depotId);
+
+// Retired hex depot key kept for Steam's Reconfiguring teardown after a .lua
+// drops a depot. Only consulted as a fallback when Steam's own lookup fails.
+std::optional<std::string> RetiredDepotKeyHex(steam::AppId depotId);
+
+// Snapshot of all currently retired depot keys (for persistence and diagnostics).
+std::unordered_map<steam::AppId, std::string> RetiredDepotKeysSnapshot();
 
 // Access token for an app, or 0 if none.
 std::uint64_t AccessToken(steam::AppId appId);
@@ -177,8 +185,17 @@ void SetManifestOverride(std::uint64_t depotId, ManifestOverride ov);
 void SetEticketUrl(const std::string& url);
 
 // Drops a file's depot/token/manifest contributions. Depots whose ref-count
-// reaches zero are removed and queued for license removal.
+// reaches zero are removed, queued for license removal, and their non-empty
+// decryption keys are retained in retiredDepotKeys for Steam teardown.
 void UnloadFile(const std::string& path);
+
+// Loads persisted retired depot keys into memory, skipping empty values and
+// depots that are already active in depotKeys.
+void SeedRetiredDepotKeys(const std::unordered_map<steam::AppId, std::string>& keys);
+
+// Drops every retired depot key whose depotId is absent from `keepDepots`.
+// Returns the number of keys pruned.
+std::size_t PruneRetiredDepotKeys(const std::unordered_set<steam::AppId>& keepDepots);
 
 // Hot-reload hand-off to the license manager.
 std::vector<steam::AppId> TakePendingAdditions();
