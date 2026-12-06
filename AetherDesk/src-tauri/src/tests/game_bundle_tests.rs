@@ -48,6 +48,7 @@ fn bundle_zip_name_falls_back_to_the_app_id_when_nothing_is_left() {
 #[test]
 fn collect_local_manifests_matches_the_exact_pin_only() {
     let steam = tempfile::tempdir().expect("temp steam root");
+    std::fs::write(steam.path().join("steam.exe"), b"fake-steam").expect("steam.exe");
     let depotcache = steam.path().join("depotcache");
     let secondary = steam.path().join("config").join("depotcache");
     std::fs::create_dir_all(&depotcache).expect("depotcache");
