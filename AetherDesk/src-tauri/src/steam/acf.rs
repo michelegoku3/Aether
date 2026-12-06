@@ -129,6 +129,26 @@ impl SteamAcfEditor {
         Self::installed_depot_manifest_in(&lines, depot_id)
     }
 
+    /// All `(depot_id, manifest_gid)` pairs declared in `InstalledDepots` with
+    /// a positive numeric manifest GID.
+    pub fn installed_depot_manifests(&self) -> Vec<(u32, String)> {
+        let Ok(content) = self.read_raw() else {
+            return Vec::new();
+        };
+        let lines: Vec<String> = content.lines().map(str::to_string).collect();
+        Self::installed_depot_entries(&lines)
+            .into_iter()
+            .filter(|entry| {
+                entry
+                    .manifest_gid
+                    .parse::<u64>()
+                    .map(|gid| gid > 0)
+                    .unwrap_or(false)
+            })
+            .map(|entry| (entry.depot_id, entry.manifest_gid))
+            .collect()
+    }
+
     fn installed_depot_manifest_in(lines: &[String], depot_id: u32) -> Option<String> {
         Self::installed_depot_entries(lines)
             .into_iter()

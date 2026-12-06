@@ -13,6 +13,7 @@ pub mod logger;
 pub mod manifest_restore_config;
 pub mod migration;
 pub mod presence_config;
+pub mod retired_depot_keys;
 pub mod secure_storage;
 pub mod settings;
 pub mod shell_shortcuts;
