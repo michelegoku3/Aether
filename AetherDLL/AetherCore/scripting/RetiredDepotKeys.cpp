@@ -30,8 +30,7 @@ namespace {
 constexpr const char* kModule = "RetiredKeys";
 constexpr int kLockStaleAfterSec = constants::kRetiredKeysLockStaleAfterSec;
 constexpr int kLockTimeoutSec = constants::kRetiredKeysLockTimeoutSec;
-constexpr auto kLockRetryInterval = std::chrono::milliseconds(constants::kRetiredKeysLockRetryMs);
-constexpr DWORD kDeleteOnClose = 0x04000000; // FILE_FLAG_DELETE_ON_CLOSE
+constexpr int kLockRetryMs = constants::kRetiredKeysLockRetryMs;
 
 std::string StorePath() {
     const std::string dataDir = backup::io::CachedDeskDataDir();
@@ -40,88 +39,27 @@ std::string StorePath() {
     return (std::filesystem::path(dataDir) / "state" / "retired_depot_keys.json").string();
 }
 
-std::string LockPathFor(const std::string& storePath) {
-    std::filesystem::path lock(storePath);
-    lock.replace_extension(".lock");
-    return lock.string();
+bool AcquireStoreLock(winfile::ScopedFileLock& lock, const std::string& storePath) {
+    const std::string lockPath = winfile::LockPathFor(storePath);
+    bool brokeStale = false;
+    DWORD err = 0;
+    const auto status = lock.Acquire(lockPath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, &brokeStale, &err);
+    if (brokeStale)
+        AC_LOG_WARN(kModule, "Broke stale retired depot keys lock %s.", lockPath.c_str());
+    if (status == winfile::LockAcquireStatus::Acquired)
+        return true;
+    if (status == winfile::LockAcquireStatus::TimedOut) {
+        AC_LOG_ERROR(kModule, "Retired depot keys lock stayed busy for %d s: %s.", kLockTimeoutSec, lockPath.c_str());
+    } else {
+        AC_LOG_ERROR(kModule, "Retired keys lock create failed (error=%lu).", err);
+    }
+    return false;
 }
 
-class ScopedStateLock {
-  public:
-    ScopedStateLock() = default;
-    ScopedStateLock(const ScopedStateLock&) = delete;
-    ScopedStateLock& operator=(const ScopedStateLock&) = delete;
-
-    ~ScopedStateLock() {
-        if (handle_ != INVALID_HANDLE_VALUE)
-            CloseHandle(handle_);
-    }
-
-    bool Acquire(const std::string& path) {
-        const std::filesystem::path target = winfile::ToPath(path);
-        if (!target.parent_path().empty() && !winfile::CreateDirPath(target.parent_path()))
-            return false;
-
-        const std::wstring wide = target.wstring();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kLockTimeoutSec);
-        while (true) {
-            HANDLE h = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                                   FILE_ATTRIBUTE_NORMAL | kDeleteOnClose, nullptr);
-            if (h != INVALID_HANDLE_VALUE) {
-                handle_ = h;
-                return true;
-            }
-            const DWORD err = GetLastError();
-            if (err != ERROR_FILE_EXISTS && err != ERROR_ACCESS_DENIED) {
-                AC_LOG_ERROR(kModule, "Retired keys lock create failed (error=%lu).", err);
-                return false;
-            }
-
-            // Break a stale lock left behind by a crashed holder. With
-            // dwShareMode=0 on both Desk and DLL, DeleteFileW only succeeds
-            // once the previous holder's handle is gone.
-            WIN32_FILE_ATTRIBUTE_DATA attr = {};
-            if (GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &attr)) {
-                FILETIME nowFt = {};
-                GetSystemTimeAsFileTime(&nowFt);
-                const auto toU64 = [](FILETIME ft) {
-                    return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-                };
-                const std::uint64_t nowTicks = toU64(nowFt);
-                const std::uint64_t writeTicks = toU64(attr.ftLastWriteTime);
-                if (nowTicks > writeTicks &&
-                    (nowTicks - writeTicks) > static_cast<std::uint64_t>(kLockStaleAfterSec) * 10'000'000ULL &&
-                    DeleteFileW(wide.c_str()) != 0) {
-                    AC_LOG_WARN(kModule, "Broke stale retired depot keys lock %s.", path.c_str());
-                    continue;
-                }
-            }
-
-            if (std::chrono::steady_clock::now() >= deadline) {
-                AC_LOG_ERROR(kModule, "Retired depot keys lock stayed busy for %d s: %s.", kLockTimeoutSec,
-                             path.c_str());
-                return false;
-            }
-            std::this_thread::sleep_for(kLockRetryInterval);
-        }
-    }
-
-  private:
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-};
-
 void PreserveCorruptCopy(const std::string& path) {
-    try {
-        const std::string backup = path + ".corrupt-" + std::to_string(std::time(nullptr));
-        std::error_code ec;
-        std::filesystem::copy_file(winfile::ToPath(path), winfile::ToPath(backup), std::filesystem::copy_options::none,
-                                   ec);
-        if (!ec)
-            AC_LOG_WARN(kModule, "Preserved corrupt retired depot keys store as %s.", backup.c_str());
-        // Forensics copy is best-effort; failure must not alter the abort path.
-        // NOLINTNEXTLINE(bugprone-empty-catch)
-    } catch (...) {
-    }
+    std::string backup;
+    if (winfile::PreserveCorruptCopy(path, &backup))
+        AC_LOG_WARN(kModule, "Preserved corrupt retired depot keys store as %s.", backup.c_str());
 }
 
 // Reads the JSON store strictly for read-modify-write safety: missing file ->
@@ -149,30 +87,7 @@ std::optional<std::unordered_map<steam::AppId, std::string>> ReadStoreStrict(con
 }
 
 bool WriteStoreAtomic(const std::string& path, const std::unordered_map<steam::AppId, std::string>& keys) {
-    const std::filesystem::path target = winfile::ToPath(path);
-    if (!target.parent_path().empty() && !winfile::CreateDirPath(target.parent_path()))
-        return false;
-
-    const std::string body = SerializeJson(keys);
-    static std::atomic<std::uint64_t> s_tmpSeq{0};
-    const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
-    const std::string temporary = path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
-    {
-        std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
-        if (!output)
-            return false;
-        output.write(body.data(), static_cast<std::streamsize>(body.size()));
-        if (!output) {
-            output.close();
-            winfile::Delete(temporary);
-            return false;
-        }
-    }
-    if (!backup::io::AtomicReplace(temporary, path)) {
-        winfile::Delete(temporary);
-        return false;
-    }
-    return true;
+    return winfile::WriteTextAtomically(path, SerializeJson(keys));
 }
 
 // Collects every depot id referenced in InstalledDepots or MountedDepots across
@@ -222,8 +137,8 @@ void LoadAndPruneAtStartup() {
     if (path.empty())
         return;
 
-    ScopedStateLock lock;
-    if (!lock.Acquire(LockPathFor(path))) {
+    winfile::ScopedFileLock lock;
+    if (!AcquireStoreLock(lock, path)) {
         AC_LOG_WARN(kModule, "Could not acquire lock on %s at startup; skipping retired key load.", path.c_str());
         return;
     }
@@ -259,8 +174,8 @@ void PersistFromMemory() {
     if (path.empty())
         return;
 
-    ScopedStateLock lock;
-    if (!lock.Acquire(LockPathFor(path))) {
+    winfile::ScopedFileLock lock;
+    if (!AcquireStoreLock(lock, path)) {
         AC_LOG_WARN(kModule, "Could not acquire lock on %s to persist %zu retired key(s).", path.c_str(),
                     inMemory.size());
         return;
@@ -312,8 +227,8 @@ void PruneAgainstInstalledAcfs() {
     if (path.empty())
         return;
 
-    ScopedStateLock lock;
-    if (!lock.Acquire(LockPathFor(path))) {
+    winfile::ScopedFileLock lock;
+    if (!AcquireStoreLock(lock, path)) {
         AC_LOG_WARN(kModule, "Could not acquire lock on %s to prune %zu key(s) on disk.", path.c_str(), pruned);
         return;
     }

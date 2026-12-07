@@ -27,20 +27,13 @@ constexpr const char* kModule = "HubcapQuota";
 constexpr std::uint64_t kMaxGamePerDay = constants::kHubcapMaxGamePerDay;
 constexpr int kLockStaleAfterSec = constants::kHubcapLockStaleAfterSec;
 constexpr int kLockTimeoutSec = constants::kHubcapLockTimeoutSec;
-constexpr auto kLockRetryInterval = std::chrono::milliseconds(constants::kHubcapLockRetryMs);
-constexpr DWORD kDeleteOnClose = 0x04000000; // FILE_FLAG_DELETE_ON_CLOSE
+constexpr int kLockRetryMs = constants::kHubcapLockRetryMs;
 
 std::string QuotaPath() {
     const std::string dataDir = backup::io::CachedDeskDataDir();
     if (dataDir.empty())
         return std::string();
     return (std::filesystem::path(dataDir) / "state" / "hubcap_generation_quota.json").string();
-}
-
-std::string LockPathFor(const std::string& quotaPath) {
-    std::filesystem::path lock(quotaPath);
-    lock.replace_extension(".lock");
-    return lock.string();
 }
 
 // Fixed UTC-5 calendar day ("YYYY-MM-DD") — the same contract as AetherDesk's
@@ -85,7 +78,7 @@ std::optional<QuotaState> ReadQuota(const std::string& path) {
     const std::string today = CurrentEstDay();
 
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || ec) {
+    if (!std::filesystem::exists(winfile::ToPath(path), ec) || ec) {
         QuotaState fresh;
         fresh.day = today;
         return fresh;
@@ -122,110 +115,38 @@ std::optional<QuotaState> ReadQuota(const std::string& path) {
     return state;
 }
 
-// Preserves the unreadable file for forensics before the caller refuses.
-// Best-effort: a failed copy must not change the refusal outcome.
 void PreserveCorruptCopy(const std::string& path) {
-    try {
-        const std::string backup = path + ".corrupt-" + std::to_string(std::time(nullptr));
-        std::error_code ec;
-        std::filesystem::copy_file(winfile::ToPath(path), winfile::ToPath(backup), std::filesystem::copy_options::none,
-                                   ec);
-        if (!ec)
-            AC_LOG_WARN(kModule, "Preserved unreadable quota file as %s.", backup.c_str());
-        // Forensics copy is best-effort by design; failures must not change
-        // the refusal outcome above.
-        // NOLINTNEXTLINE(bugprone-empty-catch)
-    } catch (...) {
-    }
+    std::string backup;
+    if (winfile::PreserveCorruptCopy(path, &backup))
+        AC_LOG_WARN(kModule, "Preserved unreadable quota file as %s.", backup.c_str());
 }
 
 bool WriteQuota(const std::string& path, const QuotaState& state) {
-    const std::filesystem::path target = winfile::ToPath(path);
-    if (!target.parent_path().empty() && !winfile::CreateDirPath(target.parent_path())) {
-        return false;
-    }
     char body[96] = {};
     const int written = std::snprintf(body, sizeof(body), "{\"day\":\"%s\",\"game_used\":%llu,\"workshop_used\":%llu}",
                                       state.day.c_str(), static_cast<unsigned long long>(state.gameUsed),
                                       static_cast<unsigned long long>(state.workshopUsed));
     if (written <= 0 || written >= static_cast<int>(sizeof(body)))
         return false;
-    static std::atomic<std::uint64_t> s_tmpSeq{0};
-    const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
-    const std::string temporary = path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
-    {
-        std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
-        if (!output)
-            return false;
-        output.write(body, static_cast<std::streamsize>(std::strlen(body)));
-        if (!output) {
-            output.close();
-            winfile::Delete(temporary);
-            return false;
-        }
-    }
-    if (!backup::io::AtomicReplace(temporary, path)) {
-        winfile::Delete(temporary);
-        return false;
-    }
-    return true;
+    return winfile::WriteTextAtomically(path, std::string(body, static_cast<std::size_t>(written)));
 }
 
-// Exclusive create-new lock with delete-on-close semantics: closing the handle
-// — normally or after a crash — removes the file, so the lock can never
-// outlive its owner; a lock that somehow survives is broken after
-// kLockStaleAfterSec. The critical section it protects is a tiny
-// read-modify-write, so staleness can only mean a dead holder.
-class ScopedQuotaLock {
-  public:
-    ScopedQuotaLock() = default;
-    ScopedQuotaLock(const ScopedQuotaLock&) = delete;
-    ScopedQuotaLock& operator=(const ScopedQuotaLock&) = delete;
-
-    ~ScopedQuotaLock() {
-        if (handle_ != INVALID_HANDLE_VALUE)
-            CloseHandle(handle_); // OS deletes the file
+bool AcquireQuotaLock(winfile::ScopedFileLock& lock, const std::string& quotaPath) {
+    const std::string lockPath = winfile::LockPathFor(quotaPath);
+    bool brokeStale = false;
+    DWORD err = 0;
+    const auto status = lock.Acquire(lockPath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, &brokeStale, &err);
+    if (brokeStale)
+        AC_LOG_WARN(kModule, "Broke stale Hubcap quota lock %s.", lockPath.c_str());
+    if (status == winfile::LockAcquireStatus::Acquired)
+        return true;
+    if (status == winfile::LockAcquireStatus::TimedOut) {
+        AC_LOG_ERROR(kModule, "Hubcap quota lock stayed busy for %d s: %s.", kLockTimeoutSec, lockPath.c_str());
+    } else {
+        AC_LOG_ERROR(kModule, "Quota lock create failed (error=%lu).", err);
     }
-
-    bool Acquire(const std::string& path) {
-        const std::filesystem::path lockPath = winfile::ToPath(path);
-        if (!lockPath.parent_path().empty()) {
-            // The state directory may not exist on a fresh install yet.
-            winfile::CreateDirPath(lockPath.parent_path());
-        }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kLockTimeoutSec);
-        for (;;) {
-            HANDLE handle = CreateFileW(lockPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                                        FILE_ATTRIBUTE_NORMAL | kDeleteOnClose, nullptr);
-            if (handle != INVALID_HANDLE_VALUE) {
-                handle_ = handle;
-                return true;
-            }
-            const DWORD error = GetLastError();
-            if (error != ERROR_FILE_EXISTS && error != ERROR_ACCESS_DENIED) {
-                AC_LOG_ERROR(kModule, "Quota lock create failed (error=%lu).", error);
-                return false;
-            }
-            std::error_code ec;
-            const auto modified = std::filesystem::last_write_time(lockPath, ec);
-            if (!ec) {
-                const auto age = std::filesystem::file_time_type::clock::now() - modified;
-                if (age > std::chrono::seconds(kLockStaleAfterSec) && winfile::Delete(path)) {
-                    AC_LOG_WARN(kModule, "Broke stale Hubcap quota lock %s.", path.c_str());
-                    continue;
-                }
-            }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                AC_LOG_ERROR(kModule, "Hubcap quota lock stayed busy for %d s: %s.", kLockTimeoutSec, path.c_str());
-                return false;
-            }
-            std::this_thread::sleep_for(kLockRetryInterval);
-        }
-    }
-
-  private:
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-};
+    return false;
+}
 
 } // namespace
 
@@ -238,8 +159,8 @@ bool TryReserveGameGeneration() {
         return true;
     }
 
-    ScopedQuotaLock lock;
-    if (!lock.Acquire(LockPathFor(quotaPath)))
+    winfile::ScopedFileLock lock;
+    if (!AcquireQuotaLock(lock, quotaPath))
         return false;
 
     auto quotaOpt = ReadQuota(quotaPath);
@@ -273,8 +194,8 @@ void ReleaseGameGeneration() {
     if (quotaPath.empty())
         return;
 
-    ScopedQuotaLock lock;
-    if (!lock.Acquire(LockPathFor(quotaPath)))
+    winfile::ScopedFileLock lock;
+    if (!AcquireQuotaLock(lock, quotaPath))
         return; // already logged
 
     auto quotaOpt = ReadQuota(quotaPath);

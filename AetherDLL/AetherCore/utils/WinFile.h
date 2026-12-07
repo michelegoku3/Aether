@@ -1,9 +1,13 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <windows.h>
 
 #include "utils/Strings.h"
@@ -93,12 +97,18 @@ inline bool FilesEqual(const std::string& utf8Left, const std::string& utf8Right
     return leftBytes == rightBytes;
 }
 
-// Atomic text replace through a sibling temp file, preserving a read-only
-// attribute: version pinning marks some appmanifests read-only and Steam,
-// AetherDesk and the DLL all rewrite them. Readers see either the old body or
-// the new one, never a truncated file.
+// Atomic text replace through a unique sibling temp file, preserving a
+// read-only attribute: version pinning marks some appmanifests read-only and
+// Steam, AetherDesk and the DLL all rewrite them. Readers see either the old
+// body or the new one, never a truncated file.
 inline bool WriteTextAtomically(const std::string& utf8Path, const std::string& content) {
-    const std::string temp = utf8Path + ".aether-write.tmp";
+    const std::filesystem::path target = ToPath(utf8Path);
+    if (!target.parent_path().empty() && !CreateDirPath(target.parent_path()))
+        return false;
+
+    static std::atomic<std::uint64_t> s_tmpSeq{0};
+    const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);
+    const std::string temp = utf8Path + ".tmp." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(seq);
     {
         std::ofstream output(ToPath(temp), std::ios::binary | std::ios::trunc);
         if (!output.is_open())
@@ -126,5 +136,104 @@ inline bool WriteTextAtomically(const std::string& utf8Path, const std::string& 
         Delete(temp);
     return replaced;
 }
+
+inline std::string LockPathFor(const std::string& statePath) {
+    std::filesystem::path lock = ToPath(statePath);
+    lock.replace_extension(".lock");
+    return ac::strings::Narrow(lock.wstring());
+}
+
+// Copies an unreadable or corrupt state file to `<path>.corrupt-<epoch>` for
+// forensics. Best-effort by design: returns true if the copy succeeded.
+inline bool PreserveCorruptCopy(const std::string& utf8Path, std::string* outBackup = nullptr) {
+    try {
+        const std::string backup = utf8Path + ".corrupt-" + std::to_string(std::time(nullptr));
+        std::error_code ec;
+        std::filesystem::copy_file(ToPath(utf8Path), ToPath(backup), std::filesystem::copy_options::none, ec);
+        if (!ec) {
+            if (outBackup)
+                *outBackup = backup;
+            return true;
+        }
+        // Best-effort forensic copy: never throw out of refusal paths.
+        // NOLINTNEXTLINE(bugprone-empty-catch)
+    } catch (...) {
+    }
+    return false;
+}
+
+enum class LockAcquireStatus {
+    Acquired,
+    TimedOut,
+    IoError,
+};
+
+// Cross-process exclusive lock file (AetherDesk + AetherDLL) with
+// FILE_FLAG_DELETE_ON_CLOSE and dwShareMode=0 so a live holder's lock cannot
+// be unlinked and closing the handle (normally or on crash) removes it.
+class ScopedFileLock {
+  public:
+    ScopedFileLock() = default;
+    ScopedFileLock(const ScopedFileLock&) = delete;
+    ScopedFileLock& operator=(const ScopedFileLock&) = delete;
+
+    ~ScopedFileLock() {
+        if (handle_ != INVALID_HANDLE_VALUE)
+            CloseHandle(handle_);
+    }
+
+    LockAcquireStatus Acquire(const std::string& lockPathUtf8, int timeoutSec, int staleAfterSec, int retryMs,
+                              bool* outBrokeStale = nullptr, DWORD* outError = nullptr) {
+        constexpr DWORD kDeleteOnClose = 0x04000000;
+        const std::filesystem::path target = ToPath(lockPathUtf8);
+        if (!target.parent_path().empty() && !CreateDirPath(target.parent_path())) {
+            if (outError)
+                *outError = GetLastError();
+            return LockAcquireStatus::IoError;
+        }
+
+        const std::wstring wide = target.wstring();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+        while (true) {
+            HANDLE h = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL | kDeleteOnClose, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                handle_ = h;
+                return LockAcquireStatus::Acquired;
+            }
+            const DWORD err = GetLastError();
+            if (err != ERROR_FILE_EXISTS && err != ERROR_ACCESS_DENIED) {
+                if (outError)
+                    *outError = err;
+                return LockAcquireStatus::IoError;
+            }
+
+            WIN32_FILE_ATTRIBUTE_DATA attr = {};
+            if (GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard, &attr)) {
+                FILETIME nowFt = {};
+                GetSystemTimeAsFileTime(&nowFt);
+                const auto toU64 = [](FILETIME ft) {
+                    return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+                };
+                const std::uint64_t nowTicks = toU64(nowFt);
+                const std::uint64_t writeTicks = toU64(attr.ftLastWriteTime);
+                if (nowTicks > writeTicks &&
+                    (nowTicks - writeTicks) > static_cast<std::uint64_t>(staleAfterSec) * 10'000'000ULL &&
+                    DeleteFileW(wide.c_str()) != 0) {
+                    if (outBrokeStale)
+                        *outBrokeStale = true;
+                    continue;
+                }
+            }
+
+            if (std::chrono::steady_clock::now() >= deadline)
+                return LockAcquireStatus::TimedOut;
+            std::this_thread::sleep_for(std::chrono::milliseconds(retryMs));
+        }
+    }
+
+  private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
 
 } // namespace ac::winfile
