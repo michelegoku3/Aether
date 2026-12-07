@@ -151,17 +151,7 @@ fn restore_single_pin(
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("Could not install local manifest {file_name}: {e}"));
     }
-
-    let destination_len = std::fs::metadata(destination)
-        .map_err(|e| format!("Could not verify restored manifest {file_name}: {e}"))?
-        .len();
-    if destination_len != source_len {
-        let _ = std::fs::remove_file(destination);
-        return Err(format!(
-            "Restored local manifest {file_name} failed post-rename verification (source {source_len} bytes, destination {destination_len} bytes)"
-        ));
-    }
-    Ok(destination_len)
+    Ok(temp_len)
 }
 
 /// Outcome of the local (network-free) restore pass.

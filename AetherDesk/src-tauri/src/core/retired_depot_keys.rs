@@ -17,7 +17,7 @@ use regex::Regex;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(60);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,122 +61,23 @@ pub fn default_store_path() -> PathBuf {
     LocalAppPaths::state_dir().join("retired_depot_keys.json")
 }
 
-#[cfg(windows)]
-fn create_lock_file(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(path)
-}
+const RETIRED_KEYS_LOCK_CONFIG: crate::core::state_io::ExclusiveLockConfig =
+    crate::core::state_io::ExclusiveLockConfig {
+        log_category: "library",
+        label: "retired depot keys",
+        timeout: LOCK_TIMEOUT,
+        retry_interval: LOCK_RETRY_INTERVAL,
+        stale_after: LOCK_STALE_AFTER,
+    };
 
-#[cfg(not(windows))]
-fn create_lock_file(path: &Path) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-struct StoreLockGuard {
-    #[cfg(not(windows))]
-    lock_path: PathBuf,
-    _file: fs::File,
-}
-
-impl StoreLockGuard {
-    fn acquire(store_path: &Path) -> Result<Self, String> {
-        let lock_path = store_path.with_extension("lock");
-        if let Some(parent) = lock_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let deadline = Instant::now() + LOCK_TIMEOUT;
-        loop {
-            match create_lock_file(&lock_path) {
-                Ok(file) => {
-                    return Ok(Self {
-                        #[cfg(not(windows))]
-                        lock_path,
-                        _file: file,
-                    });
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    let stale = fs::metadata(&lock_path)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok())
-                        .map(|age| age > LOCK_STALE_AFTER)
-                        .unwrap_or(false);
-                    if stale && fs::remove_file(&lock_path).is_ok() {
-                        crate::desk_log_warn!(
-                            "library",
-                            "Broke stale retired depot keys lock path={}",
-                            lock_path.display()
-                        );
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        crate::desk_log_error!(
-                            "library",
-                            "Timed out waiting for retired depot keys lock path={}",
-                            lock_path.display()
-                        );
-                        return Err(format!(
-                            "Timed out waiting for retired depot keys lock {}",
-                            lock_path.display()
-                        ));
-                    }
-                    std::thread::sleep(LOCK_RETRY_INTERVAL);
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "Failed to create retired depot keys lock {}: {}",
-                        lock_path.display(),
-                        error
-                    ));
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-impl Drop for StoreLockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_path);
-    }
+fn acquire_store_lock(
+    store_path: &Path,
+) -> Result<crate::core::state_io::ExclusiveFileLock, String> {
+    crate::core::state_io::ExclusiveFileLock::acquire(store_path, RETIRED_KEYS_LOCK_CONFIG)
 }
 
 fn preserve_corrupt_store_copy(path: &Path) {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let mut backup = path.as_os_str().to_os_string();
-    backup.push(format!(".corrupt-{ts}"));
-    let backup_path = PathBuf::from(backup);
-    match fs::copy(path, &backup_path) {
-        Ok(_) => crate::desk_log_warn!(
-            "library",
-            "Preserved corrupt retired depot keys store backup={}",
-            backup_path.display()
-        ),
-        Err(error) => crate::desk_log_warn!(
-            "library",
-            "Could not copy corrupt retired depot keys store path={} backup={}: {}",
-            path.display(),
-            backup_path.display(),
-            error
-        ),
-    }
+    crate::core::state_io::quarantine_corrupt_file(path, "library", "retired depot keys store");
 }
 
 /// Reads the retired depot keys store for a read-modify-write cycle.
@@ -273,7 +174,7 @@ pub fn persist_retired_depot_keys_at(
         return Ok(0);
     }
 
-    let _guard = StoreLockGuard::acquire(path)?;
+    let _guard = acquire_store_lock(path)?;
     let mut merged = read_store_strict(path)?;
     let mut changed = 0usize;
     for (depot_id, hex) in keys {

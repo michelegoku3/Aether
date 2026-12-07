@@ -28,41 +28,6 @@ impl Default for SpecificInstallPolicy {
     }
 }
 
-/// Emits `notify_store_change` when dropped once armed, ensuring the UI
-/// observes any committed Lua/manifest change even when a post-commit step
-/// returns `Err`.
-struct StoreChangeNotifier<'a> {
-    app: &'a tauri::AppHandle,
-    app_id: u32,
-    armed: bool,
-}
-
-impl<'a> StoreChangeNotifier<'a> {
-    fn armed(app: &'a tauri::AppHandle, app_id: u32) -> Self {
-        Self {
-            app,
-            app_id,
-            armed: true,
-        }
-    }
-
-    fn fire_now(mut self) {
-        if self.armed {
-            self.armed = false;
-            notify_store_change(self.app, self.app_id);
-        }
-    }
-}
-
-impl Drop for StoreChangeNotifier<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.armed = false;
-            notify_store_change(self.app, self.app_id);
-        }
-    }
-}
-
 pub(super) async fn install_standard_package(
     app: &tauri::AppHandle,
     app_id: u32,
@@ -85,18 +50,19 @@ pub(super) async fn install_standard_package(
         &package.manifest_files,
     )?;
     steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
-    let notifier = StoreChangeNotifier::armed(app, app_id);
-    verify_referenced_manifests(app_id, steam_path, &package.lua_content)?;
-    apply_update_policy_and_backup(
+    let post = apply_update_policy_and_backup(
         app,
         app_id,
         steam_path,
         &package.lua_content,
         &package.manifest_files,
-    )?;
-
+    );
     // The refresh acquires its own mutation plan; never nest per-game locks.
     drop(mutation);
+    if let Err(error) = post {
+        notify_store_change(app, app_id);
+        return Err(error);
+    }
     match crate::manifest::pin_refresh::refresh_game_pins_from_hubcap(app.clone(), app_id).await {
         Ok(report) if report.staged > 0 || report.realigned > 0 => crate::desk_log_info!(
             "store",
@@ -113,7 +79,7 @@ pub(super) async fn install_standard_package(
             error
         ),
     }
-    notifier.fire_now();
+    notify_store_change(app, app_id);
     Ok(format!(
         "Successfully completed {} download for App ID {}. Lua installed, {} manifest file(s) preloaded into Steam depotcache.",
         source,
@@ -154,32 +120,33 @@ pub(super) async fn install_specific_package(
         &package.manifest_files,
     )?;
     steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
-    let notifier = StoreChangeNotifier::armed(app, app_id);
-    verify_referenced_manifests(app_id, steam_path, &package.lua_content)?;
-    apply_update_policy_and_backup(
-        app,
-        app_id,
-        steam_path,
-        &package.lua_content,
-        &package.manifest_files,
-    )?;
+    let result = (|| -> Result<Vec<LuaManifestRow>, String> {
+        apply_update_policy_and_backup(
+            app,
+            app_id,
+            steam_path,
+            &package.lua_content,
+            &package.manifest_files,
+        )?;
 
-    let mut installed_rows =
-        LuaManifestPins::new(steam_path.to_string(), app_id).rows_from_file()?;
-    if installed_rows.len() != manifest_rows.len() {
-        return Err(format!(
-            "Lua install verification failed: downloaded file had {} setManifestid entries, installed file has {}.",
-            manifest_rows.len(),
-            installed_rows.len()
-        ));
-    }
-    crate::steam::appinfo::annotate_manifest_rows(
-        std::path::Path::new(steam_path),
-        app_id,
-        &mut installed_rows,
-    );
-    notifier.fire_now();
-    Ok(installed_rows)
+        let mut installed_rows =
+            LuaManifestPins::new(steam_path.to_string(), app_id).rows_from_file()?;
+        if installed_rows.len() != manifest_rows.len() {
+            return Err(format!(
+                "Lua install verification failed: downloaded file had {} setManifestid entries, installed file has {}.",
+                manifest_rows.len(),
+                installed_rows.len()
+            ));
+        }
+        crate::steam::appinfo::annotate_manifest_rows(
+            std::path::Path::new(steam_path),
+            app_id,
+            &mut installed_rows,
+        );
+        Ok(installed_rows)
+    })();
+    notify_store_change(app, app_id);
+    result
 }
 
 async fn restore_local_manifests(
@@ -253,41 +220,6 @@ fn verify_package_completeness_before_commit(
         "Pre-commit manifest completeness gate passed app_id={} bundled={} local={}",
         app_id,
         bundled.len(),
-        completeness.verified
-    );
-    Ok(())
-}
-
-fn verify_referenced_manifests(
-    app_id: u32,
-    steam_path: &str,
-    lua_content: &str,
-) -> Result<(), String> {
-    let pins = enabled_pins_from_content(lua_content);
-    let completeness = resolver::verify_available(steam_path, app_id, &pins);
-    if !completeness.missing.is_empty() {
-        let missing = completeness
-            .missing
-            .iter()
-            .map(|pin| format!("{}_{}", pin.depot_id, pin.manifest_id))
-            .collect::<Vec<_>>()
-            .join(", ");
-        crate::desk_log_error!(
-            "store",
-            "Manifest completion gate failed app_id={} missing={}",
-            app_id,
-            completeness.missing.len()
-        );
-        return Err(format!(
-            "Package was not completed: {} referenced manifest(s) are missing or empty after install: {}",
-            completeness.missing.len(),
-            missing
-        ));
-    }
-    crate::desk_log_info!(
-        "store",
-        "Manifest completion gate passed app_id={} verified={}",
-        app_id,
         completeness.verified
     );
     Ok(())
