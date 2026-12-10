@@ -23,4 +23,4 @@ It is made of two halves:
 
 ## Discord
 
-Join Discord for support: https://discord.gg/QdBhuYFgY
+Join Discord for support: https://discord.gg/U84RjMYQn9
