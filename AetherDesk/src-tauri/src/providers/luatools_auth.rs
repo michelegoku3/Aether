@@ -32,6 +32,18 @@ const AUTH_FILE_NAME: &str = "luatools_auth.dat";
 /// instead of leaving the Login button busy until the timeout expires.
 static OAUTH_CANCEL: Lazy<Mutex<Option<oneshot::Sender<()>>>> = Lazy::new(|| Mutex::new(None));
 static OAUTH_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Serializes Supabase refresh-token rotation across concurrent callers so two
+/// simultaneous requests never consume the same single-use refresh token.
+static REFRESH_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
+
+fn is_permanent_refresh_failure(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST
+            | reqwest::StatusCode::UNAUTHORIZED
+            | reqwest::StatusCode::FORBIDDEN
+    )
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -321,6 +333,16 @@ impl LuaToolsAuth {
     }
 
     pub async fn valid_access_token(&self) -> Result<String, String> {
+        let session = self
+            .load_session()?
+            .ok_or_else(|| "Sign in to LuaTools from Settings first".to_string())?;
+        if session.expires_at > now_unix().saturating_add(120) {
+            return Ok(session.access_token);
+        }
+
+        let _refresh_guard = REFRESH_LOCK.lock().await;
+        // Re-check after acquiring the single-flight lock: another caller may
+        // have already rotated the refresh token while we waited.
         let mut session = self
             .load_session()?
             .ok_or_else(|| "Sign in to LuaTools from Settings first".to_string())?;
@@ -338,9 +360,28 @@ impl LuaToolsAuth {
             .send()
             .await
             .map_err(|e| format!("LuaTools session refresh failed: {e}"))?;
-        if !response.status().is_success() {
-            let _ = self.sign_out();
-            return Err("The LuaTools session expired. Sign in again from Settings.".to_string());
+        let status = response.status();
+        if !status.is_success() {
+            if is_permanent_refresh_failure(status) {
+                crate::desk_log_warn!(
+                    "luatools_auth",
+                    "LuaTools token refresh rejected with HTTP {}; signing out",
+                    status.as_u16()
+                );
+                let _ = self.sign_out();
+                return Err(
+                    "The LuaTools session expired. Sign in again from Settings.".to_string()
+                );
+            }
+            crate::desk_log_warn!(
+                "luatools_auth",
+                "Transient LuaTools token refresh failure HTTP {}; keeping stored session",
+                status.as_u16()
+            );
+            return Err(format!(
+                "LuaTools session refresh temporarily failed (HTTP {}). Try again shortly.",
+                status.as_u16()
+            ));
         }
         let refreshed: SupabaseSession = response
             .json()
@@ -593,5 +634,28 @@ mod tests {
             parse_callback("/callback?state=abc", "abc"),
             CallbackOutcome::Ignored
         );
+    }
+
+    #[test]
+    fn refresh_failure_classification_preserves_session_on_transient_errors() {
+        assert!(is_permanent_refresh_failure(
+            reqwest::StatusCode::BAD_REQUEST
+        ));
+        assert!(is_permanent_refresh_failure(
+            reqwest::StatusCode::UNAUTHORIZED
+        ));
+        assert!(is_permanent_refresh_failure(reqwest::StatusCode::FORBIDDEN));
+        assert!(!is_permanent_refresh_failure(
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
+        assert!(!is_permanent_refresh_failure(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(!is_permanent_refresh_failure(
+            reqwest::StatusCode::BAD_GATEWAY
+        ));
+        assert!(!is_permanent_refresh_failure(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ));
     }
 }
