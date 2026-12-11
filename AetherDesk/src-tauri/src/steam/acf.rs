@@ -86,6 +86,7 @@ impl SteamAcfEditor {
     /// `AppState.buildid` and `AppState.TargetBuildID` as Steam wrote them —
     /// the first line of each key, `None` when the key is absent. Pure parse,
     /// so the contract is pinned without touching a file.
+    #[cfg(test)]
     fn read_build_fields(content: &str) -> (Option<String>, Option<String>) {
         let mut build_id = None;
         let mut target_build_id = None;
