@@ -473,11 +473,6 @@ struct AetherCoreState {
     struct PendingETicketState {
         mutable std::mutex mutex;
         std::unordered_map<std::uint64_t, PendingETicket> entries;
-        std::uint64_t recordedCount = 0;
-        std::uint64_t claimedCount = 0;
-        std::uint64_t expiredCount = 0;
-        std::uint64_t rejectedCount = 0;
-        std::uint64_t evictedCount = 0;
     };
     PendingETicketState pendingETickets;
 

@@ -210,7 +210,6 @@ void PruneExpiredLocked(const std::chrono::steady_clock::time_point now) {
     for (auto it = state.entries.begin(); it != state.entries.end();) {
         if (now - it->second.createdAt >= kPendingETicketTtl) {
             it = state.entries.erase(it);
-            ++state.expiredCount;
         } else {
             ++it;
         }
@@ -220,11 +219,8 @@ void PruneExpiredLocked(const std::chrono::steady_clock::time_point now) {
 } // namespace
 
 bool RememberETicketAsyncCall(std::uint64_t asyncCall, steam::AppId appId) {
-    if (asyncCall == 0 || appId == 0) {
-        std::lock_guard<std::mutex> lock(g_state.pendingETickets.mutex);
-        ++g_state.pendingETickets.rejectedCount;
+    if (asyncCall == 0 || appId == 0)
         return false;
-    }
 
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(g_state.pendingETickets.mutex);
@@ -235,7 +231,6 @@ bool RememberETicketAsyncCall(std::uint64_t asyncCall, steam::AppId appId) {
         // A handle must identify one logical request. Replacing it is safer than
         // retaining stale app data, but is still observable in diagnostics.
         existing->second = {appId, now};
-        ++state.recordedCount;
         return true;
     }
 
@@ -246,11 +241,9 @@ bool RememberETicketAsyncCall(std::uint64_t asyncCall, steam::AppId appId) {
                 oldest = it;
         }
         state.entries.erase(oldest);
-        ++state.evictedCount;
     }
 
     state.entries.emplace(asyncCall, AetherCoreState::PendingETicket{appId, now});
-    ++state.recordedCount;
     return true;
 }
 
@@ -269,7 +262,6 @@ std::optional<steam::AppId> ClaimETicketAsyncCall(std::uint64_t asyncCall) {
 
     const steam::AppId appId = it->second.appId;
     state.entries.erase(it);
-    ++state.claimedCount;
     return appId;
 }
 
@@ -283,13 +275,6 @@ void ForgetETicketAsyncCall(std::uint64_t asyncCall) {
 void ResetETicketAsyncCalls() {
     std::lock_guard<std::mutex> lock(g_state.pendingETickets.mutex);
     g_state.pendingETickets.entries.clear();
-}
-
-std::size_t PendingETicketAsyncCallCount() {
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_state.pendingETickets.mutex);
-    PruneExpiredLocked(now);
-    return g_state.pendingETickets.entries.size();
 }
 
 } // namespace ac::hooks::CmdUser

@@ -389,7 +389,7 @@ void InitThreadLogic(HMODULE self) {
     // Non-fatal: missing tables only degrade gracefully (some hooks are
     // skipped, the late-pattern retry covers them). Carried for a future
     // strict mode that could abort here instead of limping on.
-    ctx.patternsOk = InitPatternsStage(ctx);
+    (void)InitPatternsStage(ctx);
     SeedAbiStage();
     InitLuaStage();
     // Seed persisted retired depot keys before hooks go live so Steam can

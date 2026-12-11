@@ -62,17 +62,6 @@ struct WatcherService {
 };
 WatcherService s_watch;
 
-std::string WideToUtf8(std::wstring_view w) {
-    if (w.empty())
-        return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0)
-        return {};
-    std::string out(static_cast<std::size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
-
 bool IsLuaPath(const fs::path& path) { return paths::HasExtension(path, ".lua"); }
 
 bool IsAppManifestPath(const fs::path& path) {
@@ -203,7 +192,7 @@ struct Slot {
             if (action == FILE_ACTION_ADDED || action == FILE_ACTION_MODIFIED || action == FILE_ACTION_REMOVED ||
                 action == FILE_ACTION_RENAMED_NEW_NAME || action == FILE_ACTION_RENAMED_OLD_NAME) {
                 std::wstring_view wname(reinterpret_cast<const wchar_t*>(namePtr), nameLen / sizeof(wchar_t));
-                const std::string name = WideToUtf8(wname);
+                const std::string name = strings::Narrow(wname);
                 if (name.empty()) {
                     AC_LOG_WARN(kModule, "Could not convert changed filename to UTF-8.");
                 } else if (AcceptName(winfile::ToPath(name))) {

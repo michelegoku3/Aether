@@ -24,7 +24,6 @@ struct BootContext {
     // Paths live in g_state (written by ResolveStage before use).
     std::shared_ptr<const Settings> settings;
     bool configValid = false;
-    bool patternsOk = false;
     // Desk bridge diagnosis for this boot: the startup notice and status.json
     // report it, while g_state.deskDataDir carries the only shared snapshot.
     deskpaths::Bridge deskBridge;
