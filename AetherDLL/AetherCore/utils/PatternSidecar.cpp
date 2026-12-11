@@ -56,24 +56,7 @@ Record Read(const std::string& path) {
 }
 
 bool Write(const std::string& path, const std::string& source, std::uint64_t version) {
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(winfile::ToPath(tmp), std::ios::binary | std::ios::trunc);
-        if (!out.is_open())
-            return false;
-        out << source << "\nversion=" << version << "\n";
-        out.flush();
-        if (!out.good()) {
-            out.close();
-            winfile::Delete(tmp);
-            return false;
-        }
-    }
-    if (!winfile::MoveReplace(tmp, path)) {
-        winfile::Delete(tmp);
-        return false;
-    }
-    return true;
+    return winfile::WriteTextAtomically(path, source + "\nversion=" + std::to_string(version) + "\n");
 }
 
 } // namespace ac::pattern::sidecar

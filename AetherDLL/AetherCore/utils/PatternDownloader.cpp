@@ -58,30 +58,6 @@ FetchResult Fetch(const std::string& url, int timeoutSec) {
     return result;
 }
 
-// Creates every missing directory in `path` so the atomic write below can never
-// fail just because a per-kind subfolder (e.g. steamclientipc) does not exist.
-void EnsureParentDir(const std::string& path) {
-    std::error_code ec;
-    std::filesystem::create_directories(winfile::ToPath(path).parent_path(), ec);
-}
-
-// Writes via temp file + atomic rename so a partial write never corrupts cache.
-bool SaveAtomic(const std::string& path, const std::string& content) {
-    EnsureParentDir(path);
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(winfile::ToPath(tmp), std::ios::binary | std::ios::trunc);
-        if (!out.is_open())
-            return false;
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-    }
-    if (!winfile::MoveReplace(tmp, path)) {
-        winfile::Delete(tmp);
-        return false;
-    }
-    return true;
-}
-
 // Expands {subdir}/{sha} in a user-supplied mirror template.
 std::string ApplyTemplate(std::string tmpl, std::string_view subdir, const std::string& sha) {
     auto replace = [&](const std::string& token, const std::string& value) {
@@ -221,7 +197,7 @@ bool Download(Kind kind, const std::string& sha, const std::string& outPath, std
                         sha.c_str());
             continue;
         }
-        if (!SaveAtomic(outPath, body)) {
+        if (!winfile::WriteTextAtomically(outPath, body, /*createParents=*/true)) {
             AC_LOG_WARN(kModule, "Failed to write %s; trying next source.", outPath.c_str());
             continue;
         }

@@ -199,31 +199,25 @@ void BackupPlaytimeForAccountDir(const std::string& accountDir, std::uint32_t ac
     std::sort(sorted.begin(), sorted.end(),
               [](const PlaytimeEntry* a, const PlaytimeEntry* b) { return a->appId < b->appId; });
 
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(winfile::ToPath(tmp), std::ios::trunc);
-        if (!out.is_open())
-            return;
-        out << "{\n";
-        out << "  \"_format\": \"aether-playtime-mirror-v1\",\n";
-        out << "  \"_note\": \"minutes; source userdata/<account>/config/localconfig.vdf\",\n";
-        out << "  \"account_id\": " << accountId << ",\n";
-        out << "  \"steamid64\": " << steam::MakeSteamId64(accountId) << ",\n";
-        out << "  \"updated\": \"" << io::FormatWallClockNow() << "\",\n";
-        out << "  \"updated_unix\": " << static_cast<long long>(std::time(nullptr)) << ",\n";
-        out << "  \"apps\": [\n";
-        for (std::size_t i = 0; i < sorted.size(); ++i) {
-            const PlaytimeEntry& e = *sorted[i];
-            out << "    {\"appid\": " << e.appId << ", \"playtime_min\": " << e.playtimeMin
-                << ", \"playtime_2wks_min\": " << e.playtime2wksMin
-                << ", \"playtime_disconnected_min\": " << e.playtimeDisconnectedMin
-                << ", \"last_played\": " << e.lastPlayed << ", \"last_launch\": " << e.lastLaunch
-                << ", \"last_exit\": " << e.lastExit << "}" << (i + 1 < sorted.size() ? "," : "") << "\n";
-        }
-        out << "  ]\n}\n";
-        out.flush();
+    std::ostringstream out;
+    out << "{\n";
+    out << "  \"_format\": \"aether-playtime-mirror-v1\",\n";
+    out << "  \"_note\": \"minutes; source userdata/<account>/config/localconfig.vdf\",\n";
+    out << "  \"account_id\": " << accountId << ",\n";
+    out << "  \"steamid64\": " << steam::MakeSteamId64(accountId) << ",\n";
+    out << "  \"updated\": \"" << io::FormatWallClockNow() << "\",\n";
+    out << "  \"updated_unix\": " << static_cast<long long>(std::time(nullptr)) << ",\n";
+    out << "  \"apps\": [\n";
+    for (std::size_t i = 0; i < sorted.size(); ++i) {
+        const PlaytimeEntry& e = *sorted[i];
+        out << "    {\"appid\": " << e.appId << ", \"playtime_min\": " << e.playtimeMin
+            << ", \"playtime_2wks_min\": " << e.playtime2wksMin
+            << ", \"playtime_disconnected_min\": " << e.playtimeDisconnectedMin << ", \"last_played\": " << e.lastPlayed
+            << ", \"last_launch\": " << e.lastLaunch << ", \"last_exit\": " << e.lastExit << "}"
+            << (i + 1 < sorted.size() ? "," : "") << "\n";
     }
-    if (io::AtomicReplace(tmp, path)) {
+    out << "  ]\n}\n";
+    if (winfile::WriteTextAtomically(path, out.str())) {
         AC_LOG_INFO(kModule, "Backup: playtime for account %u -> %zu app(s) in %s.", accountId, merged.size(),
                     path.c_str());
     } else {

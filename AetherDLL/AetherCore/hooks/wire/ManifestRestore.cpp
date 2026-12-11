@@ -74,23 +74,30 @@ BackupCopyOutcome CopyAtomicallyIfMissing(const fs::path& source, const fs::path
     const fs::path temporary = backup::io::UniqueStagingPath(destination.string());
     std::error_code copyEc;
     fs::copy_file(source, temporary, fs::copy_options::overwrite_existing, copyEc);
-    // AtomicReplace uses MOVEFILE_REPLACE_EXISTING, which also covers the
-    // zero-byte placeholder of rule 3 in one step.
-    if (copyEc || !backup::io::AtomicReplace(temporary.string(), destination.string())) {
+    if (copyEc) {
         std::error_code cleanupEc;
         fs::remove(temporary, cleanupEc);
         return IsMissingOrEmpty(destination) ? BackupCopyOutcome::Failed // rule 5
                                              : BackupCopyOutcome::Present;
     }
-    // Rule 4: the committed copy must match the source size.
-    // Distinct source/destination errors: a source stat failure must not mask
-    // the destination result, and the log names the failing side.
-    const auto checked = backup::io::VerifySameSize(source.string(), destination.string());
+    // Rule 4: verify staged bytes BEFORE committing into destination so a
+    // torn copy can never publish a truncated non-empty manifest.
+    const auto checked = backup::io::VerifySameSize(source.string(), temporary.string());
     if (!checked.ok) {
-        AC_LOG_WARN(kModule, "Backup copy failed size verification: %s (src=%s dst=%s).", destination.string().c_str(),
-                    checked.srcError.empty() ? "ok" : checked.srcError.c_str(),
+        std::error_code cleanupEc;
+        fs::remove(temporary, cleanupEc);
+        AC_LOG_WARN(kModule, "Staged manifest copy failed size verification: %s (src=%s dst=%s).",
+                    destination.string().c_str(), checked.srcError.empty() ? "ok" : checked.srcError.c_str(),
                     checked.dstError.empty() ? "ok" : checked.dstError.c_str());
         return BackupCopyOutcome::Failed;
+    }
+    // AtomicReplace uses MOVEFILE_REPLACE_EXISTING, which also covers the
+    // zero-byte placeholder of rule 3 in one step.
+    if (!backup::io::AtomicReplace(temporary.string(), destination.string())) {
+        std::error_code cleanupEc;
+        fs::remove(temporary, cleanupEc);
+        return IsMissingOrEmpty(destination) ? BackupCopyOutcome::Failed // rule 5
+                                             : BackupCopyOutcome::Present;
     }
     return BackupCopyOutcome::Copied;
 }
@@ -130,43 +137,17 @@ RestoreStats RestoreLuaDirectory(const fs::path& luaDir, const fs::path& depotca
         ++stats.scanned;
 
         const fs::path dest = depotcache / src.filename();
-        if (!IsMissingOrEmpty(dest)) {
+        switch (CopyAtomicallyIfMissing(src, dest)) {
+        case BackupCopyOutcome::Present:
             ++stats.present;
-            continue;
-        }
-
-        // `none` intentionally never overwrites a valid manifest. Remove only
-        // the zero-byte placeholder that IsMissingOrEmpty classified as
-        // missing; this also makes the empty-file recovery path effective on
-        // Windows where rename/copy does not replace by default.
-        if (fs::exists(dest, fileEc)) {
-            fs::remove(dest, fileEc);
-        }
-        if (!fileEc) {
-            fs::copy_file(src, dest, fs::copy_options::none, fileEc);
-        }
-        if (fileEc) {
-            // Benign RACE: the file appeared in the meantime (Steam or another
-            // worker). Recheck before reporting the error.
-            if (!IsMissingOrEmpty(dest)) {
-                ++stats.present;
-            } else {
-                ++stats.errors;
-                AC_LOG_DEBUG(kModule, "Cannot restore %s (%s).", dest.string().c_str(), fileEc.message().c_str());
-            }
-        } else {
-            // A torn write (AV quarantine, disk stall) leaves a truncated but
-            // non-empty manifest that IsMissingOrEmpty would accept as
-            // present. Verify against the source like the backup path does.
-            const auto checked = backup::io::VerifySameSize(src.string(), dest.string());
-            if (!checked.ok) {
-                ++stats.errors;
-                AC_LOG_DEBUG(kModule, "Restored size mismatch %s (src=%s dst=%s).", dest.string().c_str(),
-                             checked.srcError.empty() ? "ok" : checked.srcError.c_str(),
-                             checked.dstError.empty() ? "ok" : checked.dstError.c_str());
-            } else {
-                ++stats.restored;
-            }
+            break;
+        case BackupCopyOutcome::Copied:
+            ++stats.restored;
+            break;
+        case BackupCopyOutcome::Failed:
+            ++stats.errors;
+            AC_LOG_DEBUG(kModule, "Cannot restore %s.", dest.string().c_str());
+            break;
         }
     }
     return stats;

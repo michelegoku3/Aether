@@ -87,7 +87,7 @@ std::optional<std::unordered_map<steam::AppId, std::string>> ReadStoreStrict(con
 }
 
 bool WriteStoreAtomic(const std::string& path, const std::unordered_map<steam::AppId, std::string>& keys) {
-    return winfile::WriteTextAtomically(path, SerializeJson(keys));
+    return winfile::WriteTextAtomically(path, SerializeJson(keys), /*createParents=*/true);
 }
 
 // Collects every depot id referenced in InstalledDepots or MountedDepots across

@@ -25,36 +25,6 @@ bool ReadTextFile(const std::string& path, std::string& out) {
     return input.good() || input.eof();
 }
 
-bool WriteTextAtomically(const std::string& path, const std::string& content) {
-    const std::string temp = path + ".aether-ui.tmp";
-    {
-        std::ofstream output(winfile::ToPath(temp), std::ios::binary | std::ios::trunc);
-        if (!output.is_open())
-            return false;
-        output.write(content.data(), static_cast<std::streamsize>(content.size()));
-        output.flush();
-        if (!output.good()) {
-            output.close();
-            winfile::Delete(temp);
-            return false;
-        }
-    }
-
-    const std::wstring wide = winfile::WidenPath(path);
-    const DWORD attributes = GetFileAttributesW(wide.c_str());
-    const bool readOnly = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0;
-    if (readOnly)
-        SetFileAttributesW(wide.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY);
-
-    const bool replaced = winfile::MoveReplace(temp, path);
-
-    if (readOnly && attributes != INVALID_FILE_ATTRIBUTES)
-        SetFileAttributesW(wide.c_str(), attributes);
-    if (!replaced)
-        winfile::Delete(temp);
-    return replaced;
-}
-
 // CSS-module hashes are `[A-Za-z0-9_-]+`; reject anything else so a malformed
 // mapping can never inject arbitrary text into the stylesheet.
 bool IsValidCssClass(std::string_view value) {
@@ -107,7 +77,7 @@ void ApplyLegacySharingWarningPolicy(const std::string& steamInstallPath, bool h
     const auto writeMigration = [&] {
         if (!migrated)
             return;
-        if (!WriteTextAtomically(spCssPath, css)) {
+        if (!winfile::WriteTextAtomically(spCssPath, css)) {
             AC_LOG_WARN(kModule, "Cannot write %s after removing the legacy marker block; stylesheet left unchanged.",
                         spCssPath.c_str());
             return;
@@ -152,7 +122,7 @@ void ApplyLegacySharingWarningPolicy(const std::string& steamInstallPath, bool h
         return;
     }
 
-    if (!WriteTextAtomically(spCssPath, css)) {
+    if (!winfile::WriteTextAtomically(spCssPath, css)) {
         AC_LOG_WARN(kModule, "Cannot write %s; stylesheet left unchanged.", spCssPath.c_str());
         return;
     }

@@ -101,10 +101,16 @@ inline bool FilesEqual(const std::string& utf8Left, const std::string& utf8Right
 // read-only attribute: version pinning marks some appmanifests read-only and
 // Steam, AetherDesk and the DLL all rewrite them. Readers see either the old
 // body or the new one, never a truncated file.
-inline bool WriteTextAtomically(const std::string& utf8Path, const std::string& content) {
-    const std::filesystem::path target = ToPath(utf8Path);
-    if (!target.parent_path().empty() && !CreateDirPath(target.parent_path()))
-        return false;
+inline bool WriteTextAtomically(const std::string& utf8Path, const std::string& content, bool createParents = false) {
+    if (createParents) {
+        const std::filesystem::path target = ToPath(utf8Path);
+        if (!target.parent_path().empty()) {
+            std::error_code dirEc;
+            std::filesystem::create_directories(target.parent_path(), dirEc);
+            if (dirEc)
+                return false;
+        }
+    }
 
     static std::atomic<std::uint64_t> s_tmpSeq{0};
     const std::uint64_t seq = s_tmpSeq.fetch_add(1, std::memory_order_relaxed);

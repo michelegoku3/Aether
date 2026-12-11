@@ -323,27 +323,7 @@ void SyncLanguageToSpacewar(AppId realAppId) {
         }
     }
 
-    // Atomic write (tmp + rename): a crash mid-write cannot leave a
-    // corrupted appmanifest_480.acf behind. Per-process tmp name: concurrent
-    // writers must never share staging (see BackupIo::UniqueStagingPath).
-    const std::string tmpPath = backup::io::UniqueStagingPath(swAcf);
-    {
-        std::ofstream outFile(winfile::ToPath(tmpPath), std::ios::trunc);
-        if (!outFile.is_open()) {
-            AC_LOG_WARN(kModule, "SyncLanguage: cannot write %s.", tmpPath.c_str());
-            return;
-        }
-        outFile << swContent;
-        outFile.flush();
-        if (!outFile.good()) {
-            outFile.close();
-            winfile::Delete(tmpPath);
-            AC_LOG_WARN(kModule, "SyncLanguage: write failed for %s.", tmpPath.c_str());
-            return;
-        }
-    }
-    if (!backup::io::AtomicReplace(tmpPath, swAcf)) {
-        winfile::Delete(tmpPath);
+    if (!winfile::WriteTextAtomically(swAcf, swContent)) {
         AC_LOG_WARN(kModule, "SyncLanguage: cannot atomically replace appmanifest_480.acf.");
         return;
     }

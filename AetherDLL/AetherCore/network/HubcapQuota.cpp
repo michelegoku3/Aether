@@ -128,7 +128,8 @@ bool WriteQuota(const std::string& path, const QuotaState& state) {
                                       static_cast<unsigned long long>(state.workshopUsed));
     if (written <= 0 || written >= static_cast<int>(sizeof(body)))
         return false;
-    return winfile::WriteTextAtomically(path, std::string(body, static_cast<std::size_t>(written)));
+    return winfile::WriteTextAtomically(path, std::string(body, static_cast<std::size_t>(written)),
+                                        /*createParents=*/true);
 }
 
 bool AcquireQuotaLock(winfile::ScopedFileLock& lock, const std::string& quotaPath) {

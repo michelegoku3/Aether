@@ -37,28 +37,6 @@ constexpr const char* kModule = "StatusWriter";
 // invokes a joining std::thread destructor. Stop is only called explicitly.
 utils::CoalescingWorker* s_worker = nullptr;
 
-bool SaveAtomic(const std::string& path, const std::string& content) {
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(winfile::ToPath(tmp), std::ios::binary | std::ios::trunc);
-        if (!out.is_open())
-            return false;
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        out.flush();
-        const bool written = out.good();
-        out.close();
-        if (!written || out.fail()) {
-            winfile::Delete(tmp);
-            return false;
-        }
-    }
-    if (!winfile::MoveReplace(tmp, path)) {
-        winfile::Delete(tmp);
-        return false;
-    }
-    return true;
-}
-
 std::string ResolveSelfBuildTime() {
     const auto* base = reinterpret_cast<const BYTE*>(g_state.selfModule);
     if (base) {
@@ -361,7 +339,7 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.ArrayEnd();
 
     const std::string path = g_state.aetherCoreDir + "\\status.json";
-    if (SaveAtomic(path, w.Finish())) {
+    if (winfile::WriteTextAtomically(path, w.Finish())) {
         AC_LOG_DEBUG(kModule, "Wrote %s (installed=%zu, missed=%zu, coalesced_requests=%llu).", path.c_str(),
                      installed.size(), missed.size(), static_cast<unsigned long long>(requests));
     } else {
