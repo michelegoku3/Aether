@@ -231,8 +231,9 @@ void RegisterIpcBus(HMODULE steamclient) {
         return;
     }
     // Idempotent re-run (late-pattern retry re-runs the whole client batch):
-    // an armed bus must not re-register its command handler tables.
-    if (o_GetPipeClient) {
+    // skip only once IPCProcessMessage is actually hooked, so a partial first
+    // pass (GetPipeClient resolved, IPCProcessMessage missed) can still arm.
+    if (o_IPCProcessMessage) {
         // Visibility for the stale-spec gap: tables registered before the
         // spec arrived keep compile-time hashes until the next Steam restart.
         // A late re-registration with new hashes is a follow-up (it needs a
@@ -244,20 +245,26 @@ void RegisterIpcBus(HMODULE steamclient) {
     }
     AC_LOG_INFO(kModule, "Registering IPC bus.");
 
-    if (void* addr = pattern::ResolveAddress("GetPipeClient", "steamclient", steamclient)) {
-        o_GetPipeClient = reinterpret_cast<GetPipeClient_t>(addr);
-    } else {
-        // Without GetPipeClient we cannot apply the internal-pipe filter safely,
-        // so we skip the whole bus rather than risk touching Steam traffic.
-        // The caller log states the consequence (bus disabled), which the
-        // generic miss line cannot; the reason itself comes from RecordMissed.
-        g_state.hookManager.RecordMissed("GetPipeClient", MissReason::PatternUnresolved);
-        return;
+    if (!o_GetPipeClient) {
+        if (void* addr = pattern::ResolveAddress("GetPipeClient", "steamclient", steamclient)) {
+            o_GetPipeClient = reinterpret_cast<GetPipeClient_t>(addr);
+        } else {
+            // Without GetPipeClient we cannot apply the internal-pipe filter safely,
+            // so we skip the whole bus rather than risk touching Steam traffic.
+            // The caller log states the consequence (bus disabled), which the
+            // generic miss line cannot; the reason itself comes from RecordMissed.
+            g_state.hookManager.RecordMissed("GetPipeClient", MissReason::PatternUnresolved);
+            return;
+        }
     }
 
-    // Command modules contribute their handler tables before the hook arms.
-    CmdUser::Register();
-    CmdUtils::Register();
+    // Command modules contribute their handler tables once before the hook arms.
+    static bool s_commandsRegistered = false;
+    if (!s_commandsRegistered) {
+        CmdUser::Register();
+        CmdUtils::Register();
+        s_commandsRegistered = true;
+    }
 
     g_state.hookManager.TryHook("IPCProcessMessage", "steamclient", steamclient, o_IPCProcessMessage,
                                 h_IPCProcessMessage);

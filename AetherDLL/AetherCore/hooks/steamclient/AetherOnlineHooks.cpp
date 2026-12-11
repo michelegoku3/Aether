@@ -17,6 +17,7 @@
 #include "hooks/ipc/SteamCapture.h"
 #include "hooks/wire/BackupIo.h"
 #include "scripting/LuaData.h"
+#include "utils/SteamLibraryPaths.h"
 #include "utils/VdfText.h"
 #include "utils/WinFile.h"
 
@@ -222,9 +223,32 @@ void SyncLanguageToSpacewar(AppId realAppId) {
     if (steamPath.empty())
         return;
 
-    const std::string realAcf = steamPath + "\\steamapps\\appmanifest_" + std::to_string(realAppId) + ".acf";
-    const std::string swAcf =
-        steamPath + "\\steamapps\\appmanifest_" + std::to_string(constants::kSpacewarAppId) + ".acf";
+    const std::string realAcfSuffix = "\\appmanifest_" + std::to_string(realAppId) + ".acf";
+    const std::string swAcfSuffix = "\\appmanifest_" + std::to_string(constants::kSpacewarAppId) + ".acf";
+    const auto steamAppsDirs = steamlibrary::SteamAppsDirs(steamPath);
+
+    std::string realAcf;
+    std::string swAcf;
+    for (const std::string& dir : steamAppsDirs) {
+        if (realAcf.empty()) {
+            const std::string candidate = dir + realAcfSuffix;
+            if (winfile::Exists(candidate))
+                realAcf = candidate;
+        }
+        if (swAcf.empty()) {
+            const std::string candidate = dir + swAcfSuffix;
+            if (winfile::Exists(candidate))
+                swAcf = candidate;
+        }
+    }
+    if (realAcf.empty()) {
+        AC_LOG_DEBUG(kModule, "SyncLanguage: appmanifest_%u.acf not found across %zu Steam library folder(s).",
+                     realAppId, steamAppsDirs.size());
+        return;
+    }
+    if (swAcf.empty()) {
+        swAcf = steamPath + "\\steamapps" + swAcfSuffix;
+    }
 
     // Language is read with the shared VDF codec (utils/VdfText.h): ACF files
     // are VDF text. Case-insensitive, unescapes `\\\\` pairs like Steam's own reader.

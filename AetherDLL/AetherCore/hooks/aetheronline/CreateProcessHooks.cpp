@@ -38,12 +38,12 @@ void InjectIntoChild(HANDLE hProcess, DWORD pid) {
     }
 
     // PID dedup: if PipeWatch already injected (unlikely this early, but
-    // defensive), skip.
+    // defensive), skip. Insertion happens only after RemoteLoadDll succeeds so
+    // a pre-entry failure never blocks PipeWatch's fallback injection.
     {
         std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
         if (g_state.onlinePayload.injectedPids.count(pid))
             return;
-        g_state.onlinePayload.injectedPids.insert(pid);
     }
 
     // Same release requirement as MaybeInject: the payload is loaded into the
@@ -69,11 +69,15 @@ void InjectIntoChild(HANDLE hProcess, DWORD pid) {
     }
 
     if (inject::RemoteLoadDll(hProcess, path)) {
+        {
+            std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
+            g_state.onlinePayload.injectedPids.insert(pid);
+        }
         ++g_state.onlinePayload.injectSuccessCount;
         AC_LOG_INFO(kModule, "Pre-entry payload injected pid=%u.", pid);
     } else {
         ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Pre-entry payload injection failed pid=%u.", pid);
+        AC_LOG_WARN(kModule, "Pre-entry payload injection failed pid=%u; PipeWatch fallback remains available.", pid);
     }
 }
 

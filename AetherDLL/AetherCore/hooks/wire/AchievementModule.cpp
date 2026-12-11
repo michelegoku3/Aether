@@ -484,8 +484,9 @@ std::int32_t HandleRecvGetUserStatsResponse(const WireFrame& frame, std::uint8_t
     }
     *outNewHdrLen = static_cast<std::int32_t>(newHdrSize);
 
-    // 2. Body: drop the donor's progress, keeping the schema (useful).
+    // 2. Body: drop the donor's progress and CRC, keeping the schema (useful).
     resp.clear_stats();
+    resp.clear_crc_stats();
 
     const std::int32_t serialized = SerializeTo(resp, out, outCap, nullptr);
     if (serialized == kNoChange)

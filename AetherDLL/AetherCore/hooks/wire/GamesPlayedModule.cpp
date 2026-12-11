@@ -125,9 +125,11 @@ std::int32_t HandleSend(const WireFrame& frame, std::uint8_t* out, std::uint32_t
             std::lock_guard<std::mutex> lock(g_state.presence.mutex);
             ++g_state.presence.gamesPlayedTrackCount;
         }
-    } else if (topmost == 0 && PersonaInject::PlayingApp() != 0) {
+    } else if (PersonaInject::PlayingApp() != 0) {
+        AC_LOG_DEBUG(kModule, "Presence cleared: prev_app=%u topmost_app=%u.", prevPlaying, topmost);
         PersonaInject::SetPlayingApp(0);
-        pipewatch::ResetSessionTracking();
+        if (topmost == 0)
+            pipewatch::ResetSessionTracking();
     }
 
     // Presence session reset when Steam no longer reports any running game:

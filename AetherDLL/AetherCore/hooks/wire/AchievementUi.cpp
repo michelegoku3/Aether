@@ -991,21 +991,26 @@ std::int32_t OnRecvUser(std::uint64_t jobId, const std::uint8_t* header, std::ui
         return kNoChange;
     }
 
-    // Hold: keep the real header+body for a later delivery, and aim this copy at
-    // a job nobody waits on so the client drops it and keeps the real job open.
-    HoldReply(pending.appId, accountId, headerBytes, body, len);
-    hdr.set_jobid_target(kDroppedJobId);
-    if (!hdr.SerializeToString(&headerBytes) || headerBytes.size() > outHeaderCap) {
-        SetReason("header-large");
+    // Hold: validate dropped-frame serialization and output capacity BEFORE
+    // storing the held copy so a failed rewrite never duplicates delivery.
+    if (len > cap) {
+        SetReason("body-large");
+        AC_LOG_WARN(kModule, "App %u: reply hold skipped (body %u > cap %u).", pending.appId, len, cap);
         return kNoChange;
     }
-    std::copy(headerBytes.begin(), headerBytes.end(), outHeader);
-    *outHeaderLen = static_cast<std::int32_t>(headerBytes.size());
-    if (len != 0) {
-        if (len > cap)
-            return kNoChange;
-        std::copy_n(body, len, out);
+    std::string droppedHeader;
+    hdr.set_jobid_target(kDroppedJobId);
+    if (!hdr.SerializeToString(&droppedHeader) || droppedHeader.size() > outHeaderCap) {
+        SetReason("header-large");
+        AC_LOG_WARN(kModule, "App %u: reply hold skipped (dropped header %zu > cap %u).", pending.appId,
+                    droppedHeader.size(), outHeaderCap);
+        return kNoChange;
     }
+    HoldReply(pending.appId, accountId, headerBytes, body, len);
+    std::copy(droppedHeader.begin(), droppedHeader.end(), outHeader);
+    *outHeaderLen = static_cast<std::int32_t>(droppedHeader.size());
+    if (len != 0)
+        std::copy_n(body, len, out);
     S().heldCount.fetch_add(1, std::memory_order_relaxed);
     SetReason(reason);
     AC_LOG_DEBUG(kModule, "App %u: reply held (%s).", pending.appId, reason);
