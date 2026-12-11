@@ -19,18 +19,22 @@ impl HubcapClient {
             .await
             .map_err(|e| format!("Hubcap API network error: {}", e))?;
 
-        if Self::is_soft_failure(response.status()) {
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if Self::is_soft_failure(status) {
             crate::desk_log_warn!(
                 "hubcap",
                 "Library search soft-failed HTTP {} query_len={}",
-                response.status(),
+                status,
                 query.len()
             );
-            return Ok(Vec::new());
+            return Err(format!("Hubcap /library returned HTTP {}", status.as_u16()));
         }
 
-        if !response.status().is_success() {
-            return Ok(Vec::new());
+        if !status.is_success() {
+            return Err(format!("Hubcap /library returned HTTP {}", status.as_u16()));
         }
 
         let data = response
@@ -57,18 +61,22 @@ impl HubcapClient {
             .await
             .map_err(|e| format!("Hubcap API network error: {}", e))?;
 
-        if Self::is_soft_failure(response.status()) {
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if Self::is_soft_failure(status) {
             crate::desk_log_warn!(
                 "hubcap",
                 "Catalog search soft-failed HTTP {} query_len={}",
-                response.status(),
+                status,
                 query.len()
             );
-            return Ok(Vec::new());
+            return Err(format!("Hubcap /search returned HTTP {}", status.as_u16()));
         }
 
-        if !response.status().is_success() {
-            return Ok(Vec::new());
+        if !status.is_success() {
+            return Err(format!("Hubcap /search returned HTTP {}", status.as_u16()));
         }
 
         let data = response

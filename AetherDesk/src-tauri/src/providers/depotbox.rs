@@ -137,9 +137,8 @@ impl DepotBoxClient {
         }
         crate::desk_log_info!(
             "depotbox",
-            "DepotBox job for {} queued (token {}…, {} ms)",
+            "DepotBox job for {} queued ({} ms)",
             crate::core::logger::format_appid(app_id),
-            token.chars().take(8).collect::<String>(),
             started.elapsed().as_millis()
         );
         Ok(DepotBoxJob { token, app_id })
@@ -147,9 +146,11 @@ impl DepotBoxClient {
 
     /// Polls until a terminal state, then downloads and parses the ZIP.
     pub async fn wait_for_package(&self, job: &DepotBoxJob) -> Result<ManifestPackage, String> {
+        const MAX_CONSECUTIVE_POLL_ERRORS: u32 = 5;
         let started = Instant::now();
         let deadline = started + JOB_DEADLINE;
         let mut last_message = String::new();
+        let mut consecutive_poll_errors: u32 = 0;
         loop {
             if Instant::now() >= deadline {
                 crate::desk_log_error!(
@@ -165,7 +166,28 @@ impl DepotBoxClient {
                     JOB_DEADLINE.as_secs()
                 ));
             }
-            let status = self.poll(job).await?;
+            let status = match self.poll(job).await {
+                Ok(status) => {
+                    consecutive_poll_errors = 0;
+                    status
+                }
+                Err(error) => {
+                    consecutive_poll_errors += 1;
+                    if consecutive_poll_errors >= MAX_CONSECUTIVE_POLL_ERRORS {
+                        return Err(error);
+                    }
+                    crate::desk_log_warn!(
+                        "depotbox",
+                        "Transient DepotBox poll error ({}/{}) for {}: {}; retrying",
+                        consecutive_poll_errors,
+                        MAX_CONSECUTIVE_POLL_ERRORS,
+                        crate::core::logger::format_appid(job.app_id),
+                        error
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                    continue;
+                }
+            };
             match classify_status(&status.status) {
                 JobPhase::Processing | JobPhase::Unknown => {
                     let message = status.message.clone().unwrap_or_default();

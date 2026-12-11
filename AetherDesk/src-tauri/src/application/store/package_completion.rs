@@ -31,12 +31,29 @@ pub(super) async fn download_complete_luatools_package(
         {
             Ok(package) => package,
             Err(error) => {
-                return Err(match previous_failure {
-                    Some((first_source, first_error)) => format!(
-                        "{error} (fallback after source {first_source} could not be completed: {first_error})"
-                    ),
-                    None => error,
-                });
+                let next = sources.get(index + 1).filter(|_| index + 1 < attempts);
+                match next {
+                    Some(next_source) => {
+                        crate::desk_log_warn!(
+                            "store",
+                            "LuaTools source '{}' download for {} failed ({}); trying source '{}'",
+                            source,
+                            crate::core::logger::format_appid(app_id),
+                            error,
+                            next_source
+                        );
+                        previous_failure = Some((source.clone(), error));
+                        continue;
+                    }
+                    None => {
+                        return Err(match previous_failure {
+                            Some((first_source, first_error)) => format!(
+                                "{error} (fallback after source {first_source} failed: {first_error})"
+                            ),
+                            None => error,
+                        });
+                    }
+                }
             }
         };
         match complete_luatools_package(app, app_id, steam_path, &client, &mut package).await {

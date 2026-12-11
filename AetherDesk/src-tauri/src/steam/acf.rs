@@ -274,7 +274,16 @@ impl SteamAcfEditor {
         if repairs.is_empty() {
             return Ok(repairs);
         }
-        self.write_content(&content, &(repaired_lines.join("\n") + "\n"))?;
+        let line_ending = if content.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut rendered = repaired_lines.join(line_ending);
+        if content.ends_with('\n') {
+            rendered.push_str(line_ending);
+        }
+        self.write_content(&content, &rendered)?;
         Ok(repairs)
     }
 
@@ -345,7 +354,11 @@ impl SteamAcfEditor {
         }
         candidates
             .iter()
-            .max_by(|left, right| left.modified.cmp(&right.modified))
+            .max_by(|left, right| {
+                left.modified
+                    .cmp(&right.modified)
+                    .then_with(|| left.gid.cmp(&right.gid))
+            })
             .cloned()
     }
 
@@ -661,5 +674,53 @@ mod tests {
             None
         );
         assert_eq!(SteamAcfEditor::standalone_depot_id("\t\"manifest\""), None);
+    }
+
+    #[test]
+    fn repair_preserves_crlf_and_breaks_mtime_ties_by_gid() {
+        let directory = tempfile::tempdir().unwrap();
+        let steam = directory.path();
+        let depotcache = steam.join("depotcache");
+        std::fs::create_dir_all(&depotcache).unwrap();
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        std::fs::write(depotcache.join("4656002_2222.manifest"), b"new").unwrap();
+        let crlf_acf = PHANTOM_ACF.replace('\n', "\r\n");
+        let acf = steam.join("steamapps").join("appmanifest_4656000.acf");
+        std::fs::write(&acf, &crlf_acf).unwrap();
+
+        let repairs = SteamAcfEditor::for_app(steam, 4656000)
+            .repair_installed_depots(std::slice::from_ref(&depotcache))
+            .unwrap();
+        assert_eq!(repairs.len(), 1);
+        let written = std::fs::read_to_string(&acf).unwrap();
+        assert!(
+            written.contains("\r\n"),
+            "CRLF line endings must be preserved"
+        );
+        assert!(written.contains("\"manifest\"\t\t\"2222\"\r\n"));
+
+        // Deterministic GID tie-break when mtime matches.
+        let same_time = Some(SystemTime::UNIX_EPOCH);
+        let entry = AcfDepotEntry {
+            depot_id: 1,
+            manifest_line: 0,
+            manifest_gid: "999".into(),
+            size_line: None,
+            size: None,
+        };
+        let candidates = vec![
+            LocalManifestCandidate {
+                gid: "100".into(),
+                content_size: None,
+                modified: same_time,
+            },
+            LocalManifestCandidate {
+                gid: "200".into(),
+                content_size: None,
+                modified: same_time,
+            },
+        ];
+        let chosen = SteamAcfEditor::select_local_manifest(&entry, &candidates).unwrap();
+        assert_eq!(chosen.gid, "200");
     }
 }

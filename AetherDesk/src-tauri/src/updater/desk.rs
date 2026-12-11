@@ -565,8 +565,26 @@ pub fn cleanup_stale_artifacts() {
 
 const UNINSTALL_HELPER_NAME: &str = "aether_uninstaller.exe";
 
-fn uninstall_helper_path() -> PathBuf {
-    std::env::temp_dir().join(UNINSTALL_HELPER_NAME)
+fn create_unique_uninstall_helper_path() -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..16u32 {
+        let dir = base.join(format!("aether-uninstall-{pid}-{nanos}-{attempt}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir.join(UNINSTALL_HELPER_NAME)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Failed to create isolated uninstaller temp dir: {e}"
+                ))
+            }
+        }
+    }
+    Err("Failed to allocate unique uninstaller temp dir".to_string())
 }
 
 /// Stages and launches the external uninstaller helper.
@@ -582,14 +600,7 @@ pub fn schedule_uninstall(delete_user_data: bool) -> Result<(), String> {
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
     let install_root = super::desk_uninstall::validate_target(&LocalAppPaths::install_root())?;
-    let helper = uninstall_helper_path();
-
-    if let Some(parent) = helper.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to prepare uninstaller temp dir: {e}"))?;
-    }
-    // Overwrite any stale helper from a previous attempt.
-    let _ = fs::remove_file(&helper);
+    let helper = create_unique_uninstall_helper_path()?;
     fs::copy(&current_exe, &helper)
         .map_err(|e| format!("Failed to stage uninstaller helper: {e}"))?;
 
@@ -668,16 +679,22 @@ fn restore_default_icon_after_uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// Best-effort delayed self-delete of the helper sitting in system temp.
+/// Best-effort delayed self-delete of the helper sitting in its isolated temp dir.
 fn schedule_helper_self_delete() {
-    let helper = uninstall_helper_path();
+    let Ok(helper) = std::env::current_exe() else {
+        return;
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         // ping ≈ 3s delay without needing timeout.exe / PowerShell policies.
+        let remove_dir = helper
+            .parent()
+            .map(|p| format!(" & rd /Q \"{}\"", p.display()))
+            .unwrap_or_default();
         let cmdline = format!(
-            "ping 127.0.0.1 -n 4 > nul & del /F /Q \"{}\"",
+            "ping 127.0.0.1 -n 4 > nul & del /F /Q \"{}\"{remove_dir}",
             helper.display()
         );
         let _ = Command::new("cmd")
@@ -688,6 +705,9 @@ fn schedule_helper_self_delete() {
     #[cfg(not(windows))]
     {
         let _ = fs::remove_file(&helper);
+        if let Some(parent) = helper.parent() {
+            let _ = fs::remove_dir(parent);
+        }
     }
 }
 

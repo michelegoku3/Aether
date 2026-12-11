@@ -460,10 +460,14 @@ impl GameBackup {
                 write_atomic(&lua_path, lua_bytes)?;
                 Ok(StoreLuaAction::Updated)
             }
-            Err(_) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 write_atomic(&lua_path, lua_bytes)?;
                 Ok(StoreLuaAction::Created)
             }
+            Err(e) => Err(format!(
+                "Could not read existing original Lua backup {}: {e}",
+                lua_path.display()
+            )),
         }
     }
 
