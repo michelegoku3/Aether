@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::state_io::write_atomic;
+use crate::core::state_io::{lock, quarantine_corrupt_file, write_atomic};
 use crate::online::types::OnlineEnableRequest;
 
 const PREFERENCES_FILE: &str = "uc_online2_preferences.dat";
@@ -26,13 +26,54 @@ impl OnlinePreferencesStore {
     }
 
     pub fn load(path: &Path) -> Self {
-        let Ok(encrypted) = std::fs::read(path) else {
-            return Self::default();
+        let encrypted = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "Could not read {} at {}: {}",
+                    PREFERENCES_FILE,
+                    path.display(),
+                    error
+                );
+                return Self::default();
+            }
         };
-        let Ok(plain) = crate::core::secure_storage::unprotect(&encrypted) else {
-            return Self::default();
+        let plain = match crate::core::secure_storage::unprotect(&encrypted) {
+            Ok(plain) => plain,
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "Could not decrypt {} at {}: {}",
+                    PREFERENCES_FILE,
+                    path.display(),
+                    error
+                );
+                quarantine_corrupt_file(path, "online", PREFERENCES_FILE);
+                return Self::default();
+            }
         };
-        serde_json::from_slice(&plain).unwrap_or_default()
+        match serde_json::from_slice(&plain) {
+            Ok(store) => store,
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "Corrupt {} at {}: {}",
+                    PREFERENCES_FILE,
+                    path.display(),
+                    error
+                );
+                quarantine_corrupt_file(path, "online", PREFERENCES_FILE);
+                Self::default()
+            }
+        }
+    }
+
+    fn lock_path(path: &Path) -> PathBuf {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".lock");
+        PathBuf::from(os)
     }
 
     pub fn get(&self, app_id: u32) -> Option<OnlineEnableRequest> {
@@ -45,13 +86,21 @@ impl OnlinePreferencesStore {
         request: OnlineEnableRequest,
         path: &Path,
     ) -> Result<(), String> {
-        self.requests.insert(app_id, request);
-        self.save(path)
+        let _guard = lock(&Self::lock_path(path))?;
+        let mut fresh = Self::load(path);
+        fresh.requests.insert(app_id, request);
+        fresh.save(path)?;
+        self.requests = fresh.requests;
+        Ok(())
     }
 
     pub fn remove(&mut self, app_id: u32, path: &Path) -> Result<(), String> {
-        self.requests.remove(&app_id);
-        self.save(path)
+        let _guard = lock(&Self::lock_path(path))?;
+        let mut fresh = Self::load(path);
+        fresh.requests.remove(&app_id);
+        fresh.save(path)?;
+        self.requests = fresh.requests;
+        Ok(())
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {

@@ -104,6 +104,10 @@ pub fn deploy(
     // UCO2 files already on disk are NOT game originals: backing them up
     // would restore them on Disable (an ini that "never goes away").
     let preexisting_uco2 = ini_path.is_file();
+    let steam_api_tracked = journal.entries.iter().any(|entry| match entry {
+        JournalEntry::Deployed { path } => path == &steam_api_path,
+        JournalEntry::BackedUp { original, .. } => original == &steam_api_path,
+    });
 
     // The phases run in a closure so a failure can be rolled back with the
     // journal still in memory: a journal save that fails must not strand a
@@ -123,7 +127,24 @@ pub fn deploy(
                 journal.save(&backup_dir)?;
             }
             if ini_path.is_file() {
-                // Already UCO2: throw the ini away, don't save it as an original.
+                // Already UCO2: keep a forensic copy outside the game tree
+                // (never journaled as an original so Disable does not restore it)
+                // before replacing it with AetherDesk's generated ini.
+                let archived = unique_backup_path(&backup_dir, "preexisting_union-crax.ini");
+                match fs::copy(&ini_path, &archived) {
+                    Ok(_) => crate::desk_log_info!(
+                        "online",
+                        "Archived preexisting union-crax.ini for app {} to {}",
+                        app_id,
+                        archived.display()
+                    ),
+                    Err(error) => crate::desk_log_warn!(
+                        "online",
+                        "Could not archive preexisting union-crax.ini for app {}: {}",
+                        app_id,
+                        error
+                    ),
+                }
                 let _ = fs::remove_file(&ini_path);
             }
             if plugins_dir.is_dir() && !preexisting_uco2 {
@@ -155,6 +176,23 @@ pub fn deploy(
                 journal.save(&backup_dir)?;
             }
             journal.save(&backup_dir)?;
+        } else if !steam_api_tracked && steam_api_path.is_file() && !preexisting_uco2 {
+            // The game moved to a new path (or was verified on another drive):
+            // back up the unbacked original steam_api(64).dll before overwriting.
+            let target = unique_backup_path(&backup_dir, "steam_api");
+            move_path(&steam_api_path, &target)?;
+            journal.entries.push(JournalEntry::BackedUp {
+                original: steam_api_path.clone(),
+                backup: target.clone(),
+            });
+            journal.save(&backup_dir)?;
+            crate::desk_log_info!(
+                "online",
+                "Backed up unbacked original {} for app {} to {} (moved install)",
+                steam_api_path.display(),
+                app_id,
+                target.display()
+            );
         }
 
         // ---- Phase 3: UCOnline2 DLL copy (also on refresh: bundle bump) ----

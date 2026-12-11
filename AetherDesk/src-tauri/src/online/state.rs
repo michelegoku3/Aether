@@ -4,7 +4,7 @@
 //! Atomic writes (tmp + rename). The record is an INDEX: the truth is the
 //! files on disk (reconciliation lives in `OnlineEngine::status`).
 
-use crate::core::state_io::write_atomic;
+use crate::core::state_io::{lock, quarantine_corrupt_file, write_atomic};
 use crate::online::types::OnlineRecord;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,11 +21,42 @@ pub struct OnlineStateStore {
 impl OnlineStateStore {
     /// Loads the store from file. Missing or corrupt file → empty store
     /// (never an error: the state is rebuildable from the files on disk).
+    /// Corrupt files are quarantined for forensics before falling back.
     pub fn load(path: &Path) -> Self {
-        let Ok(content) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "Could not read {} at {}: {}",
+                    STATE_FILE,
+                    path.display(),
+                    error
+                );
+                return Self::default();
+            }
         };
-        serde_json::from_str(&content).unwrap_or_default()
+        match serde_json::from_str(&content) {
+            Ok(store) => store,
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "Corrupt {} at {}: {}",
+                    STATE_FILE,
+                    path.display(),
+                    error
+                );
+                quarantine_corrupt_file(path, "online", STATE_FILE);
+                Self::default()
+            }
+        }
+    }
+
+    fn lock_path(path: &Path) -> PathBuf {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".lock");
+        PathBuf::from(os)
     }
 
     /// State file path under a given AetherDesk data root.
@@ -37,16 +68,24 @@ impl OnlineStateStore {
         self.records.get(&app_id)
     }
 
-    /// Inserts/updates the record and saves atomically.
+    /// Inserts/updates the record under an advisory file lock and saves atomically.
     pub fn upsert(&mut self, record: OnlineRecord, path: &Path) -> Result<(), String> {
-        self.records.insert(record.app_id, record);
-        self.save(path)
+        let _guard = lock(&Self::lock_path(path))?;
+        let mut fresh = Self::load(path);
+        fresh.records.insert(record.app_id, record);
+        fresh.save(path)?;
+        self.records = fresh.records;
+        Ok(())
     }
 
-    /// Removes the record (if present) and saves atomically.
+    /// Removes the record (if present) under an advisory file lock and saves atomically.
     pub fn remove(&mut self, app_id: u32, path: &Path) -> Result<(), String> {
-        self.records.remove(&app_id);
-        self.save(path)
+        let _guard = lock(&Self::lock_path(path))?;
+        let mut fresh = Self::load(path);
+        fresh.records.remove(&app_id);
+        fresh.save(path)?;
+        self.records = fresh.records;
+        Ok(())
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -74,4 +113,25 @@ pub fn now_epoch_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_state_is_quarantined_on_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_path = temp.path().join(STATE_FILE);
+        std::fs::write(&state_path, "{ not valid json").unwrap();
+
+        let store = OnlineStateStore::load(&state_path);
+        assert!(store.get(1234).is_none());
+
+        let has_quarantine = std::fs::read_dir(temp.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(has_quarantine, "corrupt state file must be quarantined");
+    }
 }

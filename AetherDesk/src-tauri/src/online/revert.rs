@@ -144,6 +144,18 @@ fn handle_missing_journal(
         ));
     }
 
+    if record_exists && game_root.is_none() {
+        crate::desk_log_warn!(
+            "online",
+            "Missing journal for app {} with unknown game_root; preserving state record",
+            app_id
+        );
+        return Err(
+            "Recovery journal is missing and the game folder could not be located; state preserved to avoid stranding UCOnline2 files."
+                .to_string(),
+        );
+    }
+
     if record_exists {
         store.remove(app_id, state_path)?;
         return Ok(DisableOutcome::Done {
@@ -672,6 +684,42 @@ mod tests {
         assert!(
             game_root.join("union-crax.ini").is_file(),
             "nothing may be deleted before the user confirms"
+        );
+    }
+
+    #[test]
+    fn missing_journal_with_unknown_game_root_preserves_state_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        let mut store = OnlineStateStore::default();
+        store
+            .upsert(
+                crate::online::types::OnlineRecord {
+                    app_id: 4242,
+                    enabled_at: 1,
+                    bundle_version: Some("1.0.0".into()),
+                    og_app_id: 4242,
+                    spoof_app_id: 480,
+                    ini_path: temp.path().join("missing/union-crax.ini"),
+                    steam_api_path: temp.path().join("missing/steam_api64.dll"),
+                    arch: crate::online::types::GameArch::X64,
+                    backends_deployed: vec![],
+                    backup_dir: backup_root.join("4242"),
+                    overlay_proxy_path: None,
+                },
+                &state_path,
+            )
+            .unwrap();
+
+        let result = disable(4242, &backup_root, &state_path, None, false);
+        assert!(
+            result.is_err(),
+            "must refuse to clear state without game_root"
+        );
+        assert!(
+            OnlineStateStore::load(&state_path).get(4242).is_some(),
+            "state record must remain intact when game_root is unknown"
         );
     }
 
