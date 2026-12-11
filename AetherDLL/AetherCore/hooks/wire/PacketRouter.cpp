@@ -428,28 +428,43 @@ void* h_RecvPkt(void* self, CNetPacket* packet) {
                         // dropped.
                         AC_LOG_TRACE_ONCE(kModule, "Rewrite skipped: packet rejected by the ABI write barrier.");
                     } else if (t_recvHeaderLen >= 0 && newBodyLen >= 0) {
-                        const std::uint32_t newSize = sizeof(MsgHdr) + t_recvHeaderLen + newBodyLen;
-                        std::uint8_t* buf = PoolSlot(newSize);
-                        if (buf) {
-                            std::memcpy(buf, pktData, sizeof(MsgHdr));
-                            reinterpret_cast<MsgHdr*>(buf)->headerLength = t_recvHeaderLen;
-                            std::memcpy(buf + sizeof(MsgHdr), t_scratchHeader.data(), t_recvHeaderLen);
-                            std::memcpy(buf + sizeof(MsgHdr) + t_recvHeaderLen, t_scratchBody.data(), newBodyLen);
-                            pktData = buf;
-                            pktLen = newSize;
+                        const auto hdrLen = static_cast<std::uint32_t>(t_recvHeaderLen);
+                        const auto bodyLen = static_cast<std::uint32_t>(newBodyLen);
+                        if (hdrLen > t_scratchHeader.size() || bodyLen > t_scratchBody.size()) {
+                            AC_LOG_WARN(
+                                kModule,
+                                "Rewrite skipped: handler output exceeds scratch bounds (hdr=%u/%zu body=%u/%zu).",
+                                hdrLen, t_scratchHeader.size(), bodyLen, t_scratchBody.size());
+                        } else {
+                            const std::uint32_t newSize = sizeof(MsgHdr) + hdrLen + bodyLen;
+                            std::uint8_t* buf = PoolSlot(newSize);
+                            if (buf) {
+                                std::memcpy(buf, pktData, sizeof(MsgHdr));
+                                reinterpret_cast<MsgHdr*>(buf)->headerLength = hdrLen;
+                                std::memcpy(buf + sizeof(MsgHdr), t_scratchHeader.data(), hdrLen);
+                                std::memcpy(buf + sizeof(MsgHdr) + hdrLen, t_scratchBody.data(), bodyLen);
+                                pktData = buf;
+                                pktLen = newSize;
+                            }
                         }
                     } else if (newBodyLen == 0) {
                         pktLen = sizeof(MsgHdr) + f.headerLen;
                     } else if (newBodyLen > 0) {
-                        const std::uint32_t newSize = sizeof(MsgHdr) + f.headerLen + newBodyLen;
-                        std::uint8_t* buf = PoolSlot(newSize);
-                        if (buf) {
-                            std::memcpy(buf, pktData, sizeof(MsgHdr));
-                            reinterpret_cast<MsgHdr*>(buf)->headerLength = f.headerLen;
-                            std::memcpy(buf + sizeof(MsgHdr), f.header, f.headerLen);
-                            std::memcpy(buf + sizeof(MsgHdr) + f.headerLen, t_scratchBody.data(), newBodyLen);
-                            pktData = buf;
-                            pktLen = newSize;
+                        const auto bodyLen = static_cast<std::uint32_t>(newBodyLen);
+                        if (bodyLen > t_scratchBody.size()) {
+                            AC_LOG_WARN(kModule, "Rewrite skipped: handler body exceeds scratch bounds (body=%u/%zu).",
+                                        bodyLen, t_scratchBody.size());
+                        } else {
+                            const std::uint32_t newSize = sizeof(MsgHdr) + f.headerLen + bodyLen;
+                            std::uint8_t* buf = PoolSlot(newSize);
+                            if (buf) {
+                                std::memcpy(buf, pktData, sizeof(MsgHdr));
+                                reinterpret_cast<MsgHdr*>(buf)->headerLength = f.headerLen;
+                                std::memcpy(buf + sizeof(MsgHdr), f.header, f.headerLen);
+                                std::memcpy(buf + sizeof(MsgHdr) + f.headerLen, t_scratchBody.data(), bodyLen);
+                                pktData = buf;
+                                pktLen = newSize;
+                            }
                         }
                     }
                 }

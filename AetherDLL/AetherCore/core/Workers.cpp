@@ -116,46 +116,54 @@ bool StartWorker(const std::string& name, std::function<void(std::atomic<bool>&)
     auto finished = std::make_shared<std::promise<void>>();
     auto future = finished->get_future().share();
     std::vector<std::thread> reaped;
+    bool started = false;
     {
         std::lock_guard<std::mutex> lock(s_registryMutex);
         // Shutdown may have won after the optimistic check above.
-        if (s_shutDown.load())
-            return false;
-        reaped = TakeCompletedLocked();
-        s_workers.push_back(WorkerEntry{name, stop, done, {}});
-        WorkerEntry& entry = s_workers.back();
-        // The lambda captures COPIES (name/stop/done): the vector may reallocate
-        // on every StartWorker, so no references to elements.
-        try {
-            entry.thread = std::thread([name, stop, done, finished, body = std::move(body)] {
-                AC_LOG_INFO(kModule, "Worker '%s' started.", name.c_str());
-                try {
-                    body(*stop);
-                    AC_LOG_INFO(kModule, "Worker '%s' exited.", name.c_str());
-                } catch (const std::exception& e) {
-                    AC_LOG_WARN(kModule, "Worker '%s' failed: %s", name.c_str(), e.what());
-                } catch (...) {
-                    AC_LOG_WARN(kModule, "Worker '%s' failed with unknown exception.", name.c_str());
-                }
-                // Must ALWAYS be set: when the body throws, a missing done would
-                // leave the entry in the registry forever (never joined by the
-                // reap, SummaryText would report it "running" eternally).
-                done->store(true);
-                finished->set_value();
-            });
-        } catch (...) {
-            s_workers.pop_back(); // no phantom entry on thread-creation failure
-            throw;
+        if (!s_shutDown.load()) {
+            reaped = TakeCompletedLocked();
+            s_workers.push_back(WorkerEntry{name, stop, done, {}});
+            WorkerEntry& entry = s_workers.back();
+            // The lambda captures COPIES (name/stop/done): the vector may reallocate
+            // on every StartWorker, so no references to elements.
+            try {
+                entry.thread = std::thread([name, stop, done, finished, body = std::move(body)] {
+                    AC_LOG_INFO(kModule, "Worker '%s' started.", name.c_str());
+                    try {
+                        body(*stop);
+                        AC_LOG_INFO(kModule, "Worker '%s' exited.", name.c_str());
+                    } catch (const std::exception& e) {
+                        AC_LOG_WARN(kModule, "Worker '%s' failed: %s", name.c_str(), e.what());
+                    } catch (...) {
+                        AC_LOG_WARN(kModule, "Worker '%s' failed with unknown exception.", name.c_str());
+                    }
+                    // Must ALWAYS be set: when the body throws, a missing done would
+                    // leave the entry in the registry forever (never joined by the
+                    // reap, SummaryText would report it "running" eternally).
+                    done->store(true);
+                    finished->set_value();
+                });
+                started = true;
+                if (completion)
+                    *completion = std::move(future);
+            } catch (const std::exception& e) {
+                s_workers.pop_back(); // no phantom entry on thread-creation failure
+                AC_LOG_WARN(kModule, "Worker '%s' failed to start: %s", name.c_str(), e.what());
+            } catch (...) {
+                s_workers.pop_back(); // no phantom entry on thread-creation failure
+                AC_LOG_WARN(kModule, "Worker '%s' failed to start (unknown exception).", name.c_str());
+            }
         }
-        if (completion)
-            *completion = std::move(future);
     }
     // Join outside the registry lock: a stuck worker must not stall other
-    // StartWorker/SummaryText calls (same discipline as Shutdown below).
+    // StartWorker/SummaryText calls (same discipline as Shutdown below). Also
+    // runs on startup failure so reaped joinable threads never terminate.
     for (auto& t : reaped) {
         if (t.joinable())
             t.join();
     }
+    if (!started)
+        return false;
     s_startedCount.fetch_add(1);
     AC_LOG_DEBUG(kModule, "Worker '%s' registered.", name.c_str());
     return true;

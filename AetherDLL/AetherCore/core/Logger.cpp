@@ -17,6 +17,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -111,6 +112,14 @@ struct LogItem {
 constexpr auto kDrainTimeout = std::chrono::seconds(5);
 
 struct LogWorker {
+    LogWorker() = default;
+    LogWorker(const LogWorker&) = delete;
+    LogWorker& operator=(const LogWorker&) = delete;
+    ~LogWorker() {
+        if (hMutex)
+            CloseHandle(hMutex);
+    }
+
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<LogItem> queue;
@@ -126,11 +135,15 @@ struct LogWorker {
     std::atomic<std::uint64_t> completed{0};
 };
 
-// Pinned-leak on purpose (same pattern as StatusWriter's worker): the DLL is
-// pinned via PinSelf, so a joining std::thread destructor at CRT detach must
-// never run. Stop/Join happen only in the explicit off-loader-lock Shutdown.
-LogWorker* s_worker = nullptr;
-std::mutex s_lifeMutex; // guards s_worker pointer only (never held on hot path)
+// Immortal holder on purpose (same pattern as StatusWriter's worker): the DLL
+// is pinned via PinSelf, so a joining std::thread destructor at CRT detach must
+// never run. Shared ownership keeps concurrent Emit/Flush/CrashDrain callers
+// alive across Shutdown() without racing a raw delete.
+std::shared_ptr<LogWorker>& WorkerSlot() {
+    static auto* slot = new std::shared_ptr<LogWorker>();
+    return *slot;
+}
+std::mutex s_lifeMutex; // guards WorkerSlot() only (never held on hot path)
 
 void WriteLineLocked(LogWorker* w, const LogItem& item) {
     if (!s_file.is_open() && !s_logPath.empty()) {
@@ -151,7 +164,7 @@ void WriteLineLocked(LogWorker* w, const LogItem& item) {
     }
 }
 
-void WorkerLoop(LogWorker* w) {
+void WorkerLoop(std::shared_ptr<LogWorker> w) {
     for (;;) {
         LogItem item;
         {
@@ -164,7 +177,7 @@ void WorkerLoop(LogWorker* w) {
         }
         {
             std::lock_guard<std::mutex> fileLock(s_mutex);
-            WriteLineLocked(w, item);
+            WriteLineLocked(w.get(), item);
         }
         w->completed.fetch_add(1, std::memory_order_release);
     }
@@ -209,10 +222,10 @@ bool s_crashHandlersInstalled = false; // under s_lifeMutex, like s_worker
 void CrashDrain() {
     if (s_crashDraining.exchange(true, std::memory_order_acq_rel))
         return; // nested crash inside the drain: do not hang the report
-    LogWorker* w = nullptr;
+    std::shared_ptr<LogWorker> w;
     {
         std::lock_guard<std::mutex> life(s_lifeMutex);
-        w = s_worker;
+        w = WorkerSlot();
     }
     if (w) {
         // Best-effort: pop what we can without blocking.
@@ -228,7 +241,7 @@ void CrashDrain() {
             std::unique_lock<std::mutex> flock(s_mutex, std::try_to_lock);
             if (!flock.owns_lock())
                 break; // file busy at fault time; already-written lines were flushed per-line anyway
-            WriteLineLocked(w, item);
+            WriteLineLocked(w.get(), item);
         }
     }
     {
@@ -330,10 +343,10 @@ void Emit(LogLevel level, const char* module, const char* body) {
         return; // best-effort logger: never throw to hook threads
     }
 
-    LogWorker* w = nullptr;
+    std::shared_ptr<LogWorker> w;
     {
         std::lock_guard<std::mutex> life(s_lifeMutex);
-        w = s_worker;
+        w = WorkerSlot();
     }
     if (!w) {
         EmitSync(level, module, body);
@@ -381,23 +394,18 @@ void Init(const std::string& filePath, bool keepLastSession) {
 
     s_file.open(winfile::ToPath(filePath), std::ios::out | std::ios::trunc);
 
-    LogWorker* w = nullptr;
+    std::shared_ptr<LogWorker> w;
     try {
-        w = new LogWorker();
+        w = std::make_shared<LogWorker>();
         w->hMutex = CreateMutexA(nullptr, FALSE, "Global\\AetherCore_Log_Mutex");
-        w->thread = std::thread(WorkerLoop, w);
         w->running = true;
+        w->thread = std::thread(WorkerLoop, w);
     } catch (...) {
-        if (w) {
-            if (w->hMutex)
-                CloseHandle(w->hMutex);
-            delete w;
-        }
         return; // producers fall back to EmitSync; no throw to the caller
     }
     {
         std::lock_guard<std::mutex> life(s_lifeMutex);
-        s_worker = w;
+        WorkerSlot() = std::move(w);
         // Crash forensics (VEH first, then UEF, then terminate): the drain
         // must be armed before the first hook can fault.
         InstallCrashHandlers();
@@ -486,10 +494,10 @@ void ResetDedup() {
 // popped item may not be on disk yet); durability is tracked with the
 // completed counter instead.
 void Flush() {
-    LogWorker* w = nullptr;
+    std::shared_ptr<LogWorker> w;
     {
         std::lock_guard<std::mutex> life(s_lifeMutex);
-        w = s_worker;
+        w = WorkerSlot();
     }
     if (!w)
         return;
@@ -506,11 +514,11 @@ void Flush() {
 }
 
 void Shutdown() {
-    LogWorker* w = nullptr;
+    std::shared_ptr<LogWorker> w;
     {
         std::lock_guard<std::mutex> life(s_lifeMutex);
-        w = s_worker;
-        s_worker = nullptr;
+        w = std::move(WorkerSlot());
+        WorkerSlot().reset();
         RemoveCrashHandlers();
     }
     if (w) {
@@ -529,9 +537,6 @@ void Shutdown() {
             s_file.flush();
             s_file.close();
         }
-        if (w->hMutex)
-            CloseHandle(w->hMutex);
-        delete w;
         return;
     }
     std::lock_guard<std::mutex> lock(s_mutex);

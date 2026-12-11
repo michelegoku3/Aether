@@ -328,7 +328,7 @@ bool CommandLineContainsSwitch(std::string_view flag) {
 bool HostIsSteamDeck() {
     char buf[8] = {};
     const DWORD len = GetEnvironmentVariableA("SteamDeck", buf, sizeof(buf));
-    return len > 0 && policy::IsTruthyConfigFlag(std::string_view(buf, len));
+    return len > 0 && len < sizeof(buf) && policy::IsTruthyConfigFlag(std::string_view(buf, len));
 }
 
 std::string_view HostRealm() {
@@ -698,9 +698,18 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         o_CUtlMemoryGrow(vec, static_cast<int>(policy::GrowSlotsFor(total)));
         if (!vec->mem.memory || !policy::GrowCoversRows(vec->mem.allocationCount, total)) {
             // Leave the table as Steam built it rather than a half-grown one.
-            if (vec->mem.memory)
+            // o_CUtlMemoryGrow copies four bytes per existing row, so restore
+            // the full kept rows when the buffer still fits oldSize; otherwise
+            // clear size so Steam never reads truncated rows.
+            if (vec->mem.memory && policy::GrowCoversRows(vec->mem.allocationCount, oldSize)) {
                 vec->size = oldSize;
-            AC_LOG_ERROR(kModule, "Depot plan refill could not reserve room for app %u.", app);
+                for (std::uint32_t i = 0; i < oldSize; ++i)
+                    vec->mem.memory[i] = kept[i];
+            } else {
+                vec->size = 0;
+            }
+            AC_LOG_ERROR(kModule, "Depot plan refill could not reserve room for app %u (alloc=%d total=%u).", app,
+                         vec->mem.allocationCount, total);
             return !recordedSource;
         }
         // The helper counted uint32 slots on both sides: it reserved four bytes

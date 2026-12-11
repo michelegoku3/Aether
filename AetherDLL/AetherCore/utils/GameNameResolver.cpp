@@ -264,8 +264,14 @@ std::string ForApp(steam::AppId appId) {
                                       reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
 #endif
         // Return value is written size including trailing NUL when successful.
+        // Clamp to sizeof(buf) in case Steam returns the required size on a
+        // truncated name, and stop at any embedded NUL.
         if (len > 1) {
-            name.assign(buf, static_cast<std::size_t>(len - 1));
+            const std::size_t maxCopy =
+                static_cast<std::size_t>(len) <= sizeof(buf) ? static_cast<std::size_t>(len - 1) : sizeof(buf);
+            const void* nul = std::memchr(buf, '\0', maxCopy);
+            const std::size_t actualLen = nul ? static_cast<std::size_t>(static_cast<const char*>(nul) - buf) : maxCopy;
+            name.assign(buf, actualLen);
         }
     }
 
