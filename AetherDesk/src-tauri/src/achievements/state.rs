@@ -266,6 +266,7 @@ pub fn load_reconciled_user_state(
     app_id: u32,
     account_id: u32,
     achievement_buckets: &BTreeSet<u32>,
+    stat_types: &BTreeMap<u32, crate::achievements::schema::StatValueKind>,
 ) -> ReconciledUserState {
     let steam_path = steam_user_bin_path(steam_root, account_id, app_id);
     let backup_bin_path = backup_user_bin_path(data_root, account_id, app_id);
@@ -350,7 +351,11 @@ pub fn load_reconciled_user_state(
         }
         for (&sid, &val) in &parsed_json.stats {
             if !achievement_buckets.contains(&sid) {
-                out.stat_values.entry(sid).or_insert(val as f32);
+                let decoded = match stat_types.get(&sid) {
+                    Some(crate::achievements::schema::StatValueKind::Float) => f32::from_bits(val),
+                    _ => val as f32,
+                };
+                out.stat_values.entry(sid).or_insert(decoded);
             }
         }
     }
@@ -481,12 +486,20 @@ mod tests {
                 {"id": 0, "unlock_time": 1600, "bucket": 0, "bit": 0},
                 {"id": 4, "unlock_time": 1900, "bucket": 0, "bit": 4}
               ],
-              "stats": [{"sid": 9, "value": 4}]
+              "stats": [{"sid": 9, "value": 4}, {"sid": 10, "value": 1110048768}]
             }"#,
         )
         .unwrap();
 
-        let state = load_reconciled_user_state(&steam, &data, 2124490, 99, &BTreeSet::from([0]));
+        let stat_types = BTreeMap::from([(10, crate::achievements::schema::StatValueKind::Float)]);
+        let state = load_reconciled_user_state(
+            &steam,
+            &data,
+            2124490,
+            99,
+            &BTreeSet::from([0]),
+            &stat_types,
+        );
         assert!(state.sources.steam_bin_present);
         assert!(state.sources.backup_bin_present);
         assert!(state.sources.backup_json_present);
@@ -496,5 +509,6 @@ mod tests {
         assert_eq!(state.unlocked.get(&1), Some(&1800));
         assert_eq!(state.unlocked.get(&4), Some(&1900));
         assert_eq!(state.stat_values.get(&9), Some(&4.0));
+        assert_eq!(state.stat_values.get(&10), Some(&42.5));
     }
 }

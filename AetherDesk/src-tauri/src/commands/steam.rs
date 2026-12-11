@@ -345,68 +345,72 @@ pub fn get_aetheronline(app: tauri::AppHandle, app_id: u32) -> Result<bool, Stri
 /// the other lists (mutual exclusion: 480 masking is a superset of presence
 /// alone). Nothing is written to the game's command line.
 #[tauri::command]
-pub fn set_aetheronline(
+pub async fn set_aetheronline(
     app: tauri::AppHandle,
     app_id: u32,
     enabled: bool,
 ) -> Result<String, String> {
-    let steam_path = load_settings(&app).steam_path;
-    validate_steam_path(&steam_path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let steam_path = load_settings(&app).steam_path;
+        validate_steam_path(&steam_path)?;
 
-    if enabled {
-        let foreign = crate::commands::online::foreign_for_app(&app, app_id);
-        if foreign.ofme {
-            return Err(foreign.refuse_online_aether());
+        if enabled {
+            let foreign = crate::commands::online::foreign_for_app(&app, app_id);
+            if foreign.ofme {
+                return Err(foreign.refuse_online_aether());
+            }
+            if crate::commands::online::uco2_enabled(app_id) || foreign.uco2 {
+                return Err(
+                    if foreign.uco2 && !crate::commands::online::uco2_enabled(app_id) {
+                        foreign.refuse_online_aether_uco2()
+                    } else {
+                        "Disable UCO2 first — Online Aether and UCO2 cannot share a process."
+                            .to_string()
+                    },
+                );
+            }
         }
-        if crate::commands::online::uco2_enabled(app_id) || foreign.uco2 {
-            return Err(
-                if foreign.uco2 && !crate::commands::online::uco2_enabled(app_id) {
-                    foreign.refuse_online_aether_uco2()
-                } else {
-                    "Disable UCO2 first — Online Aether and UCO2 cannot share a process."
-                        .to_string()
-                },
-            );
-        }
-    }
 
-    let marker_active = aethercore_toml_paths(&app).iter().any(|p| {
-        read_mode_apps(p, PresenceMode::AetherOnline)
-            .map(|apps| apps.contains(&app_id))
-            .unwrap_or(false)
-    });
-    if marker_active == enabled {
-        return Ok(if enabled {
-            format!("AetherOnline is already enabled for app {app_id}.")
-        } else {
-            format!("AetherOnline is already disabled for app {app_id}.")
+        let marker_active = aethercore_toml_paths(&app).iter().any(|p| {
+            read_mode_apps(p, PresenceMode::AetherOnline)
+                .map(|apps| apps.contains(&app_id))
+                .unwrap_or(false)
         });
-    }
-
-    let choice = if enabled {
-        Some(PresenceMode::AetherOnline)
-    } else {
-        None
-    };
-    let mut touched = false;
-    for path in aethercore_toml_paths(&app) {
-        if update_mode_in_toml(&path, app_id, choice)? {
-            touched = true;
+        if marker_active == enabled {
+            return Ok(if enabled {
+                format!("AetherOnline is already enabled for app {app_id}.")
+            } else {
+                format!("AetherOnline is already disabled for app {app_id}.")
+            });
         }
-    }
 
-    crate::desk_log_info!(
-        "steam",
-        "AetherOnline {} for app {} (marker toml={})",
-        if enabled { "enabled" } else { "disabled" },
-        app_id,
-        touched
-    );
-    Ok(if enabled {
-        format!("AetherOnline enabled for app {app_id} (the game will be masked as Spacewar).")
-    } else {
-        format!("AetherOnline disabled for app {app_id}.")
+        let choice = if enabled {
+            Some(PresenceMode::AetherOnline)
+        } else {
+            None
+        };
+        let mut touched = false;
+        for path in aethercore_toml_paths(&app) {
+            if update_mode_in_toml(&path, app_id, choice)? {
+                touched = true;
+            }
+        }
+
+        crate::desk_log_info!(
+            "steam",
+            "AetherOnline {} for app {} (marker toml={})",
+            if enabled { "enabled" } else { "disabled" },
+            app_id,
+            touched
+        );
+        Ok(if enabled {
+            format!("AetherOnline enabled for app {app_id} (the game will be masked as Spacewar).")
+        } else {
+            format!("AetherOnline disabled for app {app_id}.")
+        })
     })
+    .await
+    .map_err(|e| format!("set_aetheronline task failed: {e}"))?
 }
 
 /// True when the game has an active showonline marker for Aether.

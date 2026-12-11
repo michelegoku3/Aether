@@ -75,8 +75,11 @@ pub async fn apply_crack(
         vn_patch_mode
     );
 
-    let report =
-        crack::apply_crack_pipeline(app_id, &game_root, &backup, &crack_files, vn_patch_mode)?;
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        crack::apply_crack_pipeline(app_id, &game_root, &backup, &crack_files, vn_patch_mode)
+    })
+    .await
+    .map_err(|e| format!("apply_crack task failed: {e}"))??;
 
     crate::desk_log_info!(
         "crack",
@@ -130,7 +133,11 @@ pub async fn reapply_saved_crack(app: tauri::AppHandle, app_id: u32) -> Result<S
         backup.crack_dir().display()
     );
 
-    let report = crack::reapply_saved_crack(app_id, &game_root, &backup)?;
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        crack::reapply_saved_crack(app_id, &game_root, &backup)
+    })
+    .await
+    .map_err(|e| format!("reapply_saved_crack task failed: {e}"))??;
 
     crate::desk_log_info!(
         "crack",
@@ -172,7 +179,11 @@ pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<
         app_id
     );
 
-    let removed = crack::remove_applied_crack_from_game(app_id, &game_root, &backup)?;
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        crack::remove_applied_crack_from_game(app_id, &game_root, &backup)
+    })
+    .await
+    .map_err(|e| format!("remove_applied_crack task failed: {e}"))??;
 
     crate::desk_log_info!(
         "crack",

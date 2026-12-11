@@ -318,6 +318,7 @@ pub fn inspect_game_achievements(
         app_id,
         account_id,
         &schema.achievement_buckets,
+        &schema.stat_types,
     );
     let lua_managed = is_app_lua_managed(steam_root, app_id);
 
@@ -770,6 +771,7 @@ where
         app_id,
         account_id,
         &schema.achievement_buckets,
+        &schema.stat_types,
     );
 
     let mut desired_unlocks = reconciled.unlocked;
