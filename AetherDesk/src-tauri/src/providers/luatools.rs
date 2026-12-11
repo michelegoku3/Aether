@@ -62,18 +62,6 @@ impl LuaToolsClient {
         Ok(ranked)
     }
 
-    /// Package from the best available source (see
-    /// [`Self::download_lua_package_from`] for the wire contract).
-    pub async fn download_lua_package(
-        &self,
-        app_id: u32,
-        game_name: Option<&str>,
-    ) -> Result<ManifestPackage, String> {
-        let sources = self.available_sources(app_id).await?;
-        self.download_lua_package_from(app_id, &sources[0], game_name)
-            .await
-    }
-
     /// `GET /api/manifest/download?appid=…&source=…[&game_name=…]`
     ///
     /// The endpoint answers with `<appid>.zip` (Lua + `.manifest` files) for

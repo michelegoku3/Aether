@@ -1,7 +1,7 @@
 pub mod error;
 pub mod paths;
 #[allow(unused_imports)]
-pub use error::{DeskError, DeskResult};
+pub use error::DeskError;
 pub mod backup;
 pub mod cache_reset;
 pub mod custom_css;

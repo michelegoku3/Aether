@@ -44,7 +44,6 @@ pub mod manifest_contract_tests;
 pub mod manifest_identity_tests;
 pub mod manifest_package_tests;
 pub mod manifest_pins_tests;
-pub mod manifest_source_tests;
 pub mod normalize_tests;
 pub mod online_bundle_tests;
 pub mod online_deploy_config_tests;

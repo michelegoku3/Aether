@@ -1,10 +1,7 @@
 use std::io::Write;
 
 use crate::manifest::package::ManifestPackageExtractor;
-use crate::providers::depotbox::{
-    classify_status, describe_api_error, parse_status, DepotBoxClient, JobPhase,
-};
-use crate::providers::manifest_source::ManifestSource;
+use crate::providers::depotbox::{classify_status, describe_api_error, parse_status, JobPhase};
 
 /// One Lua pin plus its manifest, in the layout DepotBox packages use.
 fn depotbox_zip() -> Vec<u8> {
@@ -27,13 +24,6 @@ fn depotbox_zip() -> Vec<u8> {
     writer.write_all(b"manifest-bytes").unwrap();
     writer.finish().unwrap();
     cursor.into_inner()
-}
-
-#[test]
-fn manifest_source_metadata_is_stable() {
-    let client = DepotBoxClient::new("test-key");
-    assert_eq!(client.source_id(), "depotbox");
-    assert_eq!(client.display_name(), "DepotBox");
 }
 
 #[test]

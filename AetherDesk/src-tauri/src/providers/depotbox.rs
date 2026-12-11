@@ -90,12 +90,6 @@ impl DepotBoxClient {
         }
     }
 
-    /// Whole package in one call: start the remote job, wait for it, fetch the ZIP.
-    pub async fn download_lua_package(&self, app_id: u32) -> Result<ManifestPackage, String> {
-        let job = self.start_job(app_id).await?;
-        self.wait_for_package(&job).await
-    }
-
     /// `POST /api/download` — queues the build and returns the poll token.
     pub async fn start_job(&self, app_id: u32) -> Result<DepotBoxJob, String> {
         let started = Instant::now();
