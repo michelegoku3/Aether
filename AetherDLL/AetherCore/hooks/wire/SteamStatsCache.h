@@ -23,9 +23,11 @@ namespace ac::backup::statscache {
 // into the backup. `force` skips the rate-limit (unlocks and final copies).
 void BackupStatsBins(steam::AppId appId, std::uint32_t accountId, bool force = false);
 
-// Achievements present in a UserGameStats .bin (sum of the "data" bitfield
-// bits); -1 when unreadable. Used by the monotone guard.
-int CountAchievementsInBinFile(const std::string& path);
+// Achievements present in a UserGameStats .bin; -1 when unreadable.
+// When `schemaBuckets` is non-empty, only buckets declared as achievement
+// bitfields in the schema are counted (preventing numeric counter stats like
+// kills 7->8 from tripping the monotone guard).
+int CountAchievementsInBinFile(const std::string& path, const std::unordered_set<std::uint32_t>& schemaBuckets = {});
 
 // The game's achievement bucket set read from the schema
 // (UserGameStatsSchema_<appid>.bin; per-process cache). Buckets with an empty

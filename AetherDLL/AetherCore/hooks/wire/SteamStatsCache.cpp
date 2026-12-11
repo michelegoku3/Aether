@@ -1,7 +1,6 @@
 #include "pch.h"
 #include "hooks/wire/SteamStatsCache.h"
 
-#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -75,59 +74,28 @@ const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId)
 }
 
 // ---------------------------------------------------------------------------
-// "Richness" evaluation of a UserGameStats file: counts achievements as the
-// sum of set bits in each bucket's `data` bitfields (binary VDF format:
-// 0x00=dict, 0x01=string, 0x02=int32, 0x08=dict close).
-// Feeds the monotone guard: never overwrite a backup with a poorer cache
-// (e.g. just wiped by login-reconcile). -1 = unreadable.
+// "Richness" evaluation of a UserGameStats file via the shared KV1 parser
+// (achieve::ParseUserState). When schemaBuckets is known, filters strictly to
+// achievement buckets so numeric counter stats (e.g. 7 -> 8) never trip the
+// monotone guard. -1 = unreadable.
 // ---------------------------------------------------------------------------
 
-int CountDictAchievements(const std::vector<std::uint8_t>& buf, std::size_t& pos, int depth) {
-    int total = 0;
-    while (pos < buf.size()) {
-        const std::uint8_t type = buf[pos++];
-        if (type == 0x08)
-            return total;
-        std::size_t keyEnd = pos;
-        while (keyEnd < buf.size() && buf[keyEnd] != 0x00)
-            ++keyEnd;
-        if (keyEnd >= buf.size())
-            return total;
-        const std::string key(reinterpret_cast<const char*>(&buf[pos]), keyEnd - pos);
-        pos = keyEnd + 1;
-        if (type == 0x00) {
-            total += CountDictAchievements(buf, pos, depth + 1);
-        } else if (type == 0x01) {
-            std::size_t valEnd = pos;
-            while (valEnd < buf.size() && buf[valEnd] != 0x00)
-                ++valEnd;
-            pos = valEnd + 1;
-        } else if (type == 0x02) {
-            if (pos + 4 > buf.size())
-                return total;
-            if (key == "data") {
-                std::uint32_t bits = 0;
-                for (int b = 0; b < 4; ++b)
-                    bits |= static_cast<std::uint32_t>(buf[pos + b]) << (8 * b);
-                total += std::popcount(bits);
-            }
-            pos += 4;
-        } else if (type == 0x03) {
-            pos += 4;
-        } else {
-            return total; // unknown type: stop (unexpected format)
-        }
-    }
-    return total;
-}
-
-int CountAchievementsInBinFileImpl(const std::string& path) {
+int CountAchievementsInBinFileImpl(const std::string& path, const std::unordered_set<std::uint32_t>& schemaBuckets) {
     std::ifstream f(winfile::ToPath(path), std::ios::binary);
     if (!f.is_open())
         return -1;
-    std::vector<std::uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::size_t pos = 0;
-    return CountDictAchievements(buf, pos, 0);
+    const std::vector<std::uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    achieve::UserState state;
+    achieve::ParseUserState(buf.data(), buf.size(), state);
+    if (schemaBuckets.empty())
+        return static_cast<int>(state.unlocked.size());
+    int count = 0;
+    for (const auto& [internalKey, unlockTime] : state.unlocked) {
+        (void)unlockTime;
+        if (schemaBuckets.contains(internalKey / 256u))
+            ++count;
+    }
+    return count;
 }
 
 // Copies the Steam cache .bins (account stats + schema). `force` skips the
@@ -165,8 +133,9 @@ void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force
         // Backups can only grow, never regress.
         const std::string dstUserBin = dstDir + "\\" + userBin;
         if (winfile::Exists(dstUserBin)) {
-            const int srcCount = CountAchievementsInBinFile(statsDir + "\\" + userBin);
-            const int dstCount = CountAchievementsInBinFile(dstUserBin);
+            const auto buckets = SchemaBucketsFor(appId);
+            const int srcCount = CountAchievementsInBinFile(statsDir + "\\" + userBin, buckets);
+            const int dstCount = CountAchievementsInBinFile(dstUserBin, buckets);
             if (srcCount >= 0 && dstCount >= 0 && srcCount < dstCount) {
                 // The client reads this file at login and draws the game page's
                 // achievements block from it, so a cache Steam emptied is what
@@ -277,7 +246,9 @@ void BackupStatsBins(steam::AppId appId, std::uint32_t accountId, bool force) {
                               ".bin");
 }
 
-int CountAchievementsInBinFile(const std::string& path) { return CountAchievementsInBinFileImpl(path); }
+int CountAchievementsInBinFile(const std::string& path, const std::unordered_set<std::uint32_t>& schemaBuckets) {
+    return CountAchievementsInBinFileImpl(path, schemaBuckets);
+}
 
 std::unordered_set<std::uint32_t> SchemaBucketsFor(steam::AppId appId) {
     std::lock_guard<std::mutex> lock(g_schemaMutex);
