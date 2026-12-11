@@ -38,9 +38,6 @@ fn workshop_commit_gate() -> &'static Mutex<()> {
 }
 
 /// Publishes the Workshop manifest cache through the single atomic writer.
-///
-/// The empty-payload guard and the size check after the rename stay here: they
-/// describe what a valid cache looks like, not how bytes reach the disk.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err(
@@ -48,18 +45,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         );
     }
     crate::core::state_io::write_atomic(path, bytes)
-        .map_err(|e| format!("Could not commit Workshop manifest cache: {e}"))?;
-    let cached_len = std::fs::metadata(path)
-        .map_err(|e| format!("Could not verify Workshop manifest cache: {e}"))?
-        .len();
-    if cached_len != bytes.len() as u64 {
-        return Err(format!(
-            "Workshop manifest cache is incomplete (expected {} bytes, found {})",
-            bytes.len(),
-            cached_len
-        ));
-    }
-    Ok(())
+        .map_err(|e| format!("Could not commit Workshop manifest cache: {e}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

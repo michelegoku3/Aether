@@ -16,7 +16,8 @@
 //!   7. state record persistence
 
 use crate::core::state_io::copy_atomic;
-use crate::external_tools::fs::{move_path, write_atomic};
+use crate::core::state_io::write_atomic;
+use crate::external_tools::fs::move_path;
 use crate::online::bundle::Uco2Bundle;
 use crate::online::config::{build_ini, harvest_dlc};
 use crate::online::detect::overlay_target;

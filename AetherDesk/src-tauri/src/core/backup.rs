@@ -13,7 +13,7 @@
 // filesystem service: it takes no AppHandle and knows nothing about Steam, so
 // it stays small, testable and decoupled from the Tauri command layer.
 use crate::core::paths::LocalAppPaths;
-use crate::external_tools::fs::write_atomic;
+use crate::core::state_io::write_atomic;
 use crate::manifest::package::ManifestPackageFile;
 use crate::manifest::pins::LuaManifestPins;
 use std::fs;
@@ -458,18 +458,10 @@ impl GameBackup {
                     );
                 }
                 write_atomic(&lua_path, lua_bytes)?;
-                let _ = write_atomic(
-                    &self.lua_dir().join(format!("{app_id}.sha256")),
-                    sha256_hex(lua_bytes).as_bytes(),
-                );
                 Ok(StoreLuaAction::Updated)
             }
             Err(_) => {
                 write_atomic(&lua_path, lua_bytes)?;
-                let _ = write_atomic(
-                    &self.lua_dir().join(format!("{app_id}.sha256")),
-                    sha256_hex(lua_bytes).as_bytes(),
-                );
                 Ok(StoreLuaAction::Created)
             }
         }

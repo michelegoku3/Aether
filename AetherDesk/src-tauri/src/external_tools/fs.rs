@@ -1,28 +1,12 @@
-//! Shared filesystem utilities (atomic writes, recursive walks, scanning).
+//! Shared filesystem utilities (recursive walks, scanning).
 //!
 //! Several domains need them (crack backup, online deploy, journal): a single
-//! implementation, tested once.
-//!
-//! Atomic publication has exactly one implementation, `core::state_io::write_atomic`,
-//! and this module only forwards to it. Staging uses a name unique per process
-//! and call (pid + counter), is opened with `create_new`, is flushed with
-//! `sync_all` before the rename and is removed when any step fails: a concurrent
-//! writer therefore never renames another writer's file away, and a crash never
-//! publishes a partial payload or leaves a staging sibling that a reader could
-//! mistake for state.
+//! implementation, tested once. Atomic publication lives in
+//! `core::state_io::write_atomic`.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-
-/// Write bytes to `path` through the single atomic writer.
-///
-/// This is the filesystem-level entry point for callers outside `core`; the
-/// guarantees (unique staging name, flush before rename, cleanup on failure)
-/// belong to `core::state_io::write_atomic` and must not be reimplemented here.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::core::state_io::write_atomic(path, bytes)
-}
 
 /// Every file under `root` (recursive, deterministic: each level is
 /// name-sorted). Does not follow symlinks and silently skips unreadable
@@ -270,7 +254,7 @@ mod tests {
         let sibling = dir.path().join("\u{FFFD}a.tmp");
         fs::write(&sibling, b"sentinel").unwrap();
 
-        write_atomic(&target, b"payload").unwrap();
+        crate::core::state_io::write_atomic(&target, b"payload").unwrap();
 
         assert_eq!(
             fs::read(&sibling).unwrap(),

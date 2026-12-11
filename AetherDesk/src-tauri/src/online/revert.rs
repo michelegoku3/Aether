@@ -4,7 +4,8 @@
 //! A private restore checkpoint bridges a successful rename and a failed
 //! journal save, so a retry never deletes an original already restored.
 
-use crate::external_tools::fs::{move_path, write_atomic};
+use crate::core::state_io::write_atomic;
+use crate::external_tools::fs::move_path;
 use crate::online::deploy::{backup_dir_for, Journal, JournalEntry};
 use crate::online::state::OnlineStateStore;
 use sha2::{Digest, Sha256};

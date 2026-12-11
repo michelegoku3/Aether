@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::core::backup::GameBackup;
-use crate::external_tools::fs::write_atomic;
+use crate::core::state_io::write_atomic;
 
 use super::hashing::optional_hash;
 use super::paths::normalized_relative;

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::external_tools::fs::write_atomic;
+use crate::core::state_io::write_atomic;
 use crate::online::types::OnlineEnableRequest;
 
 const PREFERENCES_FILE: &str = "uc_online2_preferences.dat";

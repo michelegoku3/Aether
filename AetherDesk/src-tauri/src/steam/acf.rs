@@ -83,18 +83,6 @@ impl SteamAcfEditor {
             .map_err(|e| format!("Failed to read {}: {}", self.path.display(), e))
     }
 
-    /// Current `AppState.buildid` value, if present.
-    ///
-    /// Read-only: `buildid` records what Steam installed, so no Aether code
-    /// writes it. Kept as the read half of the ACF contract, for diagnostics.
-    #[allow(dead_code)] // no in-tree caller: a version apply only reads the ACF
-    pub fn build_id(&self) -> Result<String, String> {
-        let content = self.read_raw()?;
-        Self::read_build_fields(&content)
-            .0
-            .ok_or_else(|| format!("buildid is missing from {}", self.path.display()))
-    }
-
     /// `AppState.buildid` and `AppState.TargetBuildID` as Steam wrote them —
     /// the first line of each key, `None` when the key is absent. Pure parse,
     /// so the contract is pinned without touching a file.

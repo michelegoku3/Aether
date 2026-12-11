@@ -17,7 +17,7 @@ use crate::achievements::state::{
     backup_dir_for_app, backup_user_bin_path, backup_user_json_path, load_reconciled_user_state,
     parse_backup_json, parse_user_stats_bin, steam_user_bin_path, StateSources,
 };
-use crate::external_tools::fs::write_atomic;
+use crate::core::state_io::write_atomic;
 use crate::steam::loginusers::{
     detect_active_steam_id, read_accounts, select_active_steam_id_from_vdf,
     steam_id64_from_account_id,

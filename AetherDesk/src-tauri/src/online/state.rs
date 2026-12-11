@@ -4,7 +4,7 @@
 //! Atomic writes (tmp + rename). The record is an INDEX: the truth is the
 //! files on disk (reconciliation lives in `OnlineEngine::status`).
 
-use crate::external_tools::fs::write_atomic;
+use crate::core::state_io::write_atomic;
 use crate::online::types::OnlineRecord;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

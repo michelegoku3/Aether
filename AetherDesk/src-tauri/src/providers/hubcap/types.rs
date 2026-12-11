@@ -6,8 +6,6 @@ pub const BASE_URL: &str = "https://hubcapmanifest.com/api/v1";
 
 /// Client-wide timeout for metadata queries (key validation, catalog search, usage).
 pub const HUBCAP_TIMEOUT_SECONDS: u64 = 8;
-#[allow(dead_code)]
-pub const HUBCAP_METADATA_TIMEOUT_SECONDS: u64 = HUBCAP_TIMEOUT_SECONDS;
 
 /// Timeout for downloading stored packages (ZIP archives).
 pub const HUBCAP_PACKAGE_TIMEOUT_SECONDS: u64 = 30;

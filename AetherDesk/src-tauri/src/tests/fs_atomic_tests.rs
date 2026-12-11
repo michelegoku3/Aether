@@ -1,4 +1,4 @@
-//! `external_tools::fs::write_atomic` is the writer behind Lua backups, online
+//! `core::state_io::write_atomic` is the writer behind Lua backups, online
 //! state and online preferences. These tests pin the guarantees every caller
 //! relies on: a write never fails because another writer targets the same file,
 //! and staging never leaves a `.tmp` sibling behind.
@@ -27,10 +27,7 @@ fn concurrent_writes_of_the_same_target_all_succeed() {
         .map(|i| {
             let target = target.clone();
             std::thread::spawn(move || {
-                crate::external_tools::fs::write_atomic(
-                    &target,
-                    format!("{{\"n\":{i}}}").as_bytes(),
-                )
+                crate::core::state_io::write_atomic(&target, format!("{{\"n\":{i}}}").as_bytes())
             })
         })
         .collect();
@@ -60,7 +57,7 @@ fn a_foreign_staging_file_is_neither_reused_nor_published() {
     let foreign = dir.join("state.json.tmp");
     std::fs::write(&foreign, b"someone-else's-bytes").unwrap();
 
-    crate::external_tools::fs::write_atomic(&target, b"{\"mine\":true}").unwrap();
+    crate::core::state_io::write_atomic(&target, b"{\"mine\":true}").unwrap();
 
     assert_eq!(std::fs::read(&target).unwrap(), b"{\"mine\":true}");
     assert_eq!(
@@ -76,7 +73,7 @@ fn a_foreign_staging_file_is_neither_reused_nor_published() {
 fn no_tmp_sibling_is_left_behind() {
     let dir = temp_dir("atomic-leftover");
     let target = dir.join("state.json");
-    crate::external_tools::fs::write_atomic(&target, b"{}").unwrap();
+    crate::core::state_io::write_atomic(&target, b"{}").unwrap();
     let leftovers: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(Result::ok)
