@@ -96,33 +96,7 @@ export const MainContent = memo(function MainContent({
       );
     }
 
-    if (activeTab === 'store' || activeTab === 'library' || activeTab === 'log' || activeTab === 'settings') {
-      return null;
-    }
-
-    const title = activeTab === 'backup' ? 'Backup View' : 'Blank View';
-
-    return (
-      <main className="main-content">
-        <div className="blank-canvas">
-          <div
-            style={{
-              display: 'flex',
-              width: '100%',
-              height: '100%',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--color-muted)',
-              fontSize: '24px',
-              fontWeight: 'bold',
-              letterSpacing: '1px',
-            }}
-          >
-            {title}
-          </div>
-        </div>
-      </main>
-    );
+    return null;
   };
 
   return (

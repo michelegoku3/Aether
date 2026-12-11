@@ -1,6 +1,6 @@
 import { memo } from 'react';
 
-export type TabType = 'aether' | 'home' | 'store' | 'library' | 'backup' | 'settings' | 'log';
+export type TabType = 'aether' | 'home' | 'store' | 'library' | 'settings' | 'log';
 
 interface SidebarProps {
   activeTab: TabType;

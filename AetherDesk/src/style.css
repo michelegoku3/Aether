@@ -211,16 +211,6 @@ body {
   margin: 0 0 15px 0;
 }
 
-/* Group Label */
-.group-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--color-muted);
-  text-transform: uppercase;
-  letter-spacing: 1.5px;
-  padding: 10px 20px 5px 20px;
-}
-
 /* Nav Item Button */
 .nav-item {
   display: flex;
@@ -1829,47 +1819,6 @@ body {
   line-height: 1;
 }
 
-.api-input-row {
-  display: flex;
-  gap: 12px;
-  width: 100%;
-}
-
-.validate-btn {
-  background-color: var(--bg-control);
-  border: 1px solid var(--border-color);
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 0 20px;
-  border-radius: 8px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.2s ease;
-}
-
-.validate-btn:hover:not(:disabled) {
-  border-color: var(--color-cyan);
-  color: var(--color-cyan);
-}
-
-.validate-btn.validating {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.validate-btn.valid {
-  background-color: rgba(var(--color-installed-green-rgb), 0.15);
-  border-color: var(--color-installed-green);
-  color: var(--color-installed-green);
-}
-
-.validate-btn.invalid {
-  background-color: rgba(var(--color-danger-rgb), 0.15);
-  border-color: var(--color-danger);
-  color: var(--color-danger);
-}
-
 .form-actions {
   display: flex;
   justify-content: flex-start;
@@ -2019,21 +1968,6 @@ body {
   opacity: 0.3;
   cursor: not-allowed;
   color: var(--color-muted);
-}
-
-/* Panel button that carries a leading icon (e.g. "Background sync").
-   `.panel-btn` alone is text-only and centered; this keeps icon + label
-   optically centered on the same baseline. */
-.panel-btn--icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.panel-btn--icon svg {
-  display: block;
-  flex-shrink: 0;
 }
 
 /* ==========================================
@@ -3239,14 +3173,6 @@ body {
   margin: 2px 0;
 }
 
-.settings-top-action-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 2px 0;
-}
-
 /* Specific version modal: height is derived from the depot row count.
    The component sets `--version-table-max-height` inline from `rows.length`,
    so the modal is compact for 1–2 depots and scrolls only when many depots
@@ -3563,99 +3489,11 @@ body {
   box-sizing: border-box;
 }
 
-.log-view-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 14px;
-}
-
-.log-header-left {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.log-live-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background-color: rgba(var(--color-cyan-rgb), 0.1);
-  border: 1px solid rgba(var(--color-cyan-rgb), 0.3);
-  color: var(--color-cyan, #00b4d8);
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 999px;
-  letter-spacing: 0.5px;
-}
-
-.log-live-dot {
-  width: 7px;
-  height: 7px;
-  background-color: var(--color-cyan, #00b4d8);
-  border-radius: 50%;
-  box-shadow: 0 0 8px var(--color-cyan, #00b4d8);
-  animation: logPulse 1.5s infinite ease-in-out;
-}
-
-@keyframes logPulse {
-  0% {
-    transform: scale(0.85);
-    opacity: 0.7;
-  }
-  50% {
-    transform: scale(1.25);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(0.85);
-    opacity: 0.7;
-  }
-}
-
 .log-header-controls {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-
-.log-level-pills {
-  display: inline-flex;
-  align-items: center;
-  height: 33px;
-  background-color: var(--bg-panel);
-  border: 1px solid var(--border-color);
-  border-radius: 7px;
-  overflow: hidden;
-  box-sizing: border-box;
-}
-
-.log-pill-btn {
-  background: transparent;
-  border: none;
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 0 12px;
-  height: 100%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  box-sizing: border-box;
-}
-
-.log-pill-btn:hover {
-  color: var(--text-strong);
-}
-
-.log-pill-btn.active {
-  background-color: var(--color-cyan, #00b4d8);
-  color: var(--bg-app);
 }
 
 .log-view-container .settings-select {

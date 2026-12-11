@@ -96,67 +96,26 @@ impl StoreService {
             return (Vec::new(), false);
         }
 
-        // Clone client + owned query strings so each async branch owns its data
-        // and no temporary is freed while borrowed.
         let client_for_lookup = client.clone();
         let queries_for_lookup = all_queries.clone();
         let lookup = async move {
-            // Parallelize up to 4 `search_all` calls. Match on arity to avoid
-            // pulling in `futures` crate; HubcapClient is Clone so we can move
-            // a clone into each branch.
-            let batches: Vec<(Vec<crate::providers::hubcap::HubcapGameItem>, bool)> =
-                match queries_for_lookup.len() {
-                    4 => {
-                        let q0 = queries_for_lookup[0].clone();
-                        let q1 = queries_for_lookup[1].clone();
-                        let q2 = queries_for_lookup[2].clone();
-                        let q3 = queries_for_lookup[3].clone();
-                        let c0 = client_for_lookup.clone();
-                        let c1 = client_for_lookup.clone();
-                        let c2 = client_for_lookup.clone();
-                        let c3 = client_for_lookup.clone();
-                        let (a, b, c, d) = tokio::join!(
-                            c0.search_all_reported(&q0),
-                            c1.search_all_reported(&q1),
-                            c2.search_all_reported(&q2),
-                            c3.search_all_reported(&q3),
-                        );
-                        vec![a, b, c, d]
-                    }
-                    3 => {
-                        let q0 = queries_for_lookup[0].clone();
-                        let q1 = queries_for_lookup[1].clone();
-                        let q2 = queries_for_lookup[2].clone();
-                        let c0 = client_for_lookup.clone();
-                        let c1 = client_for_lookup.clone();
-                        let c2 = client_for_lookup.clone();
-                        let (a, b, c) = tokio::join!(
-                            c0.search_all_reported(&q0),
-                            c1.search_all_reported(&q1),
-                            c2.search_all_reported(&q2),
-                        );
-                        vec![a, b, c]
-                    }
-                    2 => {
-                        let q0 = queries_for_lookup[0].clone();
-                        let q1 = queries_for_lookup[1].clone();
-                        let c0 = client_for_lookup.clone();
-                        let c1 = client_for_lookup.clone();
-                        let (a, b) =
-                            tokio::join!(c0.search_all_reported(&q0), c1.search_all_reported(&q1),);
-                        vec![a, b]
-                    }
-                    1 => {
-                        let q0 = queries_for_lookup[0].clone();
-                        vec![client_for_lookup.clone().search_all_reported(&q0).await]
-                    }
-                    _ => Vec::new(),
-                };
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, q) in queries_for_lookup.into_iter().enumerate() {
+                let c = client_for_lookup.clone();
+                set.spawn(async move { (idx, c.search_all_reported(&q).await) });
+            }
+            let mut ordered: Vec<Option<(Vec<crate::providers::hubcap::HubcapGameItem>, bool)>> =
+                vec![None; set.len()];
+            while let Some(res) = set.join_next().await {
+                if let Ok((idx, batch)) = res {
+                    ordered[idx] = Some(batch);
+                }
+            }
 
             let mut merged: Vec<crate::providers::hubcap::HubcapGameItem> = Vec::new();
             let mut seen_ids = HashSet::new();
             let mut answered = false;
-            for (batch, batch_answered) in batches {
+            for (batch, batch_answered) in ordered.into_iter().flatten() {
                 answered |= batch_answered;
                 for item in batch {
                     if seen_ids.insert(item.app_id) {
@@ -364,45 +323,20 @@ impl StoreService {
             let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
             let mut answered = false;
             let mut first_error: Option<String> = None;
-            // Fire up to 3 Steam searches in parallel (arity-matched join).
-            let batches: Vec<Result<Vec<crate::steam::store::SteamStoreItem>, String>> =
-                match steam_queries_for_fut.len() {
-                    3 => {
-                        let q0 = steam_queries_for_fut[0].clone();
-                        let q1 = steam_queries_for_fut[1].clone();
-                        let q2 = steam_queries_for_fut[2].clone();
-                        let s0 = steam_store_clone.clone();
-                        let s1 = steam_store_clone.clone();
-                        let s2 = steam_store_clone.clone();
-                        let (a, b, c) = tokio::join!(
-                            s0.search_catalog_for_country(&q0, steam_country_code),
-                            s1.search_catalog_for_country(&q1, steam_country_code),
-                            s2.search_catalog_for_country(&q2, steam_country_code)
-                        );
-                        vec![a, b, c]
-                    }
-                    2 => {
-                        let q0 = steam_queries_for_fut[0].clone();
-                        let q1 = steam_queries_for_fut[1].clone();
-                        let s0 = steam_store_clone.clone();
-                        let s1 = steam_store_clone.clone();
-                        let (a, b) = tokio::join!(
-                            s0.search_catalog_for_country(&q0, steam_country_code),
-                            s1.search_catalog_for_country(&q1, steam_country_code)
-                        );
-                        vec![a, b]
-                    }
-                    1 => {
-                        let q0 = steam_queries_for_fut[0].clone();
-                        vec![
-                            steam_store_clone
-                                .search_catalog_for_country(&q0, steam_country_code)
-                                .await,
-                        ]
-                    }
-                    _ => Vec::new(),
-                };
-            for res in batches {
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, q) in steam_queries_for_fut.into_iter().enumerate() {
+                let s = steam_store_clone.clone();
+                let country = steam_country_code.to_string();
+                set.spawn(async move { (idx, s.search_catalog_for_country(&q, &country).await) });
+            }
+            let mut ordered: Vec<Option<Result<Vec<crate::steam::store::SteamStoreItem>, String>>> =
+                vec![None; set.len()];
+            while let Some(res) = set.join_next().await {
+                if let Ok((idx, batch)) = res {
+                    ordered[idx] = Some(batch);
+                }
+            }
+            for res in ordered.into_iter().flatten() {
                 match res {
                     Ok(items) => {
                         // Any Ok, even an empty one, proves Steam answered; an
