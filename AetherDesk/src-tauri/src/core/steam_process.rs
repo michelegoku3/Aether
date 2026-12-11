@@ -5,17 +5,13 @@
 //! Single owner of "how do we spawn/kill/wait for Steam" so callers stay thin
 //! and behave identically (DRY / high cohesion):
 //!   * `start_steam`  -> spawn only, never kills;
-//!   * `restart_steam`-> kill the whole family, WAIT until a fresh snapshot has
-//!     held no member for two consecutive polls, then spawn. Waiting is what
-//!     prevents the double-spawn race: a second `steam.exe` launched while the
-//!     first is still shutting down races the single-instance attach, and a
-//!     client that starts while the previous `steamwebhelper.exe` (the CEF
-//!     children share its image name) still holds the client pipe and the CEF
-//!     cache handshake aborts seconds later on `stalled cross-thread pipe` —
-//!     the "restart does not work well" case in both of its forms. One clean
-//!     poll is not enough: the dying client can spawn a helper right after it,
-//!     and a family that survives the kill budget is reported, never spawned
-//!     onto;
+//!   * `restart_steam`-> ask Steam to exit cleanly (`steam.exe -shutdown`) so
+//!     it tears down its client pipes, CEF helpers and `ActiveProcess` registry
+//!     state itself; fall back to killing the whole family only if the graceful
+//!     budget expires; WAIT until a fresh snapshot has held no member for two
+//!     consecutive polls, then spawn. Waiting prevents both the double-spawn
+//!     race and `CClientPipe` / `stalled cross-thread pipe` aborts on relaunch;
+//!     a family that survives the kill budget is reported, never spawned onto;
 //!   * AetherDLL install/uninstall/reset -> `close_steam` after the user
 //!     accepted the close-Steam popup: close the running Steam games, terminate
 //!     the whole Steam family and wait until the main process releases the
@@ -26,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const KILL_SETTLE: Duration = Duration::from_millis(600);
+const GRACEFUL_SETTLE: Duration = Duration::from_millis(300);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(6000);
 const GONE_TIMEOUT: Duration = Duration::from_millis(8000);
 /// Game processes are terminated directly (not asked to quit), so this only
 /// covers the OS reaping them; a survivor is a real failure worth reporting.
@@ -117,6 +115,13 @@ pub fn is_steam_running_fresh() -> bool {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes();
     snapshot_has_steam(&sys)
+}
+
+/// Fresh process snapshot checking the whole Steam family (client + helpers).
+pub fn is_steam_family_running_fresh() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes();
+    snapshot_has_steam_family(&sys)
 }
 
 /// What a destructive Steam-side operation must do about a running Steam.
@@ -251,6 +256,91 @@ fn kill_matching(matches: impl Fn(&str) -> bool) -> bool {
         std::thread::sleep(KILL_SETTLE);
     }
     !signalled.is_empty()
+}
+
+/// Outcome of stopping Steam before relaunching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    /// No Steam client or web helper was running.
+    NotRunning,
+    /// `steam.exe -shutdown` closed the whole family cleanly.
+    ExitedGracefully,
+    /// Graceful shutdown did not finish in time; force kill closed the family.
+    KilledAndExited,
+    /// A family member survived even after the force-kill budget.
+    TimedOut,
+}
+
+impl ShutdownOutcome {
+    pub fn may_spawn(self) -> bool {
+        !matches!(self, Self::TimedOut)
+    }
+}
+
+/// Ask Steam to exit cleanly via `steam.exe -shutdown`. Returns true when the
+/// shutdown command was dispatched.
+fn request_graceful_steam_shutdown(steam_dir: &Path) -> bool {
+    let raw = steam_dir.to_string_lossy();
+    let Ok(root) = crate::steam::resolve::resolve_steam_path(&raw) else {
+        return false;
+    };
+    let steam_exe = root.join("steam.exe");
+    let mut cmd = std::process::Command::new(&steam_exe);
+    cmd.arg("-shutdown").current_dir(&root);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: do not flash a console window for the shutdown signal.
+        cmd.creation_flags(0x08000000);
+    }
+    match cmd.spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            crate::desk_log_warn!(
+                "lifecycle",
+                "Graceful Steam shutdown spawn failed ({}): {e}",
+                steam_exe.display()
+            );
+            false
+        }
+    }
+}
+
+/// Stop Steam for a restart: try a clean `steam.exe -shutdown` first so Steam
+/// closes its client pipes and helpers gracefully, and fall back to force-kill
+/// only if the graceful window expires.
+pub fn shutdown_steam_for_restart(steam_dir: &Path) -> ShutdownOutcome {
+    if !is_steam_family_running_fresh() {
+        return ShutdownOutcome::NotRunning;
+    }
+    if request_graceful_steam_shutdown(steam_dir) {
+        crate::desk_log_info!(
+            "lifecycle",
+            "Graceful Steam shutdown requested via steam.exe -shutdown (timeout {} ms)",
+            GRACEFUL_SHUTDOWN_TIMEOUT.as_millis()
+        );
+        if wait_steam_family_gone_for(GRACEFUL_SHUTDOWN_TIMEOUT) {
+            std::thread::sleep(GRACEFUL_SETTLE);
+            crate::desk_log_info!("lifecycle", "Steam family exited gracefully");
+            return ShutdownOutcome::ExitedGracefully;
+        }
+        crate::desk_log_warn!(
+            "lifecycle",
+            "Graceful Steam shutdown timed out; falling back to force kill"
+        );
+    }
+
+    let killed = kill_steam_family();
+    let gone = if killed {
+        wait_steam_family_gone()
+    } else {
+        !is_steam_family_running_fresh()
+    };
+    if spawn_allowed(killed, gone) {
+        ShutdownOutcome::KilledAndExited
+    } else {
+        ShutdownOutcome::TimedOut
+    }
 }
 
 /// Kill every process of the Steam family (client + web helpers). Returns true
@@ -394,8 +484,12 @@ pub fn close_steam(steam_root: &Path) -> Result<(), String> {
 /// Block until no member of the Steam family is visible for
 /// [`GONE_CLEAN_POLLS`] consecutive polls, up to `GONE_TIMEOUT`.
 pub fn wait_steam_family_gone() -> bool {
+    wait_steam_family_gone_for(GONE_TIMEOUT)
+}
+
+fn wait_steam_family_gone_for(timeout: Duration) -> bool {
     let started = Instant::now();
-    let deadline = started + GONE_TIMEOUT;
+    let deadline = started + timeout;
     let mut sys = sysinfo::System::new_all();
     let mut watch = GoneWatch::default();
     loop {
@@ -435,7 +529,7 @@ pub fn spawn_steam(steam_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NEW_CONSOLE: the game/Steam UI is independent of AetherDesk.
+        // CREATE_NO_WINDOW: detach without flashing an empty console window.
         cmd.creation_flags(0x08000000);
     }
     cmd.spawn()
@@ -527,6 +621,10 @@ mod tests {
             !spawn_allowed(true, false),
             "kill signalled someone but the family is still present"
         );
+        assert!(ShutdownOutcome::NotRunning.may_spawn());
+        assert!(ShutdownOutcome::ExitedGracefully.may_spawn());
+        assert!(ShutdownOutcome::KilledAndExited.may_spawn());
+        assert!(!ShutdownOutcome::TimedOut.may_spawn());
     }
 
     #[test]

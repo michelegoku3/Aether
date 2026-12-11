@@ -231,6 +231,7 @@ impl HubcapClient {
             },
         )
         .await
+        .map(std::sync::Arc::unwrap_or_clone)
     }
 
     /// Generate one Workshop item manifest.
@@ -250,5 +251,6 @@ impl HubcapClient {
             },
         )
         .await
+        .map(std::sync::Arc::unwrap_or_clone)
     }
 }

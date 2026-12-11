@@ -46,7 +46,8 @@ impl SteamCompat {
             .map_err(|e| format!("Failed to read plugin Lua {}: {}", path.display(), e))
     }
 
-    /// Safely writes Steam depot .manifest files to Steam/depotcache.
+    /// Atomically writes a batch of Steam depot `.manifest` files to
+    /// `Steam/depotcache` with pre-rename verification and rollback on failure.
     pub fn install_manifest_files(
         &self,
         manifests: &[ManifestPackageFile],
@@ -62,7 +63,9 @@ impl SteamCompat {
         fs::create_dir_all(&depotcache_dir)
             .map_err(|e| format!("Failed to create depotcache directory: {}", e))?;
 
-        let mut installed = 0usize;
+        // Validate every entry up front so an invalid or empty manifest never
+        // leaves earlier entries partially committed.
+        let mut files: BTreeMap<String, &[u8]> = BTreeMap::new();
         for manifest in manifests {
             let Some(file_name) = Path::new(&manifest.file_name)
                 .file_name()
@@ -73,37 +76,119 @@ impl SteamCompat {
             if !file_name.to_ascii_lowercase().ends_with(".manifest") {
                 continue;
             }
-
             if manifest.bytes.is_empty() {
                 return Err(format!("Refusing to install empty manifest {}", file_name));
             }
+            if let Some(previous) = files.insert(file_name.to_string(), manifest.bytes.as_slice()) {
+                if previous != manifest.bytes.as_slice() {
+                    return Err(format!(
+                        "Manifest batch contains conflicting copies of {}",
+                        file_name
+                    ));
+                }
+            }
+        }
+        if files.is_empty() {
+            return Ok(0);
+        }
+
+        let pid = std::process::id();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut staged: Vec<(PathBuf, PathBuf, usize)> = Vec::with_capacity(files.len());
+        for (index, (file_name, bytes)) in files.iter().enumerate() {
             let target_path = depotcache_dir.join(file_name);
-            let temp_path = target_path.with_extension("tmp");
-            fs::write(&temp_path, &manifest.bytes)
-                .map_err(|e| format!("Failed to write temporary manifest {}: {}", file_name, e))?;
-            fs::rename(&temp_path, &target_path)
-                .map_err(|e| format!("Failed to install manifest {}: {}", file_name, e))?;
-            let installed_len = fs::metadata(&target_path)
-                .map_err(|e| format!("Failed to verify installed manifest {}: {}", file_name, e))?
-                .len();
-            if installed_len != manifest.bytes.len() as u64 {
+            let temp_path = depotcache_dir.join(format!(".{pid}.{nonce}.{index}.manifest.tmp"));
+            if let Err(e) = fs::write(&temp_path, bytes) {
+                let _ = fs::remove_file(&temp_path);
+                for (_, path, _) in &staged {
+                    let _ = fs::remove_file(path);
+                }
                 return Err(format!(
-                    "Installed manifest {} is incomplete (expected {} bytes, found {})",
+                    "Failed to stage temporary manifest {}: {}",
+                    file_name, e
+                ));
+            }
+            let staged_len = fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
+            if staged_len != bytes.len() as u64 {
+                let _ = fs::remove_file(&temp_path);
+                for (_, path, _) in &staged {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(format!(
+                    "Staged manifest {} failed pre-rename verification (expected {} bytes, found {})",
                     file_name,
-                    manifest.bytes.len(),
+                    bytes.len(),
+                    staged_len
+                ));
+            }
+            staged.push((target_path, temp_path, bytes.len()));
+        }
+
+        let old_files: Vec<(PathBuf, Option<Vec<u8>>)> = staged
+            .iter()
+            .map(|(target, _, _)| (target.clone(), fs::read(target).ok()))
+            .collect();
+        let mut committed: Vec<PathBuf> = Vec::new();
+        macro_rules! rollback_batch {
+            ($error:expr) => {{
+                crate::desk_log_warn!(
+                    "steam",
+                    "Rolling back manifest batch install committed={} reason={}",
+                    committed.len(),
+                    $error
+                );
+                for target in &committed {
+                    let _ = fs::remove_file(target);
+                }
+                for (target, previous) in &old_files {
+                    if let Some(bytes) = previous {
+                        let _ = fs::write(target, bytes);
+                    }
+                }
+                for (_, temporary, _) in &staged {
+                    let _ = fs::remove_file(temporary);
+                }
+                return Err($error);
+            }};
+        }
+
+        for (target_path, temp_path, expected_len) in &staged {
+            if let Err(e) = fs::rename(temp_path, target_path) {
+                rollback_batch!(format!(
+                    "Failed to install manifest {}: {}",
+                    target_path.display(),
+                    e
+                ));
+            }
+            committed.push(target_path.clone());
+            let installed_len = match fs::metadata(target_path) {
+                Ok(meta) => meta.len(),
+                Err(e) => rollback_batch!(format!(
+                    "Failed to verify installed manifest {}: {}",
+                    target_path.display(),
+                    e
+                )),
+            };
+            if installed_len != *expected_len as u64 {
+                rollback_batch!(format!(
+                    "Installed manifest {} is incomplete (expected {} bytes, found {})",
+                    target_path.display(),
+                    expected_len,
                     installed_len
                 ));
             }
-            installed += 1;
         }
 
         crate::desk_log_info!(
             "steam",
-            "Installed {} manifest file(s) into Steam depotcache ({})",
-            installed,
+            "Installed {} manifest file(s) atomically into Steam depotcache ({})",
+            staged.len(),
             depotcache_dir.display()
         );
-        Ok(installed)
+        Ok(staged.len())
     }
 
     /// Commits a complete Hubcap package as one guarded filesystem
@@ -195,6 +280,13 @@ impl SteamCompat {
         let mut committed: Vec<PathBuf> = Vec::new();
         macro_rules! rollback {
             ($error:expr) => {{
+                crate::desk_log_warn!(
+                    "steam",
+                    "Rolling back package install app_id={} committed={} reason={}",
+                    app_id,
+                    committed.len(),
+                    $error
+                );
                 for target in &committed {
                     let _ = fs::remove_file(target);
                 }
@@ -211,23 +303,39 @@ impl SteamCompat {
             }};
         }
 
-        // Commit order matters: MANIFESTS FIRST, LUA LAST. The Lua file is
-        // the DLL hot-reload trigger (DirWatch -> license injection -> Steam
-        // reconciliation), so the moment it appears every manifest it
-        // references — including the informational commented pins Steam can
-        // request right away — must already be visible in depotcache.
-        // Old targets move out of the way first: this works on Windows too,
-        // where rename-over-existing is not guaranteed by the standard API.
-        for (target, _) in &staged {
-            if target.exists() {
-                if let Err(error) = fs::remove_file(target) {
-                    rollback!(format!(
-                        "Could not replace existing {}: {error}",
-                        target.display()
-                    ));
-                }
+        // Verify staged files BEFORE replacing any existing target on disk.
+        let staged_lua_len = fs::metadata(&lua_temp).map(|m| m.len()).unwrap_or(0);
+        if staged_lua_len != lua_content.len() as u64 {
+            rollback!(format!(
+                "Staged plugin Lua failed pre-rename verification (expected {} bytes, found {})",
+                lua_content.len(),
+                staged_lua_len
+            ));
+        }
+        for (target, temporary) in &staged {
+            let expected = files
+                .get(
+                    target
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default(),
+                )
+                .map(Vec::len)
+                .unwrap_or(0);
+            let actual = fs::metadata(temporary)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            if expected == 0 || actual != expected as u64 {
+                rollback!(format!(
+                    "Staged manifest {} failed pre-rename verification",
+                    target.display()
+                ));
             }
         }
+
+        // Commit order matters: MANIFESTS FIRST, LUA LAST (§3). Rename directly
+        // over existing targets (atomic replace on Windows and POSIX) so a
+        // crash can never leave targets deleted before their replacements land.
         for (target, temporary) in &staged {
             if let Err(error) = fs::rename(temporary, target) {
                 rollback!(format!(
@@ -258,14 +366,6 @@ impl SteamCompat {
             }
         }
 
-        if lua_target.exists() {
-            if let Err(error) = fs::remove_file(&lua_target) {
-                rollback!(format!(
-                    "Could not replace existing {}: {error}",
-                    lua_target.display()
-                ));
-            }
-        }
         if let Err(error) = fs::rename(&lua_temp, &lua_target) {
             rollback!(format!("Failed to commit plugin Lua: {error}"));
         }
@@ -324,5 +424,92 @@ impl SteamCompat {
                 ),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_steam_root() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp steam dir");
+        fs::write(dir.path().join("steam.exe"), b"fake-steam").expect("steam.exe");
+        dir
+    }
+
+    #[test]
+    fn install_manifest_files_rejects_empty_entry_without_partial_commit() {
+        let steam = fake_steam_root();
+        let compat = SteamCompat::new(&steam.path().display().to_string());
+        let manifests = vec![
+            ManifestPackageFile {
+                file_name: "111_1001.manifest".to_string(),
+                bytes: b"manifest-one".to_vec(),
+            },
+            ManifestPackageFile {
+                file_name: "222_2002.manifest".to_string(),
+                bytes: Vec::new(),
+            },
+        ];
+
+        let err = compat
+            .install_manifest_files(&manifests)
+            .expect_err("empty manifest in batch must fail");
+        assert!(err.contains("empty"), "unexpected error: {err}");
+        assert!(
+            !steam
+                .path()
+                .join("depotcache")
+                .join("111_1001.manifest")
+                .exists(),
+            "first manifest must not remain partially committed when a later entry fails"
+        );
+    }
+
+    #[test]
+    fn install_lua_and_manifest_files_replaces_atomically_and_leaves_no_temps() {
+        let steam = fake_steam_root();
+        let compat = SteamCompat::new(&steam.path().display().to_string());
+        let lua_v1 = "addappid(100)\nsetManifestid(101, \"1001\")\n";
+        let manifests_v1 = vec![ManifestPackageFile {
+            file_name: "101_1001.manifest".to_string(),
+            bytes: b"v1-bytes".to_vec(),
+        }];
+
+        let count = compat
+            .install_lua_and_manifest_files(100, lua_v1, &manifests_v1)
+            .expect("v1 install succeeds");
+        assert_eq!(count, 1);
+
+        // Malformed v2 Lua must leave v1 completely intact.
+        let bad_lua = "addappid(100\n";
+        compat
+            .install_lua_and_manifest_files(100, bad_lua, &manifests_v1)
+            .expect_err("malformed lua must fail");
+        assert_eq!(compat.read_lua_config(100).expect("v1 lua intact"), lua_v1);
+
+        // Valid v2 replaces v1 in place without leaving temp files behind.
+        let lua_v2 = "addappid(100)\nsetManifestid(101, \"1001\")\n-- updated\n";
+        let manifests_v2 = vec![ManifestPackageFile {
+            file_name: "101_1001.manifest".to_string(),
+            bytes: b"v2-bytes-longer".to_vec(),
+        }];
+        compat
+            .install_lua_and_manifest_files(100, lua_v2, &manifests_v2)
+            .expect("v2 replace succeeds");
+        assert_eq!(
+            compat.read_lua_config(100).expect("v2 lua installed"),
+            lua_v2
+        );
+        assert_eq!(
+            fs::read(steam.path().join("depotcache").join("101_1001.manifest"))
+                .expect("v2 manifest installed"),
+            b"v2-bytes-longer"
+        );
+        let leftover_tmps = fs::read_dir(steam.path().join("depotcache"))
+            .expect("read depotcache")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!leftover_tmps, "no .tmp staging files should remain");
     }
 }

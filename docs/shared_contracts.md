@@ -112,8 +112,11 @@ archive **pre AND post** (see §5).
 The Lua in `config\stplug-in\` is the DLL hot-reload **trigger**: the moment it
 appears, every manifest it references must already be visible in depotcache.
 Implementations:
-- Desk: `steam/compat.rs` → `install_lua_and_manifest_files` (staging → remove
-  old targets → rename manifests → verify → rename Lua → verify).
+- Desk: `steam/compat.rs` → `install_lua_and_manifest_files` (staging →
+  pre-rename verification → atomic rename manifests → verify → atomic rename
+  Lua → verify); `application/store/installation.rs` restores locally backed-up
+  manifests and passes the pre-commit completeness gate before invoking
+  `install_lua_and_manifest_files`.
 - Desk: `manifest/pin_refresh.rs` → `refresh_game_pins_from_hubcap` (completeness
   gate BEFORE `realign_commented_pins`).
 - DLL: live generation writes to depotcache (temp + `AtomicReplace` + size
@@ -139,7 +142,14 @@ Twins: `AetherDesk/src-tauri/src/providers/hubcap_generation.rs` ↔
 - Daily budget: **1500 game/day**, **500 workshop/day**; reset at fixed **EST
   midnight** (like the provider), not local midnight.
 - One state file + `.lock` sibling: every read-modify-write cycle happens under
-  lock, so counters stay coherent no matter which process writes.
+  an exclusive lock (`CREATE_NEW | FILE_FLAG_DELETE_ON_CLOSE` with `dwShareMode = 0`
+  on Windows, stale break after 5 s only when unlink succeeds, 10 s timeout,
+  20 ms retry) and publishes through a unique per-process temp file + atomic
+  replace, so counters stay coherent no matter which process writes.
+- **Fail-closed on corrupt state**: a missing quota file is a fresh install
+  (starts at zero), while a present file that cannot be read or parsed is
+  preserved as `<path>.corrupt-<epoch>` and refuses generation without
+  overwriting the file in both halves.
 - **reserve → request → release-on-failure**: a failed attempt returns the
   reserved unit (no transient error burns quota).
 - The DLL reserves game generations only (workshop is Desk-only).
@@ -647,7 +657,7 @@ Twins:
 When a `.lua` is removed (or drops a DLC depot) on a genuinely owned, installed game, Steam marks the dropped depots as removed and runs a `Reconfiguring` update to delete their files and restore any overwritten base-game files. To read each removed depot's local `.manifest` during `Reconfiguring`, Steam calls `LoadDepotDecryptionKey` / `ConfigStoreGetBinary` for that depot. Without the decryption key, Steam aborts in a loop with `Missing decryption key` ("Content still encrypted").
 
 - **Format.** `<AetherData>\state\retired_depot_keys.json` stores `{"version":1,"keys":{"<depot_id>":"<hex_key>",...}}` with positive numeric depot IDs sorted ascending and even-length hex keys.
-- **Locking and publication.** Both halves serialize read-modify-write through the sibling `retired_depot_keys.lock` (`CREATE_NEW | FILE_FLAG_DELETE_ON_CLOSE` on Windows, stale break after 60 s, 5 s timeout, 25 ms retry) and publish via atomic temp-file rename. Reads are fail-open (missing or corrupt file is treated as an empty map with a warning).
+- **Locking and publication.** Both halves serialize read-modify-write through the sibling `retired_depot_keys.lock` (`CREATE_NEW | FILE_FLAG_DELETE_ON_CLOSE` with `dwShareMode = 0` on Windows, stale break after 60 s only when unlink succeeds, 5 s timeout, 25 ms retry) and publish via a unique per-process temp file + atomic replace. A missing store starts as an empty map; a present but unreadable or corrupt store is preserved as `<path>.corrupt-<epoch>` and aborts the write without overwriting existing keys.
 - **Zero-race handoff.**
   - In AetherDLL, `LuaData::UnloadFile` copies every non-empty key whose depot ref-count drops to zero into `retiredDepotKeys` under the same unique lock before `NotifyLicenseChanged` runs; `DirWatch` persists the retired map to disk so it survives a restart. Re-adding a depot clears its retired entry.
   - In AetherDesk, `remove_lua_from_library` persists the `.lua`'s depot keys (when the app has an installed `appmanifest_*.acf`) and restores any missing `InstalledDepots` manifests from local backup into `Steam\depotcache` **before** deleting `<app_id>.lua`.

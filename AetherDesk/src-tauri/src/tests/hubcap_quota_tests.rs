@@ -103,19 +103,47 @@ fn day_rollover_resets_the_counters() {
 }
 
 #[test]
-fn corrupt_quota_file_is_treated_as_fresh() {
-    let path = temp_quota_path("corrupt");
-    let _ = std::fs::remove_file(&path);
-    let lock = path.with_extension("lock");
-    let _ = std::fs::remove_file(&lock);
+fn corrupt_quota_file_fails_closed_and_quarantines() {
+    let dir =
+        std::env::temp_dir().join(format!("aether_quota_corrupt_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir create");
+    let path = dir.join("hubcap_generation_quota.json");
 
     write_quota_fixture(&path, "not json at all");
-    reserve_quota_at(&path, GenerationKind::Game)
-        .expect("a corrupt file must never wedge generation");
-    assert_eq!(read_game_used(&path), 1);
+    let err = reserve_quota_at(&path, GenerationKind::Game)
+        .expect_err("a corrupt quota file must fail closed instead of resetting the budget");
+    assert!(
+        err.to_lowercase().contains("corrupt") || err.to_lowercase().contains("unreadable"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("original corrupt file preserved"),
+        "not json at all",
+        "corrupt quota file must not be overwritten with a zeroed counter"
+    );
+    let has_corrupt_copy = std::fs::read_dir(&dir)
+        .expect("read temp dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("hubcap_generation_quota.json.corrupt-")
+        });
+    assert!(
+        has_corrupt_copy,
+        "a .corrupt-<ts> forensic copy must be created"
+    );
 
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(&lock);
+    // Release must also refuse to overwrite a corrupt file.
+    release_quota_at(&path, GenerationKind::Game);
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("original corrupt file still intact"),
+        "not json at all"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

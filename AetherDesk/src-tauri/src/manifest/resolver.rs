@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -62,15 +63,27 @@ pub(crate) fn exact_local_manifest_path(
     app_id: u32,
     pin: &DepotManifestPin,
 ) -> Option<PathBuf> {
+    let steam_root = match crate::steam::resolve::resolve_steam_path(steam_path) {
+        Ok(root) => root,
+        Err(err) => {
+            crate::desk_log_debug!(
+                "manifest",
+                "Local manifest lookup skipped: invalid Steam root app_id={} reason={:?}",
+                app_id,
+                err
+            );
+            return None;
+        }
+    };
     let file_name = manifest_file_name(pin);
-    let mut search_dirs = vec![PathBuf::from(steam_path).join("depotcache")];
-    search_dirs.push(PathBuf::from(steam_path).join("config").join("depotcache"));
-    search_dirs.push(
+    let search_dirs = [
+        steam_root.join("depotcache"),
+        steam_root.join("config").join("depotcache"),
         crate::core::paths::LocalAppPaths::data_root()
             .join("backup")
             .join(app_id.to_string())
             .join("lua"),
-    );
+    ];
     search_dirs
         .into_iter()
         .map(|dir| dir.join(&file_name))
@@ -80,6 +93,65 @@ pub(crate) fn exact_local_manifest_path(
                     .map(|meta| meta.len() > 0)
                     .unwrap_or(false)
         })
+}
+
+fn unique_restore_temp_path(destination: &std::path::Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = destination.as_os_str().to_os_string();
+    tmp.push(format!(".aether-tmp-{}-{seq}", std::process::id()));
+    PathBuf::from(tmp)
+}
+
+fn restore_single_pin(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    file_name: &str,
+) -> Result<u64, String> {
+    let source_len = std::fs::metadata(source)
+        .map_err(|e| format!("Could not verify source manifest {file_name}: {e}"))?
+        .len();
+    if source_len == 0 {
+        return Err(format!("Source manifest {file_name} is empty (0 bytes)"));
+    }
+
+    let temporary = unique_restore_temp_path(destination);
+    if let Err(e) = std::fs::copy(source, &temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not stage local manifest {file_name}: {e}"));
+    }
+
+    // Verify staged bytes BEFORE publishing into depotcache so a truncated copy
+    // can never become a sticky "valid" destination file.
+    let temp_len = match std::fs::metadata(&temporary) {
+        Ok(meta) => meta.len(),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!(
+                "Could not verify staged local manifest {file_name}: {e}"
+            ));
+        }
+    };
+    if temp_len != source_len {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "Staged local manifest {file_name} failed pre-rename verification (source {source_len} bytes, staged {temp_len} bytes)"
+        ));
+    }
+
+    // Remove a 0-byte placeholder if present; never remove a non-empty file.
+    if destination.is_file()
+        && std::fs::metadata(destination)
+            .map(|m| m.len() == 0)
+            .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(destination);
+    }
+    if let Err(e) = std::fs::rename(&temporary, destination) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not install local manifest {file_name}: {e}"));
+    }
+    Ok(temp_len)
 }
 
 /// Outcome of the local (network-free) restore pass.
@@ -113,11 +185,25 @@ pub(crate) fn restore_local_blocking(
         pins.len(),
         !steam_path.trim().is_empty()
     );
-    let depotcache = PathBuf::from(steam_path).join("depotcache");
+    let steam_root = match crate::steam::resolve::resolve_steam_path(steam_path) {
+        Ok(root) => root,
+        Err(err) => {
+            let msg = err.message(steam_path);
+            crate::desk_log_warn!(
+                "manifest",
+                "Local manifest restore rejected invalid Steam root app_id={}: {}",
+                app_id,
+                msg
+            );
+            return Err(msg);
+        }
+    };
+    let depotcache = steam_root.join("depotcache");
     std::fs::create_dir_all(&depotcache)
         .map_err(|e| format!("Could not create Steam depotcache: {e}"))?;
 
     let mut outcome = LocalRestoreOutcome::default();
+    let mut errors: Vec<String> = Vec::new();
     let _commit_guard = depotcache_commit_gate()
         .lock()
         .map_err(|_| "Manifest installation scheduler is unavailable".to_string())?;
@@ -147,40 +233,42 @@ pub(crate) fn restore_local_blocking(
             outcome.already_local += 1;
             continue;
         }
-        let temporary = destination.with_extension("manifest.tmp");
-        let _ = std::fs::remove_file(&destination);
-        std::fs::copy(&source, &temporary)
-            .map_err(|e| format!("Could not restore local manifest {file_name}: {e}"))?;
-        std::fs::rename(&temporary, &destination)
-            .map_err(|e| format!("Could not install local manifest {file_name}: {e}"))?;
-        let source_len = std::fs::metadata(&source)
-            .map_err(|e| format!("Could not verify source manifest {file_name}: {e}"))?
-            .len();
-        let destination_len = std::fs::metadata(&destination)
-            .map_err(|e| format!("Could not verify restored manifest {file_name}: {e}"))?
-            .len();
-        if source_len == 0 || destination_len != source_len {
-            return Err(format!(
-                "Restored local manifest {file_name} failed verification (source {source_len} bytes, destination {destination_len} bytes)"
-            ));
+        match restore_single_pin(&source, &destination, &file_name) {
+            Ok(bytes) => {
+                crate::desk_log_debug!(
+                    "manifest",
+                    "Restored local manifest app_id={} file={} bytes={}",
+                    app_id,
+                    file_name,
+                    bytes
+                );
+                outcome.restored += 1;
+            }
+            Err(err) => {
+                crate::desk_log_warn!(
+                    "manifest",
+                    "Local manifest restore failed for pin app_id={} file={}: {}",
+                    app_id,
+                    file_name,
+                    err
+                );
+                outcome.missing.push(pin.clone());
+                errors.push(err);
+            }
         }
-        crate::desk_log_debug!(
-            "manifest",
-            "Restored local manifest app_id={} file={} bytes={}",
-            app_id,
-            file_name,
-            destination_len
-        );
-        outcome.restored += 1;
     }
     crate::desk_log_info!(
         "manifest",
-        "Local manifest restore complete app_id={} already_local={} restored={} missing={}",
+        "Local manifest restore complete app_id={} already_local={} restored={} missing={} errors={}",
         app_id,
         outcome.already_local,
         outcome.restored,
-        outcome.missing.len()
+        outcome.missing.len(),
+        errors.len()
     );
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
     Ok(outcome)
 }
 

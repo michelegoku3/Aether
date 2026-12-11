@@ -30,6 +30,7 @@ fn temp_steam_dir(tag: &str) -> std::path::PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("depotcache")).expect("temp depotcache");
+    std::fs::write(dir.join("steam.exe"), b"fake-steam").expect("temp steam.exe");
     dir
 }
 
@@ -101,6 +102,53 @@ fn restore_blocking_counts_already_local_and_missing() {
     assert_eq!(outcome.missing, vec![absent]);
 
     let _ = std::fs::remove_dir_all(&steam);
+}
+
+#[test]
+fn restore_and_verify_reject_invalid_steam_root_without_steam_exe() {
+    let dir = std::env::temp_dir().join(format!(
+        "aether_resolver_invalid_root_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let present = pin(777, "7007");
+    std::fs::create_dir_all(dir.join("config").join("depotcache")).expect("secondary cache");
+    std::fs::write(
+        dir.join("config")
+            .join("depotcache")
+            .join(manifest_file_name(&present)),
+        b"payload",
+    )
+    .expect("write secondary manifest");
+
+    let err = restore_local_blocking(
+        &dir.display().to_string(),
+        987_654_321,
+        std::slice::from_ref(&present),
+    )
+    .expect_err("restore_local_blocking must reject a Steam root without steam.exe");
+    assert!(
+        err.to_lowercase().contains("steam.exe"),
+        "expected steam.exe validation error, got: {err}"
+    );
+    assert!(
+        !dir.join("depotcache").exists(),
+        "must not create depotcache inside an unvalidated directory"
+    );
+
+    let report = verify_available(
+        &dir.display().to_string(),
+        987_654_321,
+        std::slice::from_ref(&present),
+    );
+    assert_eq!(
+        report.verified, 0,
+        "verify_available must never report hits on an invalid Steam root"
+    );
+    assert_eq!(report.missing, vec![present]);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

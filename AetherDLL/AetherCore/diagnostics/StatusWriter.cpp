@@ -59,6 +59,27 @@ bool SaveAtomic(const std::string& path, const std::string& content) {
     return true;
 }
 
+std::string ResolveSelfBuildTime() {
+    const auto* base = reinterpret_cast<const BYTE*>(g_state.selfModule);
+    if (base) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0) {
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+            if (nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.TimeDateStamp != 0) {
+                const std::time_t ts = static_cast<std::time_t>(nt->FileHeader.TimeDateStamp);
+                std::tm localTm{};
+                if (localtime_s(&localTm, &ts) == 0) {
+                    char buf[32]{};
+                    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &localTm) > 0) {
+                        return buf;
+                    }
+                }
+            }
+        }
+    }
+    return __DATE__ " " __TIME__;
+}
+
 } // namespace
 
 static void WriteSnapshot(std::uint64_t requests) {
@@ -105,7 +126,7 @@ static void WriteSnapshot(std::uint64_t requests) {
           "Debug"
 #endif
     );
-    w.Str("build_time", __DATE__ " " __TIME__);
+    w.Str("build_time", ResolveSelfBuildTime());
     {
         std::lock_guard lock(g_state.statusMetadataMutex);
         w.Str("steamclient_attach", g_state.steamclientAttach);

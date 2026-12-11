@@ -35,7 +35,7 @@ pub fn start_steam(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
     crate::core::logger::reset_session_dedup();
     crate::desk_log_info!(
         "lifecycle",
@@ -45,46 +45,47 @@ pub fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
     let settings = load_settings(&app);
     let steam_dir = std::path::PathBuf::from(&settings.steam_path);
 
-    let killed = crate::core::steam_process::kill_steam_family();
-    let family_gone = if killed {
-        crate::core::steam_monitor::mark(false);
-        // Real wait, and on the whole family: the spawn happens ONLY after
-        // every steam.exe AND steamwebhelper.exe has stayed gone for two
-        // consecutive polls. A client spawned while the previous helpers are
-        // still shutting down inherits their half-dead pipe and CEF cache
-        // handshake, and Steam aborts with "stalled cross-thread pipe" seconds
-        // later.
-        crate::core::steam_process::wait_steam_family_gone()
-    } else {
-        true
-    };
-    if !crate::core::steam_process::spawn_allowed(killed, family_gone) {
-        // Spawning onto a live family is the crash, so report instead of
-        // "proceeding anyway".
-        crate::desk_log_error!(
-            "lifecycle",
-            "restart_steam: Steam family still present after the kill budget; refusing to spawn a second client"
-        );
-        return Err("Steam did not close in time. Close Steam and try again.".to_string());
-    }
-    if killed {
-        crate::desk_log_info!(
-            "lifecycle",
-            "restart_steam: Steam family exited, relaunching"
-        );
-    } else {
-        crate::desk_log_info!(
-            "lifecycle",
-            "restart_steam: Steam was not running, just starting"
-        );
-    }
+    // Run shutdown + spawn on the blocking pool so Tauri's main thread never
+    // stalls while waiting for Steam and its web helpers to exit.
+    tokio::task::spawn_blocking(move || {
+        use crate::core::steam_process::ShutdownOutcome;
 
-    let exe = crate::core::steam_process::spawn_steam(&steam_dir)?;
-    // Spawn succeeded: anticipate the state for the UI (the monitor poller
-    // corrects it on the next scan if the downstream spawn failed).
-    crate::core::steam_monitor::mark(true);
-    crate::desk_log_info!("lifecycle", "restart_steam: spawned {}", exe.display());
-    Ok("Steam is restarting.".to_string())
+        let outcome = crate::core::steam_process::shutdown_steam_for_restart(&steam_dir);
+        if outcome != ShutdownOutcome::NotRunning {
+            crate::core::steam_monitor::mark(false);
+        }
+        if !outcome.may_spawn() {
+            crate::desk_log_error!(
+                "lifecycle",
+                "restart_steam: Steam family still present after shutdown budget; refusing to spawn a second client"
+            );
+            return Err("Steam did not close in time. Close Steam and try again.".to_string());
+        }
+        match outcome {
+            ShutdownOutcome::ExitedGracefully => crate::desk_log_info!(
+                "lifecycle",
+                "restart_steam: Steam family exited gracefully, relaunching"
+            ),
+            ShutdownOutcome::KilledAndExited => crate::desk_log_info!(
+                "lifecycle",
+                "restart_steam: Steam family force-closed, relaunching"
+            ),
+            ShutdownOutcome::NotRunning => crate::desk_log_info!(
+                "lifecycle",
+                "restart_steam: Steam was not running, just starting"
+            ),
+            ShutdownOutcome::TimedOut => unreachable!(),
+        }
+
+        let exe = crate::core::steam_process::spawn_steam(&steam_dir)?;
+        // Spawn succeeded: anticipate the state for the UI (the monitor poller
+        // corrects it on the next scan if the downstream spawn failed).
+        crate::core::steam_monitor::mark(true);
+        crate::desk_log_info!("lifecycle", "restart_steam: spawned {}", exe.display());
+        Ok("Steam is restarting.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Steam restart task failed: {e}"))?
 }
 
 #[tauri::command]

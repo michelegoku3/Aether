@@ -109,26 +109,130 @@ struct PersistedQuota {
     workshop_used: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
 struct QuotaReservation {
     kind: GenerationKind,
+    quota_path: PathBuf,
+    armed: bool,
+}
+
+impl QuotaReservation {
+    fn new(kind: GenerationKind, quota_path: PathBuf) -> Self {
+        Self {
+            kind,
+            quota_path,
+            armed: true,
+        }
+    }
+
+    fn commit(mut self) {
+        self.armed = false;
+    }
+
+    async fn release(mut self) {
+        self.armed = false;
+        let path = self.quota_path.clone();
+        let kind = self.kind;
+        if let Err(error) =
+            tauri::async_runtime::spawn_blocking(move || release_quota_at(&path, kind)).await
+        {
+            crate::desk_log_error!(
+                "hubcap",
+                "Quota release task failed kind={:?}: {}",
+                kind,
+                error
+            );
+        }
+    }
+}
+
+impl Drop for QuotaReservation {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let path = self.quota_path.clone();
+        let kind = self.kind;
+        crate::desk_log_warn!(
+            "hubcap",
+            "Quota reservation dropped before completion; releasing reserved unit kind={:?} path={}",
+            kind,
+            path.display()
+        );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || release_quota_at(&path, kind));
+        } else {
+            release_quota_at(&path, kind);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 struct CompletedRequest {
-    result: Result<Vec<u8>, String>,
+    result: Result<Arc<Vec<u8>>, String>,
 }
 
 #[derive(Default)]
 struct InflightSlot {
-    result: Mutex<Option<CompletedRequest>>,
+    result: std::sync::Mutex<Option<CompletedRequest>>,
     notify: Notify,
 }
 
 #[derive(Default)]
 struct GenerationState {
-    inflight: Mutex<HashMap<GenerationKey, Arc<InflightSlot>>>,
+    inflight: std::sync::Mutex<HashMap<GenerationKey, Arc<InflightSlot>>>,
     last_generation_start: Mutex<Option<Instant>>,
+}
+
+/// Ensures every registered single-flight leader publishes an outcome, wakes
+/// all waiters, and removes its map entry — even when the leader future is
+/// cancelled or panics.
+struct InflightLeaderGuard {
+    shared: Arc<GenerationState>,
+    key: GenerationKey,
+    slot: Arc<InflightSlot>,
+    completed: bool,
+}
+
+impl InflightLeaderGuard {
+    fn publish_and_remove(&self, result: Result<Arc<Vec<u8>>, String>) {
+        {
+            let mut slot_result = self.slot.result.lock().unwrap_or_else(|e| e.into_inner());
+            *slot_result = Some(CompletedRequest { result });
+        }
+        self.slot.notify.notify_waiters();
+        let mut inflight = self
+            .shared
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if inflight
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.slot))
+        {
+            inflight.remove(&self.key);
+        }
+    }
+
+    fn finish(mut self, result: Result<Arc<Vec<u8>>, String>) -> Result<Arc<Vec<u8>>, String> {
+        self.completed = true;
+        self.publish_and_remove(result.clone());
+        result
+    }
+}
+
+impl Drop for InflightLeaderGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        crate::desk_log_warn!(
+            "hubcap",
+            "Generation leader dropped before completion; waking waiters and clearing inflight slot key={:?}",
+            self.key
+        );
+        self.publish_and_remove(Err("Hubcap generation was cancelled.".to_string()));
+    }
 }
 
 fn state() -> &'static Arc<GenerationState> {
@@ -153,106 +257,19 @@ fn quota_path() -> PathBuf {
 // Shared quota file (AetherDesk + AetherDLL)
 // ============================================================================
 
-/// Creates the lock file exclusively. On Windows the handle carries
-/// FILE_FLAG_DELETE_ON_CLOSE: closing it — normally or on a crash — removes
-/// the file, so a lock can never outlive its owner.
-#[cfg(windows)]
-fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(path)
-}
+const QUOTA_LOCK_CONFIG: crate::core::state_io::ExclusiveLockConfig =
+    crate::core::state_io::ExclusiveLockConfig {
+        log_category: "hubcap",
+        label: "Hubcap quota",
+        timeout: QUOTA_LOCK_TIMEOUT,
+        retry_interval: QUOTA_LOCK_RETRY_INTERVAL,
+        stale_after: QUOTA_LOCK_STALE_AFTER,
+    };
 
-#[cfg(not(windows))]
-fn create_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-/// Cross-process guard around the quota file (Desk + AetherDLL). Acquired by
-/// creating the sibling `.lock` file exclusively; released by closing the
-/// handle (Windows deletes it on close; other platforms remove it). A lock
-/// older than `QUOTA_LOCK_STALE_AFTER` is treated as abandoned and broken —
-/// a live holder's critical section lasts milliseconds, so this only fires
-/// when the previous holder died.
-struct QuotaFileGuard {
-    /// Only needed where the lock file must be unlinked by hand. On Windows
-    /// the `DELETE_ON_CLOSE` handle removes it when the file is closed, so the
-    /// path is never read there and is not stored at all.
-    #[cfg(not(windows))]
-    lock_path: PathBuf,
-    _file: std::fs::File,
-}
-
-impl QuotaFileGuard {
-    fn acquire(quota_path: &Path) -> Result<Self, String> {
-        let lock_path = quota_path.with_extension("lock");
-        if let Some(parent) = lock_path.parent() {
-            // The state directory may not exist on a fresh install yet.
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let deadline = Instant::now() + QUOTA_LOCK_TIMEOUT;
-        loop {
-            match create_lock_file(&lock_path) {
-                Ok(file) => {
-                    return Ok(Self {
-                        #[cfg(not(windows))]
-                        lock_path,
-                        _file: file,
-                    })
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&lock_path)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok())
-                        .map(|age| age > QUOTA_LOCK_STALE_AFTER)
-                        .unwrap_or(false);
-                    if stale {
-                        // The previous holder died without releasing: break the
-                        // lock and retry. A live holder keeps the file, so the
-                        // remove simply re-races on the next iteration.
-                        let _ = std::fs::remove_file(&lock_path);
-                        crate::desk_log_warn!(
-                            "hubcap",
-                            "Broke stale Hubcap quota lock path={}",
-                            lock_path.display()
-                        );
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(format!(
-                            "Hubcap quota lock stayed busy for {}s: {}",
-                            QUOTA_LOCK_TIMEOUT.as_secs(),
-                            lock_path.display()
-                        ));
-                    }
-                    std::thread::sleep(QUOTA_LOCK_RETRY_INTERVAL);
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "Could not open Hubcap quota lock {}: {error}",
-                        lock_path.display()
-                    ));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for QuotaFileGuard {
-    fn drop(&mut self) {
-        // Windows: the DELETE_ON_CLOSE handle removed the file when `_file`
-        // closed. Other platforms remove it explicitly.
-        #[cfg(not(windows))]
-        let _ = std::fs::remove_file(&self.lock_path);
-    }
+fn acquire_quota_lock(
+    quota_path: &Path,
+) -> Result<crate::core::state_io::ExclusiveFileLock, String> {
+    crate::core::state_io::ExclusiveFileLock::acquire(quota_path, QUOTA_LOCK_CONFIG)
 }
 
 /// Returns the fixed-EST calendar date for a Unix timestamp. This deliberately
@@ -303,53 +320,71 @@ fn quota_slot(quota: &mut PersistedQuota, kind: GenerationKind) -> &mut u32 {
     }
 }
 
-/// Reads the persisted quota, resetting it when the fixed-EST day rolled
-/// over. Any read/parse failure yields a fresh zeroed quota for today:
-/// accounting is best-effort and must never wedge generation.
-fn read_quota(quota_path: &Path) -> PersistedQuota {
+fn preserve_corrupt_quota_copy(quota_path: &Path) {
+    crate::core::state_io::quarantine_corrupt_file(quota_path, "hubcap", "Hubcap quota file");
+}
+
+/// Reads the persisted quota, resetting it when the fixed-EST day rolled over.
+///
+/// Fail-closed by contract (§4, matching `HubcapQuota.cpp`): a missing file is
+/// a fresh install (starts at zero), while a present file that cannot be read
+/// or parsed is quarantined to `.corrupt-<epoch>` and returns `Err` instead of
+/// resetting the daily budget.
+fn read_quota(quota_path: &Path) -> Result<PersistedQuota, String> {
     let today = current_est_day();
     let fresh = || PersistedQuota {
         day: today.clone(),
         ..PersistedQuota::default()
     };
-    let Ok(bytes) = std::fs::read(quota_path) else {
-        return fresh();
-    };
-    match serde_json::from_slice::<PersistedQuota>(&bytes) {
-        Ok(quota) if quota.day == today => quota,
-        Ok(_) => fresh(),
+    let bytes = match std::fs::read(quota_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(fresh()),
         Err(error) => {
             crate::desk_log_warn!(
                 "hubcap",
-                "Quota state parse failed path={}: {}",
+                "Quota state unreadable path={}: {}",
                 quota_path.display(),
                 error
             );
-            fresh()
+            preserve_corrupt_quota_copy(quota_path);
+            return Err(format!(
+                "Hubcap quota state file is unreadable (see {}.corrupt-*): {error}",
+                quota_path.display()
+            ));
+        }
+    };
+    match serde_json::from_slice::<PersistedQuota>(&bytes) {
+        Ok(quota) if quota.day == today => Ok(quota),
+        Ok(_) => Ok(fresh()),
+        Err(error) => {
+            crate::desk_log_warn!(
+                "hubcap",
+                "Quota state corrupt path={}: {}",
+                quota_path.display(),
+                error
+            );
+            preserve_corrupt_quota_copy(quota_path);
+            Err(format!(
+                "Hubcap quota state file is corrupt (see {}.corrupt-*): {error}",
+                quota_path.display()
+            ))
         }
     }
 }
 
 fn write_quota(quota_path: &Path, quota: &PersistedQuota) -> Result<(), String> {
-    if let Some(parent) = quota_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create Hubcap quota directory: {e}"))?;
-    }
-    let temporary = quota_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec(quota)
         .map_err(|e| format!("Could not serialize Hubcap quota state: {e}"))?;
-    std::fs::write(&temporary, bytes)
-        .map_err(|e| format!("Could not write Hubcap quota state: {e}"))?;
-    std::fs::rename(&temporary, quota_path)
+    crate::core::state_io::write_atomic(quota_path, &bytes)
         .map_err(|e| format!("Could not commit Hubcap quota state: {e}"))
 }
 
 /// Blocking reserve: one read-modify-write cycle under the cross-process
 /// lock. `Err` means the budget is exhausted OR the shared state is
-/// unavailable — both must block the generation.
+/// unavailable/corrupt — both block generation.
 pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Result<(), String> {
-    let _guard = QuotaFileGuard::acquire(quota_path)?;
-    let mut quota = read_quota(quota_path);
+    let _guard = acquire_quota_lock(quota_path)?;
+    let mut quota = read_quota(quota_path)?;
     let used = *quota_slot(&mut quota, kind);
     let limit = quota_limit(kind);
     crate::desk_log_debug!(
@@ -391,7 +426,7 @@ pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Resul
 /// Blocking release: returns one reserved unit (best effort, never fails the
 /// caller — a lost unit only under-counts).
 pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
-    let guard = match QuotaFileGuard::acquire(quota_path) {
+    let guard = match acquire_quota_lock(quota_path) {
         Ok(guard) => guard,
         Err(error) => {
             crate::desk_log_error!(
@@ -403,7 +438,18 @@ pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
             return;
         }
     };
-    let mut quota = read_quota(quota_path);
+    let mut quota = match read_quota(quota_path) {
+        Ok(quota) => quota,
+        Err(error) => {
+            crate::desk_log_warn!(
+                "hubcap",
+                "Quota release skipped because state is unreadable kind={:?}: {}",
+                kind,
+                error
+            );
+            return;
+        }
+    };
     let used = *quota_slot(&mut quota, kind);
     *quota_slot(&mut quota, kind) = used.saturating_sub(1);
     if let Err(error) = write_quota(quota_path, &quota) {
@@ -430,28 +476,13 @@ pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
 /// Runs on the blocking pool: the lock loop may sleep while contending with
 /// AetherDLL.
 async fn reserve(kind: GenerationKind) -> Result<QuotaReservation, String> {
-    let quota_path = quota_path();
+    let path = quota_path();
+    let reserve_path = path.clone();
     let reserved =
-        tauri::async_runtime::spawn_blocking(move || reserve_quota_at(&quota_path, kind))
+        tauri::async_runtime::spawn_blocking(move || reserve_quota_at(&reserve_path, kind))
             .await
             .map_err(|error| format!("Hubcap quota reservation task failed: {error}"))?;
-    reserved.map(|_| QuotaReservation { kind })
-}
-
-/// Returns one reserved unit after a failed generation.
-async fn release(reservation: QuotaReservation) {
-    let quota_path = quota_path();
-    let kind = reservation.kind;
-    if let Err(error) =
-        tauri::async_runtime::spawn_blocking(move || release_quota_at(&quota_path, kind)).await
-    {
-        crate::desk_log_error!(
-            "hubcap",
-            "Quota release task failed kind={:?}: {}",
-            reservation.kind,
-            error
-        );
-    }
+    reserved.map(|_| QuotaReservation::new(kind, path))
 }
 
 async fn wait_for_generation_cadence() {
@@ -482,14 +513,14 @@ pub async fn deduplicated_generation<F, Fut>(
     key: GenerationKey,
     policy: QuotaPolicy,
     fetch: F,
-) -> Result<Vec<u8>, String>
+) -> Result<Arc<Vec<u8>>, String>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Vec<u8>, String>>,
 {
     let shared = state();
-    let (slot, leader) = {
-        let mut inflight = shared.inflight.lock().await;
+    let (slot, leader_guard) = {
+        let mut inflight = shared.inflight.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = inflight.get(&key) {
             crate::desk_log_debug!(
                 "hubcap",
@@ -497,7 +528,7 @@ where
                 policy,
                 key
             );
-            (Arc::clone(slot), false)
+            (Arc::clone(slot), None)
         } else {
             let slot = Arc::new(InflightSlot::default());
             inflight.insert(key.clone(), Arc::clone(&slot));
@@ -507,14 +538,30 @@ where
                 policy,
                 key
             );
-            (slot, true)
+            let guard = InflightLeaderGuard {
+                shared: Arc::clone(shared),
+                key: key.clone(),
+                slot: Arc::clone(&slot),
+                completed: false,
+            };
+            (slot, Some(guard))
         }
     };
 
-    if !leader {
+    let Some(leader_guard) = leader_guard else {
         loop {
+            // Register with `Notify` before inspecting `slot.result` so a
+            // leader finishing between the check and `.await` cannot cause a
+            // lost wakeup.
             let notified = slot.notify.notified();
-            if let Some(completed) = slot.result.lock().await.clone() {
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let completed = slot
+                .result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(completed) = completed {
                 crate::desk_log_debug!(
                     "hubcap",
                     "Generation deduplicated waiter completed policy={:?} key={:?} success={}",
@@ -526,7 +573,7 @@ where
             }
             notified.await;
         }
-    }
+    };
 
     let budget = match policy {
         QuotaPolicy::ManifestDownload => Budget::Allowed(None),
@@ -545,7 +592,7 @@ where
         },
     };
 
-    let result = match budget {
+    let result: Result<Arc<Vec<u8>>, String> = match budget {
         Budget::Rejected(error) => Err(error),
         Budget::Allowed(reservation) => {
             crate::desk_log_debug!(
@@ -567,10 +614,10 @@ where
                 }
                 Err(error) => Err(format!("Hubcap generation scheduler unavailable: {error}")),
             };
-            if result.is_err() {
-                if let Some(reservation) = reservation {
-                    release(reservation).await;
-                }
+            match (&result, reservation) {
+                (Ok(_), Some(reservation)) => reservation.commit(),
+                (Err(_), Some(reservation)) => reservation.release().await,
+                (_, None) => {}
             }
             crate::desk_log_info!(
                 "hubcap",
@@ -582,16 +629,11 @@ where
             if result.is_ok() {
                 invalidate_usage_snapshot().await;
             }
-            result
+            result.map(Arc::new)
         }
     };
 
-    *slot.result.lock().await = Some(CompletedRequest {
-        result: result.clone(),
-    });
-    slot.notify.notify_waiters();
-    shared.inflight.lock().await.remove(&key);
-    result
+    leader_guard.finish(result)
 }
 
 #[cfg(test)]
@@ -634,5 +676,97 @@ mod tests {
             assert!(usage_snapshot_slot().lock().await.is_none());
             assert!(!invalidate_usage_snapshot().await);
         });
+    }
+
+    #[test]
+    fn cancelled_leader_unblocks_waiter_and_clears_inflight_slot() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let key = GenerationKey::Single {
+                depot_id: 999_101,
+                manifest_id: 42,
+            };
+            let leader_entered = Arc::new(Notify::new());
+            let leader_entered_clone = Arc::clone(&leader_entered);
+            let key_leader = key.clone();
+
+            let leader_handle = tokio::spawn(async move {
+                deduplicated_generation(key_leader, QuotaPolicy::ManifestDownload, || async move {
+                    leader_entered_clone.notify_one();
+                    std::future::pending::<Result<Vec<u8>, String>>().await
+                })
+                .await
+            });
+
+            leader_entered.notified().await;
+
+            let key_waiter = key.clone();
+            let waiter_handle = tokio::spawn(async move {
+                deduplicated_generation(key_waiter, QuotaPolicy::ManifestDownload, || async {
+                    panic!("waiter must not execute fetch while leader is inflight");
+                })
+                .await
+            });
+
+            // Give the waiter a moment to attach to the inflight slot.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            // Cancel the leader future: the waiter must wake up with an error
+            // instead of hanging forever, and the slot must be cleared.
+            leader_handle.abort();
+            let _ = leader_handle.await;
+
+            let waiter_outcome = tokio::time::timeout(Duration::from_secs(2), waiter_handle)
+                .await
+                .expect("waiter must not hang when leader is cancelled")
+                .expect("waiter task must not panic");
+            assert!(
+                waiter_outcome.is_err(),
+                "waiter must observe cancellation error"
+            );
+
+            // A subsequent request for the same key must run as a fresh leader.
+            let fresh = tokio::time::timeout(
+                Duration::from_secs(2),
+                deduplicated_generation(key, QuotaPolicy::ManifestDownload, || async {
+                    Ok(vec![1, 2, 3, 4])
+                }),
+            )
+            .await
+            .expect("subsequent request must not hang on stale inflight slot")
+            .expect("fresh leader must succeed");
+            assert_eq!(fresh.as_slice(), &[1, 2, 3, 4]);
+        });
+    }
+
+    #[test]
+    fn dropped_quota_reservation_releases_reserved_unit() {
+        let path = std::env::temp_dir().join(format!(
+            "aether_quota_drop_guard_{}.json",
+            std::process::id()
+        ));
+        let lock = path.with_extension("lock");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&lock);
+
+        reserve_quota_at(&path, GenerationKind::Game).expect("reserve succeeds");
+        {
+            let _reservation = QuotaReservation::new(GenerationKind::Game, path.clone());
+            // Dropped without `commit()` -> must release the reserved unit.
+        }
+
+        let bytes = std::fs::read(&path).expect("quota file exists");
+        let parsed: PersistedQuota = serde_json::from_slice(&bytes).expect("valid quota json");
+        assert_eq!(
+            parsed.game_used, 0,
+            "dropping an uncommitted QuotaReservation must release its unit"
+        );
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&lock);
     }
 }
