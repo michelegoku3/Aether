@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalShell } from '../ui/ModalShell';
 import { TrophyIcon } from '../ui/icons';
@@ -130,8 +130,11 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
   const [sessionDismissedWarning, setSessionDismissedWarning] = useState(false);
   const [confirmSteamClose, setConfirmSteamClose] = useState(false);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(
     async (accountId?: number) => {
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setError(null);
       try {
@@ -140,6 +143,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
           accountId: accountId ?? null,
         };
         const data = await invoke<GameAchievementsSnapshot>('get_game_achievements', loadArgs);
+        if (seq !== loadSeqRef.current) return;
         setSnapshot(data);
         setSelectedAccountId(data.accountId);
         setPending({});
@@ -147,10 +151,13 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
         setConfirmSaveWarning(false);
         setConfirmSteamClose(false);
       } catch (err: unknown) {
+        if (seq !== loadSeqRef.current) return;
         setSnapshot(null);
         setError(toErrorMessage(err));
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [appId]
@@ -183,18 +190,16 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
   const toggleItem = (item: AchievementItemView) => {
     const currentEffective = pending[item.id] ?? item.unlocked;
     const nextEffective = !currentEffective;
-    setPending((prev) => {
-      const next = { ...prev };
-      if (nextEffective === item.unlocked) {
-        delete next[item.id];
-      } else {
-        next[item.id] = nextEffective;
-      }
-      if (Object.keys(next).length === 0) {
-        setBulkAction(null);
-      }
-      return next;
-    });
+    const next = { ...pending };
+    if (nextEffective === item.unlocked) {
+      delete next[item.id];
+    } else {
+      next[item.id] = nextEffective;
+    }
+    setPending(next);
+    if (Object.keys(next).length === 0) {
+      setBulkAction(null);
+    }
   };
 
   const handleUnlockAllClick = () => {

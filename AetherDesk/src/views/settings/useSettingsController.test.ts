@@ -230,7 +230,7 @@ describe('useSettingsController', () => {
     expect(params.onTestUpdatesSaved).toHaveBeenCalledTimes(1);
   });
 
-  it('rechecks updates when an appearance auto-save moves the test channel', async () => {
+  it('does not persist unrelated unsaved form edits on appearance auto-save', async () => {
     mockInvokeCommands({
       ...commandDefaults(),
       save_settings: (args: unknown) => (args as { settings: AppSettings }).settings,
@@ -241,10 +241,19 @@ describe('useSettingsController', () => {
 
     act(() => result.current.setField('enableTestUpdates', true));
     await act(async () => {
-      await result.current.persistAppearance({});
+      await result.current.persistAppearance({ custom_css_enabled: true });
     });
 
-    expect(params.onTestUpdatesSaved).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          custom_css_enabled: true,
+          enable_test_updates: false,
+        }),
+      })
+    );
+    expect(params.onTestUpdatesSaved).not.toHaveBeenCalled();
   });
 
   it('leaves the update check alone when a reset keeps the test channel off', async () => {

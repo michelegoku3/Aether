@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { OnlineEnableRequest, OnlinePlan } from '../../types/online';
 
 interface OnlineConfigSectionProps {
@@ -9,6 +9,12 @@ interface OnlineConfigSectionProps {
 }
 
 export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, request, enabled, setRequest }) => {
+  const [spoofText, setSpoofText] = useState(String(request.spoofAppId));
+
+  useEffect(() => {
+    setSpoofText((prev) => (prev === '' ? prev : String(request.spoofAppId)));
+  }, [request.spoofAppId]);
+
   const set = <K extends keyof OnlineEnableRequest>(key: K, value: OnlineEnableRequest[K]) =>
     setRequest((prev) => ({ ...prev, [key]: value }));
 
@@ -46,8 +52,21 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
             type="text"
             inputMode="numeric"
             pattern="[0-9]*"
-            value={request.spoofAppId}
-            onChange={(e) => set('spoofAppId', Number(e.target.value) || 480)}
+            value={spoofText}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, '');
+              setSpoofText(digits);
+              if (digits.length > 0) {
+                const parsed = Number(digits);
+                if (parsed > 0) set('spoofAppId', parsed);
+              }
+            }}
+            onBlur={() => {
+              const parsed = Number(spoofText);
+              const resolved = parsed > 0 ? parsed : 480;
+              set('spoofAppId', resolved);
+              setSpoofText(String(resolved));
+            }}
             disabled={enabled}
           />
         </div>

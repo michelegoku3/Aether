@@ -211,7 +211,7 @@ export const LibraryGameActionsModal = ({
   // Installed games get the ownership warning before their Lua is deleted;
   // Lua-only games (nothing on disk to break) remove immediately.
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
-  const disabled = isProcessing || isBusy || onlineBusy;
+  const disabled = isProcessing || isBusy || onlineBusy || cleanBusy;
   // An open child popup (online choice / UCO2 panel / cleanup / remove
   // confirm) disables THIS popup's dismiss: ESC and outside clicks close only
   // the topmost child in the Modify → Online → UCO2 chain, which steps down one
@@ -593,7 +593,7 @@ export const LibraryGameActionsModal = ({
           uco2Enabled={uco2Online}
           ofmePresent={ofmePresent}
           uco2FilesPresent={uco2FilesPresent}
-          busy={onlineBusy || cleanConfirm !== null || cleanWarning !== null}
+          busy={onlineBusy || cleanBusy || cleanConfirm !== null || cleanWarning !== null}
           onSelectMode={handleSelectPresenceMode}
           onOpenUco2Panel={handleOpenUco2Panel}
           onClean={() => void runClean(false)}

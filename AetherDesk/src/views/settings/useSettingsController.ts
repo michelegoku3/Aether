@@ -121,15 +121,13 @@ export function useSettingsController(params: Params) {
 
   const persistAppearance = useCallback(
     async (patch: SettingsPatch) => {
-      const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
-      const settings = model.getLocalSettings(patch);
+      // Patch only appearance fields against the last persisted snapshot so an
+      // appearance pick never bypasses Save validation for unrelated form edits.
+      const settings: AppSettings = { ...model.rawSettings, ...patch };
       const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
-      applySettings(saved);
-      // An appearance pick auto-saves the whole form, test channel included:
-      // the dots must follow that write even without pressing Save.
-      recheckTestChannel(saved.enable_test_updates, hadTestUpdates);
+      model.acceptPersistedSettings(saved);
     },
-    [applySettings, model, recheckTestChannel]
+    [model]
   );
 
   const appearance = useAppearanceSettings({

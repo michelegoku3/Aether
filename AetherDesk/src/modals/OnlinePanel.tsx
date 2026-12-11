@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { LibraryActionGame } from './LibraryGameActionsModal';
 import { openInFileManager } from '../util/paths';
+import { toErrorMessage } from '../util/errors';
 import { useModalDismiss, useOverlayDismiss } from '../hooks/useModalDismiss';
 import type { OnlineActionResult, OnlineEnableRequest, OnlinePlan, OnlineStatus } from '../types/online';
 import { emptyRequest } from '../types/online';
@@ -82,7 +83,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       });
       await refresh();
     } catch (err) {
-      setMessage({ text: `Enable failed: ${err}`, kind: 'error' });
+      setMessage({ text: `Enable failed: ${toErrorMessage(err)}`, kind: 'error' });
     } finally {
       setBusy(false);
     }
@@ -106,7 +107,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       setMessage({ text: result.message, kind: result.success ? 'success' : 'error' });
       await refresh();
     } catch (err) {
-      setMessage({ text: `Disable failed: ${err}`, kind: 'error' });
+      setMessage({ text: `Disable failed: ${toErrorMessage(err)}`, kind: 'error' });
     } finally {
       setBusy(false);
     }

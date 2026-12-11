@@ -208,9 +208,10 @@ export const AetherView = memo(function AetherView({
       showStatus(result, 'success');
     } catch (err: unknown) {
       showStatus(`Restore failed: ${toErrorMessage(err)}`, 'error');
+    } finally {
       setIsProcessing(false);
+      setIsDeskUpdating(false);
     }
-    setIsDeskUpdating(false);
   };
 
   const handleUninstallConfirm = async (deleteUserData: boolean) => {
