@@ -136,6 +136,26 @@ struct LuaEntry {
     lua_issues: Vec<LuaManifestRowIssue>,
 }
 
+/// Target game row for Home search and DLC management: covers both
+/// Lua-managed games and legitimately owned Steam-installed games.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamDlcTargetGame {
+    pub id: u32,
+    pub name: String,
+    pub app_id: String,
+    pub install_dir: String,
+    pub library_path: String,
+    pub game_path: String,
+    pub installed: bool,
+    pub installing: bool,
+    pub has_lua: bool,
+    pub is_dlc_only_lua: bool,
+}
+
+/// Steamworks Common Redistributables (not a playable game).
+const STEAMWORKS_REDIST_APP_ID: u32 = 228_980;
+
 impl SteamLibraryScanner {
     pub fn new(steam_path: impl Into<PathBuf>) -> Self {
         // Normalize at the boundary: every consumer stores/uses the same
@@ -233,6 +253,81 @@ impl SteamLibraryScanner {
                 )
             })
             .collect()
+    }
+
+    /// Returns every Steam-installed game across all discovered library folders
+    /// merged with `stplug-in/*.lua` metadata so Home can target owned Steam
+    /// games as well as Lua-managed games.
+    pub fn scan_all_dlc_targets(&self) -> Vec<SteamDlcTargetGame> {
+        let libraries = self.discover_libraries();
+        let installed_manifests = self.scan_appmanifests(&libraries);
+        let lua_entries = self.scan_lua_entries();
+        let mut lua_map: HashMap<u32, Option<String>> = HashMap::new();
+        for lua in lua_entries {
+            lua_map.entry(lua.app_id).or_insert(lua.name);
+        }
+
+        let plugin_dir = self.steam_path.join("config").join("stplug-in");
+        let mut seen = HashSet::new();
+        let mut targets = Vec::new();
+
+        // 1. Every app with a Steam ACF manifest (owned or Lua-installed).
+        for (app_id, manifest) in &installed_manifests {
+            if *app_id == 0 || *app_id == STEAMWORKS_REDIST_APP_ID || !seen.insert(*app_id) {
+                continue;
+            }
+            let (installed, installing) = steam_install_state(manifest.state_flags);
+            let has_lua = lua_map.contains_key(app_id);
+            let is_dlc_only_lua = if has_lua {
+                fs::read_to_string(plugin_dir.join(format!("{app_id}.lua")))
+                    .map(|c| crate::dlc::lua_doc::inspect_dlc_lua(&c, *app_id).is_dlc_only)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let name = Self::safe_display_name(&manifest.name)
+                .or_else(|| lua_map.get(app_id).cloned().flatten())
+                .unwrap_or_else(|| Self::fallback_app_name(*app_id));
+
+            targets.push(SteamDlcTargetGame {
+                id: *app_id,
+                name,
+                app_id: app_id.to_string(),
+                install_dir: manifest.install_dir.clone(),
+                library_path: manifest.library_path.display().to_string(),
+                game_path: manifest.game_path.display().to_string(),
+                installed,
+                installing,
+                has_lua,
+                is_dlc_only_lua,
+            });
+        }
+
+        // 2. Remaining Lua-only games without an ACF yet.
+        for (app_id, lua_name) in lua_map {
+            if app_id == 0 || !seen.insert(app_id) {
+                continue;
+            }
+            let is_dlc_only_lua = fs::read_to_string(plugin_dir.join(format!("{app_id}.lua")))
+                .map(|c| crate::dlc::lua_doc::inspect_dlc_lua(&c, app_id).is_dlc_only)
+                .unwrap_or(false);
+            let name = lua_name.unwrap_or_else(|| Self::fallback_app_name(app_id));
+            targets.push(SteamDlcTargetGame {
+                id: app_id,
+                name,
+                app_id: app_id.to_string(),
+                install_dir: String::new(),
+                library_path: String::new(),
+                game_path: String::new(),
+                installed: false,
+                installing: false,
+                has_lua: true,
+                is_dlc_only_lua,
+            });
+        }
+
+        targets.sort_by_key(|a| a.name.to_lowercase());
+        targets
     }
 
     /// Returns every Steam library folder discovered from the configured Steam

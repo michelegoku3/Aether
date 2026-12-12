@@ -40,6 +40,7 @@ pub mod aether_dll;
 pub mod antivirus;
 pub mod crack;
 pub mod custom_css;
+pub mod dlc;
 pub mod external_tools;
 pub mod fs;
 pub mod game_info;

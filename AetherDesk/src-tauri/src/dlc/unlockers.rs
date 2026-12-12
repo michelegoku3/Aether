@@ -438,7 +438,7 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
     Ok(cache_dir)
 }
 
-fn map_dll_io_error(action: &str, path: &Path, err: std::io::Error) -> String {
+fn map_dll_io_error(action: &str, path: &Path, err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(32) {
         return format!(
             "Cannot {action} {} because it is in use. Close the game first and try again.",
@@ -487,9 +487,9 @@ pub fn install_unlocker_to_dir(
         let backup = loc.backup_path();
         // NEVER overwrite an existing original backup!
         if !backup.is_file() {
-            fs::copy(&loc.path, &backup).map_err(|e| map_dll_io_error("back up", &loc.path, e))?;
+            fs::copy(&loc.path, &backup).map_err(|e| map_dll_io_error("back up", &loc.path, &e))?;
         }
-        fs::copy(src_dll, &loc.path).map_err(|e| map_dll_io_error("replace", &loc.path, e))?;
+        fs::copy(src_dll, &loc.path).map_err(|e| map_dll_io_error("replace", &loc.path, &e))?;
         updated_dlls += 1;
 
         if written_dirs.insert(loc.dir.clone()) {
@@ -542,8 +542,8 @@ pub fn uninstall_unlocker_from_dir(game_dir: &Path) -> Result<DlcUnlockerOutcome
     for loc in &locations {
         let backup = loc.backup_path();
         if backup.is_file() {
-            fs::copy(&backup, &loc.path).map_err(|e| map_dll_io_error("restore", &loc.path, e))?;
-            fs::remove_file(&backup).map_err(|e| map_dll_io_error("remove backup", &backup, e))?;
+            fs::copy(&backup, &loc.path).map_err(|e| map_dll_io_error("restore", &loc.path, &e))?;
+            fs::remove_file(&backup).map_err(|e| map_dll_io_error("remove backup", &backup, &e))?;
             restored_dlls += 1;
         }
         if cleaned_dirs.insert(loc.dir.clone()) {
