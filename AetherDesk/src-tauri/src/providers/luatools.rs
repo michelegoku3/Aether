@@ -503,6 +503,90 @@ impl LuaToolsClient {
         completion
     }
 
+    /// `GET /api/dlc/info?appid={dlc_id}&base={base_app_id}`
+    ///
+    /// Probes lua.tools for depot decryption-key availability on a single DLC.
+    /// Does not consume the daily download quota.
+    pub async fn fetch_dlc_info(
+        &self,
+        dlc_id: u32,
+        base_app_id: u32,
+    ) -> Result<LuaToolsDlcInfo, String> {
+        let access_token = self.auth.valid_access_token().await?;
+        let response = self
+            .client
+            .get(format!("{API_BASE_URL}/api/dlc/info"))
+            .bearer_auth(access_token)
+            .query(&[
+                ("appid", dlc_id.to_string()),
+                ("base", base_app_id.to_string()),
+            ])
+            .timeout(Duration::from_secs(SOURCE_CHECK_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("LuaTools DLC info request failed: {e}"))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| format!("Could not read LuaTools DLC info response: {e}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "LuaTools DLC info returned HTTP {status}: {}",
+                describe_api_error(status, &body)
+            ));
+        }
+        parse_dlc_info_json(&body)
+    }
+
+    /// `GET /api/dlc/generate?appid={dlc_id}&base={base_app_id}[&game_name={name}]`
+    ///
+    /// Generates and downloads a single DLC `.lua` (or ZIP containing `.lua` +
+    /// `.manifest` files). Counts against the user's daily LuaTools quota.
+    pub async fn download_dlc_package(
+        &self,
+        dlc_id: u32,
+        base_app_id: u32,
+        game_name: Option<&str>,
+    ) -> Result<ManifestPackage, String> {
+        let access_token = self.auth.valid_access_token().await?;
+        let mut query: Vec<(&str, String)> = vec![
+            ("appid", dlc_id.to_string()),
+            ("base", base_app_id.to_string()),
+        ];
+        if let Some(name) = game_name.map(str::trim).filter(|name| !name.is_empty()) {
+            query.push(("game_name", name.chars().take(200).collect()));
+        }
+        let response = self
+            .client
+            .get(format!("{API_BASE_URL}/api/dlc/generate"))
+            .bearer_auth(access_token)
+            .query(&query)
+            .send()
+            .await
+            .map_err(|e| format!("LuaTools DLC generate failed: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().await.unwrap_or_default();
+            return Err(format!(
+                "LuaTools DLC generate returned HTTP {status}: {}",
+                describe_api_error(status, &detail)
+            ));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not read LuaTools DLC package: {e}"))?;
+        crate::desk_log_info!(
+            "luatools",
+            "Downloaded LuaTools DLC package for {} (base {}) ({} bytes)",
+            crate::core::logger::format_appid(dlc_id),
+            crate::core::logger::format_appid(base_app_id),
+            bytes.len()
+        );
+        ManifestPackageExtractor::from_provider_bytes(dlc_id, bytes.as_ref())
+    }
+
     /// Fetches today's UTC download count (`user_downloads` via PostgREST
     /// `HEAD` with `Prefer: count=exact`) and supporter status in parallel.
     pub async fn fetch_usage(&self) -> Result<LuaToolsUsage, String> {
@@ -732,9 +816,85 @@ pub(crate) fn rank_available_sources(statuses: &HashMap<String, String>) -> Vec<
     ranked
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsDlcDepotInfo {
+    pub depot_id: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub oslist: Option<String>,
+    #[serde(default)]
+    pub included: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsDlcInfo {
+    pub appid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub depot_count: u32,
+    #[serde(default)]
+    pub have_count: u32,
+    #[serde(default)]
+    pub missing_count: u32,
+    #[serde(default)]
+    pub depots: Vec<LuaToolsDlcDepotInfo>,
+    #[serde(default)]
+    pub can_generate: bool,
+}
+
+pub(crate) fn parse_dlc_info_json(body: &str) -> Result<LuaToolsDlcInfo, String> {
+    let mut info: LuaToolsDlcInfo = serde_json::from_str(body)
+        .map_err(|e| format!("Failed to parse LuaTools DLC info JSON: {e}"))?;
+    info.can_generate = info.have_count > 0 || info.missing_count == 0;
+    Ok(info)
+}
+
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    #[test]
+    fn parse_dlc_info_sets_can_generate_for_available_and_entitlement_dlcs() {
+        let with_keys = r#"{
+            "appid": "2001",
+            "name": "Expansion",
+            "depotCount": 2,
+            "haveCount": 1,
+            "missingCount": 1,
+            "depots": [
+                { "depotId": "2002", "language": "english", "oslist": "windows", "included": true },
+                { "depotId": "2003", "oslist": "linux", "included": false }
+            ]
+        }"#;
+        let parsed = parse_dlc_info_json(with_keys).expect("valid dlc info");
+        assert!(parsed.can_generate);
+        assert_eq!(parsed.depots.len(), 2);
+        assert!(parsed.depots[0].included);
+
+        let no_keys = r#"{
+            "appid": "2001",
+            "depotCount": 1,
+            "haveCount": 0,
+            "missingCount": 1,
+            "depots": [{ "depotId": "2002", "included": false }]
+        }"#;
+        let parsed_missing = parse_dlc_info_json(no_keys).expect("valid dlc info");
+        assert!(!parsed_missing.can_generate);
+
+        let entitlement_only = r#"{
+            "appid": "2005",
+            "depotCount": 0,
+            "haveCount": 0,
+            "missingCount": 0,
+            "depots": []
+        }"#;
+        let parsed_ent = parse_dlc_info_json(entitlement_only).expect("valid dlc info");
+        assert!(parsed_ent.can_generate);
+    }
 
     #[test]
     fn today_utc_iso_start_formats_known_dates_including_leap_day() {
