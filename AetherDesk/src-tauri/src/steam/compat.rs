@@ -387,7 +387,7 @@ impl SteamCompat {
         }
         crate::desk_log_info!(
             "steam",
-            "Atomically installed Hubcap package app_id={} lua=true manifests={}",
+            "Atomically installed package app_id={} lua=true manifests={}",
             app_id,
             staged.len()
         );

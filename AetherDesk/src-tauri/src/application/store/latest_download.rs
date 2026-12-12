@@ -291,5 +291,20 @@ pub async fn trigger_luatools_download(
     }
     .await;
 
-    job.finish(result, "LuaTools download completed.")
+    let result = job.finish(result, "LuaTools download completed.");
+    match &result {
+        Ok(message) => crate::desk_log_info!(
+            "store",
+            "LuaTools download completed for {}: {}",
+            crate::core::logger::format_appid(app_id),
+            message
+        ),
+        Err(error) => crate::desk_log_error!(
+            "store",
+            "LuaTools download failed for {}: {}",
+            crate::core::logger::format_appid(app_id),
+            error
+        ),
+    }
+    result
 }

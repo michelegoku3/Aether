@@ -10,6 +10,9 @@ use crate::providers::http;
 use crate::providers::luatools_auth::LuaToolsAuth;
 
 const API_BASE_URL: &str = "https://lua.tools";
+const DIRECT_CHECK_APIS_URL: &str = "http://167.235.229.108/check_apis";
+const DIRECT_CHECK_USER_AGENT: &str = "secretgoonpoon";
+const SOURCE_CHECK_TIMEOUT_SECONDS: u64 = 30;
 const PUBLIC_MANIFEST_BASE_URL: &str = "https://manifest.luastools.xyz/m";
 const PUBLIC_MANIFEST_TIMEOUT_SECONDS: u64 = 15;
 const DOWNLOAD_TIMEOUT_SECONDS: u64 = 5 * 60;
@@ -101,6 +104,13 @@ impl LuaToolsClient {
         let access_token = self.auth.valid_access_token().await?;
         let statuses = self.source_statuses(app_id, &access_token).await?;
         let ranked = rank_available_sources(&statuses);
+        crate::desk_log_debug!(
+            "luatools",
+            "Source check for {} -> {:?} (ranked: {:?})",
+            crate::core::logger::format_appid(app_id),
+            statuses,
+            ranked
+        );
         if ranked.is_empty() {
             return Err(format!(
                 "LuaTools has no available source for App ID {app_id}"
@@ -338,8 +348,60 @@ impl LuaToolsClient {
         completion
     }
 
-    /// `GET /api/manifest/check?appid=…` → `{ "<source>": "<status>", … }`.
+    /// Queries the direct LuaTools manifest backend (`GET /check_apis?appid=…`)
+    /// first — the same endpoint the official client uses — and falls back to
+    /// the authenticated `https://lua.tools/api/manifest/check` proxy if the
+    /// direct check fails.
     async fn source_statuses(
+        &self,
+        app_id: u32,
+        access_token: &str,
+    ) -> Result<HashMap<String, String>, String> {
+        match self.direct_source_statuses(app_id).await {
+            Ok(statuses) if !statuses.is_empty() => Ok(statuses),
+            Ok(_) => {
+                crate::desk_log_debug!(
+                    "luatools",
+                    "Direct check_apis returned empty map for {}; trying lua.tools proxy",
+                    crate::core::logger::format_appid(app_id)
+                );
+                self.proxy_source_statuses(app_id, access_token).await
+            }
+            Err(direct_error) => {
+                crate::desk_log_warn!(
+                    "luatools",
+                    "Direct check_apis failed for {}: {}; trying lua.tools proxy",
+                    crate::core::logger::format_appid(app_id),
+                    direct_error
+                );
+                self.proxy_source_statuses(app_id, access_token).await
+            }
+        }
+    }
+
+    async fn direct_source_statuses(&self, app_id: u32) -> Result<HashMap<String, String>, String> {
+        let response = self
+            .client
+            .get(DIRECT_CHECK_APIS_URL)
+            .header(reqwest::header::USER_AGENT, DIRECT_CHECK_USER_AGENT)
+            .query(&[("appid", app_id)])
+            .timeout(Duration::from_secs(SOURCE_CHECK_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach LuaTools check_apis: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "LuaTools check_apis returned HTTP {}",
+                response.status()
+            ));
+        }
+        response
+            .json()
+            .await
+            .map_err(|e| format!("Could not parse LuaTools check_apis response: {e}"))
+    }
+
+    async fn proxy_source_statuses(
         &self,
         app_id: u32,
         access_token: &str,
@@ -349,6 +411,7 @@ impl LuaToolsClient {
             .get(format!("{API_BASE_URL}/api/manifest/check"))
             .bearer_auth(access_token)
             .query(&[("appid", app_id)])
+            .timeout(Duration::from_secs(SOURCE_CHECK_TIMEOUT_SECONDS))
             .send()
             .await
             .map_err(|e| format!("Could not check LuaTools sources: {e}"))?;

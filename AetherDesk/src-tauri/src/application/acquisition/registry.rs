@@ -322,6 +322,14 @@ impl AcquisitionJob {
         ) {
             self.finished = true;
             emit_snapshot(self.emitter.as_ref(), &snapshot);
+            crate::desk_log_debug!(
+                "acquisition",
+                "job={} app_id={} seq={} phase=Completed progress=100 msg='{}'",
+                snapshot.job_id,
+                snapshot.app_id,
+                snapshot.seq,
+                snapshot.message
+            );
         }
     }
 
@@ -340,6 +348,14 @@ impl AcquisitionJob {
         ) {
             self.finished = true;
             emit_snapshot(self.emitter.as_ref(), &snapshot);
+            crate::desk_log_info!(
+                "acquisition",
+                "job={} app_id={} seq={} phase=Cancelled msg='{}'",
+                snapshot.job_id,
+                snapshot.app_id,
+                snapshot.seq,
+                snapshot.message
+            );
         }
     }
 
@@ -359,6 +375,14 @@ impl AcquisitionJob {
         ) {
             self.finished = true;
             emit_snapshot(self.emitter.as_ref(), &snapshot);
+            crate::desk_log_warn!(
+                "acquisition",
+                "job={} app_id={} seq={} phase=Failed error='{}'",
+                snapshot.job_id,
+                snapshot.app_id,
+                snapshot.seq,
+                snapshot.error.as_deref().unwrap_or("unknown")
+            );
         }
     }
 
