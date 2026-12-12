@@ -88,8 +88,13 @@ void SchemaCacheTest() {
     CHECK(sc::Store(4150861, otherBlob, statsDir.string(), ""));
     CHECK(ReadAll(statsDir / "UserGameStatsSchema_4150861.bin") == otherBlob);
 
-    // Unusable destination: reported, not thrown.
-    CHECK(!sc::Store(4150862, BuildSchema("4150862", "0", "bits"), (fx.dir / "missing" / "stats").string(), ""));
+    // Unusable destination (parent is a regular file): reported, not thrown.
+    const fs::path blocker = fx.dir / "not_a_dir";
+    {
+        std::ofstream f(blocker, std::ios::binary | std::ios::trunc);
+        f << "x";
+    }
+    CHECK(!sc::Store(4150862, BuildSchema("4150862", "0", "bits"), (blocker / "stats").string(), ""));
 }
 
 void SchemaCacheRestore() {
@@ -138,10 +143,11 @@ void SchemaCacheRestore() {
     CHECK(!fs::exists(statsDir / "UserGameStatsSchema_4150866.bin"));
     CHECK(!fs::exists(statsDir / "UserGameStatsSchema_4150867.bin"));
 
-    // The restore target must be a real directory: a missing stats dir is
-    // reported, never created from here.
-    CHECK(!sc::Restore(4150863, (fx.dir / "missing" / "stats").string(),
-                       (fx.dir / "backup" / "4150863" / "achievements").string()));
+    // Unusable restore target (parent is a regular file): reported, not thrown.
+    const fs::path blocker = fx.dir / "not_a_dir";
+    write(blocker, "x");
+    CHECK(
+        !sc::Restore(4150863, (blocker / "stats").string(), (fx.dir / "backup" / "4150863" / "achievements").string()));
 
     // App id from the backup directory name, which is how the startup pass
     // finds what to restore; anything else yields 0 (nothing to do).

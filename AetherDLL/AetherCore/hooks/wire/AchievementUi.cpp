@@ -457,7 +457,7 @@ void PublishSchemaFile(std::uint32_t appId, CapturedSchema schema) {
     if (!ac::hooks::wire::schemacache::StoreTranscribed(appId, bytes, StatsDir(),
                                                         ac::backup::io::BackupDirForApp(appId), in.version,
                                                         static_cast<std::uint32_t>(count), &applied)) {
-        AC_LOG_DEBUG(kModule, "App %u: the transcribed schema could not be written.", appId);
+        AC_LOG_WARN(kModule, "App %u: failed to write transcribed schema into %s.", appId, StatsDir().c_str());
         return;
     }
     if (applied != ac::hooks::wire::schemacache::SchemaWrite::Write)

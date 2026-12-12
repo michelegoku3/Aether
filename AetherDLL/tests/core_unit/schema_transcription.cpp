@@ -180,4 +180,30 @@ void SchemaTranscription() {
     CHECK(!sc::StoreTranscribed(4150870, BuildSchema("3764200", "0"), dir, backup, 9, 99));
     CHECK(sc::StoreTranscribed(4150871, BuildSchema("4150871", "0"), dir, "", 1, 1));
     CHECK(ReadAll(statsDir / "UserGameStatsSchema_4150871.bin") == BuildSchema("4150871", "0"));
+
+    // Clean Steam install or wiped appcache\stats: neither statsDir nor
+    // backupDir exists yet on disk. StoreTranscribed, Store and Restore must
+    // create their parent directories rather than failing silently.
+    const fs::path coldStats = fx.dir / "cold" / "appcache" / "stats";
+    const fs::path coldBackup = fx.dir / "cold" / "backup" / "4809710" / "achievements";
+    const std::string coldPayload = BuildSchema("4809710", "0");
+    CHECK(!fs::exists(coldStats));
+    CHECK(!fs::exists(coldBackup));
+    CHECK(sc::StoreTranscribed(4809710, coldPayload, coldStats.string(), coldBackup.string(), 4, 77));
+    CHECK(ReadAll(coldStats / "UserGameStatsSchema_4809710.bin") == coldPayload);
+    CHECK(ReadAll(coldBackup / "UserGameStatsSchema_4809710.bin") == coldPayload);
+    CHECK(fs::exists(coldBackup / "UserGameStatsSchema_4809710.transcribed"));
+
+    // Restore into a wiped statsDir creates appcache\stats on demand too.
+    fs::remove_all(coldStats);
+    CHECK(!fs::exists(coldStats));
+    CHECK(sc::Restore(4809710, coldStats.string(), coldBackup.string()));
+    CHECK(ReadAll(coldStats / "UserGameStatsSchema_4809710.bin") == coldPayload);
+
+    // Donor Store into a wiped statsDir + backupDir creates both on demand.
+    const fs::path coldDonorStats = fx.dir / "cold2" / "appcache" / "stats";
+    const fs::path coldDonorBackup = fx.dir / "cold2" / "backup" / "4809710" / "achievements";
+    CHECK(sc::Store(4809710, coldPayload, coldDonorStats.string(), coldDonorBackup.string()));
+    CHECK(ReadAll(coldDonorStats / "UserGameStatsSchema_4809710.bin") == coldPayload);
+    CHECK(ReadAll(coldDonorBackup / "UserGameStatsSchema_4809710.bin") == coldPayload);
 }

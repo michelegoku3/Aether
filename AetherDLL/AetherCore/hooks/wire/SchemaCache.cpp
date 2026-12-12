@@ -112,7 +112,8 @@ void RemoveMarker(steam::AppId appId, const std::string& backupDir) {
 bool WriteMarker(steam::AppId appId, const std::string& backupDir, const TranscribedSchema& marker) {
     if (backupDir.empty())
         return true; // no backup tree: nothing to remember, the cache write stands
-    return winfile::WriteTextAtomically(Join(backupDir, MarkerName(appId)), EncodeTranscribed(marker));
+    return winfile::WriteTextAtomically(Join(backupDir, MarkerName(appId)), EncodeTranscribed(marker),
+                                        /*createParents=*/true);
 }
 
 } // namespace
@@ -224,13 +225,13 @@ bool Store(steam::AppId appId, const std::string& schema, const std::string& sta
     // schema carries counters and every language, so it takes over.
     if (cached && !IsTranscribedFile(ReadMarker(appId, backupDir), current))
         return true;
-    if (!winfile::WriteTextAtomically(cachePath, schema))
+    if (!winfile::WriteTextAtomically(cachePath, schema, /*createParents=*/true))
         return false;
     RemoveMarker(appId, backupDir); // the file is no longer Aether's
 
     const std::string backupPath = Join(backupDir, name);
     if (!backupPath.empty())
-        winfile::WriteTextAtomically(backupPath, schema); // best effort: cache wins
+        winfile::WriteTextAtomically(backupPath, schema, /*createParents=*/true); // best effort: cache wins
 
     return true;
 }
@@ -254,12 +255,13 @@ bool StoreTranscribed(steam::AppId appId, const std::string& schema, const std::
     if (decision == SchemaWrite::Skip)
         return true; // a usable file is already in place
 
-    if (!winfile::WriteTextAtomically(cachePath, schema))
+    if (!winfile::WriteTextAtomically(cachePath, schema, /*createParents=*/true))
         return false;
 
     const std::string backupPath = Join(backupDir, name);
     if (!backupPath.empty())
-        winfile::WriteTextAtomically(backupPath, schema); // best effort: the cache is what counts
+        winfile::WriteTextAtomically(backupPath, schema,
+                                     /*createParents=*/true); // best effort: the cache is what counts
 
     TranscribedSchema marker;
     marker.present = true;
@@ -290,7 +292,7 @@ bool Restore(steam::AppId appId, const std::string& statsDir, const std::string&
     // this app's, so a stale copy can never be published under another app.
     if (!IsAchievementSchema(bytes) || !RootIsAppId(bytes, appId))
         return false;
-    if (!winfile::WriteTextAtomically(cachePath, bytes))
+    if (!winfile::WriteTextAtomically(cachePath, bytes, /*createParents=*/true))
         return false;
     // The marker already sits next to the backup copy and names these bytes, so
     // ownership survives the restore without a second write here.
