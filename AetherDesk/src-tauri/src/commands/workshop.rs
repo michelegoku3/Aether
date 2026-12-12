@@ -1427,7 +1427,7 @@ mod tests {
         bytes.extend_from_slice(&0x71F6_17D0u32.to_le_bytes()); // payload magic
         bytes.extend_from_slice(&0u32.to_le_bytes()); // empty payload
         bytes.extend_from_slice(&0x1F48_12BEu32.to_le_bytes()); // metadata magic
-        bytes.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(meta.len()).unwrap().to_le_bytes());
         bytes.extend_from_slice(&meta);
         bytes
     }
@@ -1445,12 +1445,9 @@ mod tests {
             &item,
             &cache_path,
             async { Ok(Some(expected_bytes.clone())) },
-            move || {
-                let flag = hubcap_flag.clone();
-                async move {
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err::<Vec<u8>, String>("should not call hubcap".to_string())
-                }
+            move || async move {
+                hubcap_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err::<Vec<u8>, String>("should not call hubcap".to_string())
             },
         )
         .await
@@ -1474,10 +1471,7 @@ mod tests {
             &item,
             &cache_path,
             async { Ok(None) },
-            move || {
-                let bytes = hubcap_bytes.clone();
-                async move { Ok(bytes) }
-            },
+            move || async move { Ok(hubcap_bytes) },
         )
         .await
         .expect("Hubcap fallback should succeed after LuaTools miss");
@@ -1500,10 +1494,7 @@ mod tests {
             &item,
             &cache_path,
             async { Ok(Some(wrong_bytes)) },
-            move || {
-                let bytes = hubcap_bytes.clone();
-                async move { Ok(bytes) }
-            },
+            move || async move { Ok(hubcap_bytes) },
         )
         .await
         .expect("Hubcap fallback should recover from mismatched LuaTools manifest");
