@@ -315,9 +315,8 @@ void SyncLanguageToSpacewar(AppId realAppId) {
                 break;
             }
         }
-        const std::size_t vOpen =
+        const std::size_t vStart =
             keyPos == std::string::npos ? std::string::npos : swContent.find('"', keyPos + needle.size());
-        const std::size_t vStart = vOpen == std::string::npos ? std::string::npos : swContent.find('"', vOpen + 1);
         const std::size_t vEnd = vStart == std::string::npos ? std::string::npos : swContent.find('"', vStart + 1);
         if (vStart != std::string::npos && vEnd != std::string::npos) {
             swContent.replace(vStart + 1, vEnd - vStart - 1, language);
