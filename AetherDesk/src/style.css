@@ -4035,6 +4035,19 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.acquisition-progress-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.acquisition-cancel-btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
 /* The AETHER panel shows the same bar for a portable AetherDesk update, in the
    column width the panel alerts use. */
 .aether-update-progress {

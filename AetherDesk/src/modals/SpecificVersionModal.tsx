@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { LuaManifestIssue } from '../hooks/useLibraryGames';
+import { useAcquisitionState } from '../hooks/useAcquisitionState';
 import { useModalDismiss } from '../hooks/useModalDismiss';
-import { useWatchdog } from '../hooks/useWatchdog';
 import { useLibraryGames } from '../hooks/useLibraryGames';
 import { ModalShell } from '../ui/ModalShell';
 import { StatusAlert } from '../ui/StatusAlert';
@@ -115,8 +115,9 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       ? { text: 'Lua ready. Edit manifest IDs or disable depots, then apply.', type: 'info' }
       : { text: 'Lua ready, but no editable setManifestid entries were found.', type: 'error' }
   );
-  const [isApplying, setIsApplying] = useState(false);
-  const { arm: armWatchdog, clear: clearWatchdog } = useWatchdog();
+  const [isRequesting, setIsRequesting] = useState(false);
+  const acquisition = useAcquisitionState(Number(game.appId));
+  const isApplying = isRequesting || acquisition.isActive;
   const { loadInstalledGames, queryGameState } = useLibraryGames();
 
   // Refresh the rows from disk on mount: the Manual tab must show the live Lua
@@ -203,17 +204,9 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
     if (isApplying) {
       return;
     }
-    setIsApplying(true);
+    setIsRequesting(true);
 
     try {
-      // Watchdog: the edit command is synchronous and fast on the backend.
-      // If it does not settle, stop the spinner and show a real message
-      // instead of loading forever.
-      armWatchdog(() => {
-        toast.error('The edit is taking longer than expected. Check the Logs view for details.');
-        setIsApplying(false);
-      }, 30_000);
-
       const edits = rows.map((row) => ({
         rowId: row.rowId,
         manifestId: row.manifestInput?.trim() ? row.manifestInput.trim() : null,
@@ -228,15 +221,12 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       // Keep this direct user flow immediately consistent even if the pushed
       // invalidation is delayed; the provider coalesces duplicate requests.
       loadInstalledGames();
-      clearWatchdog();
       toast.success('Manifest edits applied.');
       onClose();
     } catch (err: unknown) {
-      clearWatchdog();
       toast.error(`Failed to apply specific version edits: ${toErrorMessage(err)}`);
     } finally {
-      clearWatchdog();
-      setIsApplying(false);
+      setIsRequesting(false);
     }
   };
 
@@ -352,6 +342,30 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
           </tbody>
         </table>
       </div>
+
+      {isApplying && (
+        <div className="version-progress" role="status" aria-live="polite">
+          <div className="version-progress-bar">
+            <div
+              className="version-progress-fill"
+              style={{ width: `${Math.max(5, Math.min(100, acquisition.snapshot?.progress ?? 15))}%` }}
+            />
+          </div>
+          <div className="acquisition-progress-footer">
+            <span className="version-progress-label">
+              {acquisition.snapshot?.message || 'Applying manifest edits...'}
+            </span>
+            <button
+              type="button"
+              className="panel-btn acquisition-cancel-btn"
+              disabled={!acquisition.canCancel}
+              onClick={() => void acquisition.cancel()}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="version-actions">
         <button className="panel-btn" onClick={handleOpenSteamDb} disabled={isApplying}>

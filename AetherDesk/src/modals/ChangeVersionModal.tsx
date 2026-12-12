@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useAcquisitionState } from '../hooks/useAcquisitionState';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 import { toErrorMessage } from '../util/errors';
 import { useGameBuilds, BuildInfo } from '../hooks/useGameBuilds';
-import { useWatchdog } from '../hooks/useWatchdog';
 import { useLibraryGames } from '../hooks/useLibraryGames';
 import { useVersioningProgress } from '../hooks/useVersioningProgress';
 import { RefreshIcon } from '../ui/icons';
@@ -121,11 +121,12 @@ interface AutoBuildsTabProps {
 
 const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
   const [buildIdInput, setBuildIdInput] = useState('');
-  const [isApplying, setIsApplying] = useState(false);
+  const [isRequesting, setIsRequesting] = useState(false);
+  const acquisition = useAcquisitionState(appId);
+  const isApplying = isRequesting || acquisition.isActive;
   const { builds, savedIds, loading, error, reload, toggleSaved } = useGameBuilds(appId);
   const [onlySaved, setOnlySaved] = useState(false);
   const [savingId, setSavingId] = useState<number | null>(null);
-  const { arm: armWatchdog, clear: clearWatchdog } = useWatchdog();
   const { loadInstalledGames } = useLibraryGames();
   // Live progress emitted by apply_game_version. Subscribed only while the
   // modal is applying.
@@ -159,33 +160,23 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
       toast.error('Enter a valid Build ID first.');
       return;
     }
-    setIsApplying(true);
+    setIsRequesting(true);
 
     try {
-      armWatchdog(() => {
-        toast.error(
-          'This is taking longer than expected. The operation continues in the background — check the Logs view for details.'
-        );
-        setIsApplying(false);
-      }, 90_000);
-
       // The backend resolves the Steam path from settings: when unconfigured
       // the error comes from there, with the same message as before.
       const result = await invoke<ApplyVersionReport>('apply_game_version', {
         appId,
         buildId,
       });
-      clearWatchdog();
       // The backend emits an invalidation as well; ask the shared cache to
       // rescan now so the Auto flow never depends on event delivery timing.
       loadInstalledGames();
       toast.success(`Build ${buildId} applied: ${result.appliedPins} manifest pin(s) written.`);
     } catch (err: unknown) {
-      clearWatchdog();
       toast.error(toErrorMessage(err));
     } finally {
-      clearWatchdog();
-      setIsApplying(false);
+      setIsRequesting(false);
     }
   };
 
@@ -256,17 +247,31 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
         </button>
       </div>
 
-      {/* Live progress bar — driven by versioning://progress events. */}
-      {isApplying && liveProgress && (
+      {/* Live progress bar — driven by acquisition://state & versioning://progress. */}
+      {isApplying && (
         <div className="version-progress" role="status" aria-live="polite">
           <div className="version-progress-bar">
             <div
               className="version-progress-fill"
-              style={{ width: `${Math.max(0, Math.min(100, liveProgress.step))}%` }}
+              style={{
+                width: `${Math.max(5, Math.min(100, liveProgress?.step ?? acquisition.snapshot?.progress ?? 10))}%`,
+              }}
             />
           </div>
-          <div className="version-progress-label">
-            Step {liveProgress.step}/100 — {liveProgress.message}
+          <div className="acquisition-progress-footer">
+            <span className="version-progress-label">
+              {liveProgress
+                ? `Step ${liveProgress.step}/100 — ${liveProgress.message}`
+                : acquisition.snapshot?.message || 'Applying build...'}
+            </span>
+            <button
+              type="button"
+              className="panel-btn acquisition-cancel-btn"
+              disabled={!acquisition.canCancel}
+              onClick={() => void acquisition.cancel()}
+            >
+              Cancel
+            </button>
           </div>
         </div>
       )}

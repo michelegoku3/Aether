@@ -1,3 +1,4 @@
+import type { AcquisitionSnapshot } from '../../constants/library';
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
 import type { StoreDownloadSource } from './useStoreDownload';
 
@@ -6,6 +7,9 @@ interface StoreDownloadModalProps {
   source: StoreDownloadSource;
   showDepotBox?: boolean;
   isDownloading: boolean;
+  acquisitionState?: AcquisitionSnapshot | null;
+  canCancel?: boolean;
+  onCancel?: () => void;
   onSourceChange: (source: StoreDownloadSource) => void;
   onDownloadLatest: () => void;
   onDownloadSpecific: () => void;
@@ -17,6 +21,9 @@ export function StoreDownloadModal({
   source,
   showDepotBox = false,
   isDownloading,
+  acquisitionState = null,
+  canCancel = false,
+  onCancel,
   onSourceChange,
   onDownloadLatest,
   onDownloadSpecific,
@@ -97,6 +104,30 @@ export function StoreDownloadModal({
               </span>
             </div>
           </button>
+
+          {isDownloading && (
+            <div className="version-progress" role="status" aria-live="polite">
+              <div className="version-progress-bar">
+                <div
+                  className="version-progress-fill"
+                  style={{ width: `${Math.max(5, Math.min(100, acquisitionState?.progress ?? 10))}%` }}
+                />
+              </div>
+              <div className="acquisition-progress-footer">
+                <span className="version-progress-label">{acquisitionState?.message || 'Preparing download...'}</span>
+                {onCancel && (
+                  <button
+                    type="button"
+                    className="panel-btn acquisition-cancel-btn"
+                    disabled={!canCancel}
+                    onClick={onCancel}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

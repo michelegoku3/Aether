@@ -90,6 +90,9 @@ export const StoreView = memo(function StoreView({
           source={download.source}
           showDepotBox={download.showDepotBox}
           isDownloading={download.isDownloading}
+          acquisitionState={download.acquisitionState}
+          canCancel={download.canCancel}
+          onCancel={() => void download.cancelDownload()}
           onSourceChange={download.setSource}
           onDownloadLatest={() => void download.downloadLatest()}
           onDownloadSpecific={() => void download.downloadSpecific()}

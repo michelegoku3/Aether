@@ -236,15 +236,19 @@ mod atomic_apply_tests {
 
     #[test]
     fn apply_build_version_installs_manifests_and_lua_atomically_or_leaves_lua_untouched() {
+        let app_id = 987_654_322u32;
+        if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
+            let _ = std::fs::remove_dir_all(backup.lua_dir());
+        }
         let steam = tempfile::tempdir().expect("temp steam");
         std::fs::write(steam.path().join("steam.exe"), b"fake").unwrap();
         let plugin_dir = steam.path().join("config").join("stplug-in");
         std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::create_dir_all(steam.path().join("depotcache")).unwrap();
 
-        let original_lua = "addappid(100)\nsetManifestid(101, \"1001\")\n";
-        let lua_path = plugin_dir.join("100.lua");
-        std::fs::write(&lua_path, original_lua).unwrap();
+        let original_lua = format!("addappid({app_id})\nsetManifestid(101, \"1001\")\n");
+        let lua_path = plugin_dir.join(format!("{app_id}.lua"));
+        std::fs::write(&lua_path, &original_lua).unwrap();
 
         let steam_path = steam.path().display().to_string();
         let pins = vec![DepotManifestPin {
@@ -253,8 +257,8 @@ mod atomic_apply_tests {
         }];
         let noop_progress = |_: u8, _: &str| {};
 
-        // Missing manifest must fail BEFORE modifying 100.lua.
-        let err = apply_build_version(100, 12_345_678, &steam_path, &pins, &[], &noop_progress)
+        // Missing manifest must fail BEFORE modifying Lua.
+        let err = apply_build_version(app_id, 12_345_678, &steam_path, &pins, &[], &noop_progress)
             .expect_err("missing manifest must fail pre-commit");
         assert!(err.to_string().contains("101:2002"));
         assert_eq!(std::fs::read_to_string(&lua_path).unwrap(), original_lua);
@@ -265,7 +269,7 @@ mod atomic_apply_tests {
             bytes: b"manifest-2002".to_vec(),
         }];
         let report = apply_build_version(
-            100,
+            app_id,
             12_345_678,
             &steam_path,
             &pins,
@@ -283,5 +287,9 @@ mod atomic_apply_tests {
         assert!(std::fs::read_to_string(&lua_path)
             .unwrap()
             .contains("setManifestid(101, \"2002\")"));
+
+        if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
+            let _ = std::fs::remove_dir_all(backup.lua_dir());
+        }
     }
 }

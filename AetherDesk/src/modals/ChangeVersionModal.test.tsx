@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ChangeVersionModal from './ChangeVersionModal';
 import type { LuaManifestRow } from './SpecificVersionModal';
-import { invokeMock } from '../test/tauriMocks';
+import { mockInvokeCommands } from '../test/tauriMocks';
 import { ToastViewport } from '../ui/ToastViewport';
 
 const { useLibraryGamesMock, queryGameStateMock, invalidateGameStateMock } = vi.hoisted(() => ({
@@ -55,7 +55,10 @@ describe('ChangeVersionModal bookmarks', () => {
   });
 
   it('reports a refused bookmark and keeps the build list', async () => {
-    invokeMock.mockRejectedValueOnce(new Error('saved_builds.json is locked'));
+    mockInvokeCommands({
+      get_acquisition_state: null,
+      save_build: () => Promise.reject(new Error('saved_builds.json is locked')),
+    });
     renderModal();
     const user = userEvent.setup();
 
@@ -68,7 +71,10 @@ describe('ChangeVersionModal bookmarks', () => {
   });
 
   it('marks the build as saved when the backend accepts it', async () => {
-    invokeMock.mockResolvedValueOnce(undefined);
+    mockInvokeCommands({
+      get_acquisition_state: null,
+      save_build: undefined,
+    });
     renderModal();
     const user = userEvent.setup();
 
@@ -78,7 +84,10 @@ describe('ChangeVersionModal bookmarks', () => {
   });
 
   it('drops the refusal message when the builds are reloaded', async () => {
-    invokeMock.mockRejectedValueOnce(new Error('saved_builds.json is locked'));
+    mockInvokeCommands({
+      get_acquisition_state: null,
+      save_build: () => Promise.reject(new Error('saved_builds.json is locked')),
+    });
     renderModal();
     const user = userEvent.setup();
 

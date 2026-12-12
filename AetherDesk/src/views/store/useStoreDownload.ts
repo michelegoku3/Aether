@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getSettings, type AppSettings } from '../../hooks/useSettings';
+import { useAcquisitionState } from '../../hooks/useAcquisitionState';
 import { useLibraryGames } from '../../hooks/useLibraryGames';
 import { useModalDismiss } from '../../hooks/useModalDismiss';
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
@@ -32,9 +33,11 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const [selectedGame, setSelectedGame] = useState<StoreGameResult | null>(null);
   const [source, setSource] = useState<StoreDownloadSource>('hubcap');
   const [showDepotBox, setShowDepotBox] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [isRequesting, setIsRequesting] = useState(false);
   const [versionGame, setVersionGame] = useState<StoreGameResult | null>(null);
   const [manifestRows, setManifestRows] = useState<LuaManifestRow[]>([]);
+  const acquisition = useAcquisitionState(selectedGame ? Number(selectedGame.appId) : null);
+  const isDownloading = isRequesting || acquisition.isActive;
   // Provider discovery is asynchronous; a click on a source button must win
   // over the default that resolves afterwards.
   const sourceTouched = useRef(false);
@@ -51,7 +54,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
 
   const openDownload = useCallback(async (game: StoreGameResult) => {
     setSelectedGame(game);
-    setIsDownloading(false);
+    setIsRequesting(false);
     sourceTouched.current = false;
     try {
       const [settingsResult, authResult] = await Promise.allSettled([
@@ -125,33 +128,33 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   };
 
   const downloadLatest = async () => {
-    if (!selectedGame) return;
-    setIsDownloading(true);
+    if (!selectedGame || isDownloading) return;
+    setIsRequesting(true);
     try {
       const request = await providerRequest(selectedGame, 'latest');
       if (!request) {
-        setIsDownloading(false);
+        setIsRequesting(false);
         return;
       }
       const result = await invoke<string>(request.command, request.args);
       loadInstalledGames();
-      setIsDownloading(false);
+      setIsRequesting(false);
       setSelectedGame(null);
       toast.success(result);
       onRefreshUsage?.();
     } catch (error) {
       toast.error(`Download failed: ${error}`);
-      setIsDownloading(false);
+      setIsRequesting(false);
     }
   };
 
   const downloadSpecific = async () => {
-    if (!selectedGame) return;
-    setIsDownloading(true);
+    if (!selectedGame || isDownloading) return;
+    setIsRequesting(true);
     try {
       const request = await providerRequest(selectedGame, 'specific');
       if (!request) {
-        setIsDownloading(false);
+        setIsRequesting(false);
         return;
       }
       const rows = await invoke<LuaManifestRow[]>(request.command, request.args);
@@ -159,11 +162,11 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       setManifestRows((rows || []).map((row) => ({ ...row, manifestInput: '' })));
       setVersionGame(selectedGame);
       setSelectedGame(null);
-      setIsDownloading(false);
+      setIsRequesting(false);
       onRefreshUsage?.();
     } catch (error) {
       toast.error(`Specific version setup failed: ${error}`);
-      setIsDownloading(false);
+      setIsRequesting(false);
     }
   };
 
@@ -177,6 +180,9 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     source,
     showDepotBox,
     isDownloading,
+    acquisitionState: acquisition.snapshot,
+    canCancel: acquisition.canCancel,
+    cancelDownload: acquisition.cancel,
     versionGame,
     manifestRows,
     setSource: chooseSource,

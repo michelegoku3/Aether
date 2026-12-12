@@ -44,3 +44,41 @@ export interface VersioningProgress {
   step: number; // 0..100
   message: string;
 }
+
+/**
+ * Emitted by `application/acquisition/registry.rs` on every state machine
+ * transition for Store downloads, version switches, and manifest repairs.
+ */
+export const ACQUISITION_STATE_EVENT = 'acquisition://state';
+
+export type AcquisitionKind = 'store-latest' | 'store-specific' | 'version-manual' | 'version-auto' | 'manifest-repair';
+
+export type AcquisitionProvider = 'hubcap' | 'luatools' | 'ryuu' | 'depotbox';
+
+export type AcquisitionPhase =
+  | 'acquiring-lock'
+  | 'resolving-source'
+  | 'downloading-package'
+  | 'completing-manifests'
+  | 'preparing-commit'
+  | 'committing'
+  | 'post-commit'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export interface AcquisitionSnapshot {
+  jobId: number;
+  seq: number;
+  appId: number;
+  kind: AcquisitionKind;
+  provider?: AcquisitionProvider;
+  phase: AcquisitionPhase;
+  progress: number; // 0..100
+  message: string;
+  cancellable: boolean;
+  error?: string;
+}
+
+export const isAcquisitionTerminal = (phase: AcquisitionPhase): boolean =>
+  phase === 'completed' || phase === 'cancelled' || phase === 'failed';

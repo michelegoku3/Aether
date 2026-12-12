@@ -8,8 +8,12 @@ vi.mock('./store/useStoreDownload', () => ({
   useStoreDownload: () => ({
     selectedGame: null,
     source: 'hubcap',
+    showDepotBox: false,
     status: { text: '', type: 'info' },
     isDownloading: false,
+    acquisitionState: null,
+    canCancel: false,
+    cancelDownload: vi.fn(),
     versionGame: null,
     manifestRows: [],
     setSource: vi.fn(),
