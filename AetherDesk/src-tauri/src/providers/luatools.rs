@@ -10,6 +10,8 @@ use crate::providers::http;
 use crate::providers::luatools_auth::LuaToolsAuth;
 
 const API_BASE_URL: &str = "https://lua.tools";
+const PUBLIC_MANIFEST_BASE_URL: &str = "https://manifest.luastools.xyz/m";
+const PUBLIC_MANIFEST_TIMEOUT_SECONDS: u64 = 15;
 const DOWNLOAD_TIMEOUT_SECONDS: u64 = 5 * 60;
 /// Per-request budget of the per-depot manifest endpoint: one manifest is a
 /// few hundred KB at most, and the calls run concurrently.
@@ -19,6 +21,51 @@ const DEPOT_MANIFEST_TIMEOUT_SECONDS: u64 = 60;
 /// small fan-out keeps a full completion well under a minute without ever
 /// looking like a burst.
 const DEPOT_MANIFEST_CONCURRENCY: usize = 3;
+
+/// Fetches a raw `.manifest` from the public LuaTools mirror
+/// (`GET https://manifest.luastools.xyz/m/{depot_id}/{manifest_gid}`) without
+/// requiring authentication or consuming Hubcap quota.
+///
+/// Returns `Ok(Some(bytes))` when the payload passes binary protobuf identity
+/// validation for `(depot_id, manifest_gid)`, `Ok(None)` on HTTP 404, and
+/// `Err(...)` on transport/server/validation errors so callers can log and fall
+/// back cleanly to Hubcap.
+pub async fn fetch_public_manifest(
+    depot_id: u32,
+    manifest_gid: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    if depot_id == 0 || manifest_gid == 0 {
+        return Ok(None);
+    }
+    let client = http::shared_client(PUBLIC_MANIFEST_TIMEOUT_SECONDS);
+    let url = format!("{PUBLIC_MANIFEST_BASE_URL}/{depot_id}/{manifest_gid}");
+    let response = client
+        .get(&url)
+        .timeout(Duration::from_secs(PUBLIC_MANIFEST_TIMEOUT_SECONDS))
+        .send()
+        .await
+        .map_err(|error| format!("LuaTools public mirror request failed: {error}"))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "LuaTools public mirror returned HTTP {status} for {depot_id}_{manifest_gid}"
+        ));
+    }
+    let bytes = response.bytes().await.map_err(|error| {
+        format!("Could not read LuaTools public mirror body for {depot_id}_{manifest_gid}: {error}")
+    })?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let verified =
+        verify_manifest_bytes(bytes.as_ref(), depot_id, manifest_gid).map_err(|err| {
+            format!("LuaTools public mirror invalid manifest for {depot_id}_{manifest_gid}: {err}")
+        })?;
+    Ok(Some(verified))
+}
 
 /// LuaTools is an authenticated source aggregator. Availability is discovered
 /// from its manifest backend; downloads use the user's own LuaTools Supabase

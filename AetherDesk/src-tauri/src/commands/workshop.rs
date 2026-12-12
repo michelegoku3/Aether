@@ -561,25 +561,33 @@ async fn enrich_report_titles(report: &mut WorkshopSyncReport) {
 /// in bounded batches instead of one startup storm.
 const WORKSHOP_MAX_GENERATIONS_PER_RUN: usize = 5;
 
-/// Manifest bytes prepared off the commit gate: a validated cache hit or a
-/// fresh Hubcap generation, already checked against the expected identity.
+/// Manifest bytes prepared off the commit gate: a validated cache hit, a free
+/// LuaTools mirror hit, or a fresh Hubcap generation, already checked against
+/// the expected identity.
 struct PreparedWorkshopManifest {
     bytes: Vec<u8>,
     depot_id: u32,
     manifest_gid: u64,
     from_cache: bool,
+    #[allow(dead_code)]
+    from_free_mirror: bool,
 }
 
-/// Acquires and validates a manifest without the global commit gate. The
-/// Hubcap round-trip can take seconds; holding the gate across it serializes
-/// every unrelated Workshop item. `generate` runs only on a cache miss.
-async fn prepare_workshop_manifest<F>(
+/// Acquires and validates a manifest without the global commit gate.
+///
+/// Order: Desk cache -> free public LuaTools mirror -> authenticated Hubcap
+/// generation. The Hubcap closure is only invoked when both local cache and the
+/// free mirror miss, avoiding unnecessary API key checks and daily quota spend.
+async fn prepare_workshop_manifest_with_free_first<FreeFut, HubcapFn, HubcapFut>(
     item: &WorkshopItem,
     cache_path: &Path,
-    generate: F,
+    try_free: FreeFut,
+    try_hubcap: HubcapFn,
 ) -> Result<PreparedWorkshopManifest, String>
 where
-    F: std::future::Future<Output = Result<Vec<u8>, String>>,
+    FreeFut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
+    HubcapFn: FnOnce() -> HubcapFut,
+    HubcapFut: std::future::Future<Output = Result<Vec<u8>, String>>,
 {
     if cache_path.is_file() {
         match std::fs::read(cache_path) {
@@ -590,6 +598,7 @@ where
                         depot_id,
                         manifest_gid,
                         from_cache: true,
+                        from_free_mirror: false,
                     });
                 }
                 Ok((_depot_id, manifest_gid)) => crate::desk_log_warn!(
@@ -616,12 +625,59 @@ where
         }
     }
 
+    match try_free.await {
+        Ok(Some(bytes)) => match manifest_identity(&bytes) {
+            Ok((depot_id, manifest_gid)) if manifest_gid == item.manifest_gid => {
+                crate::desk_log_info!(
+                    "workshop",
+                    "Workshop manifest served by LuaTools mirror workshop_id={} depot_id={} manifest_gid={} bytes={}",
+                    item.workshop_id,
+                    depot_id,
+                    manifest_gid,
+                    bytes.len()
+                );
+                return Ok(PreparedWorkshopManifest {
+                    bytes,
+                    depot_id,
+                    manifest_gid,
+                    from_cache: false,
+                    from_free_mirror: true,
+                });
+            }
+            Ok((_depot_id, manifest_gid)) => crate::desk_log_warn!(
+                "workshop",
+                "LuaTools mirror manifest mismatch workshop_id={} expected={} received={}; falling back to Hubcap",
+                item.workshop_id,
+                item.manifest_gid,
+                manifest_gid
+            ),
+            Err(error) => crate::desk_log_warn!(
+                "workshop",
+                "LuaTools mirror manifest invalid workshop_id={}: {}; falling back to Hubcap",
+                item.workshop_id,
+                error
+            ),
+        },
+        Ok(None) => crate::desk_log_debug!(
+            "workshop",
+            "LuaTools mirror miss workshop_id={} manifest_gid={}; falling back to Hubcap",
+            item.workshop_id,
+            item.manifest_gid
+        ),
+        Err(error) => crate::desk_log_debug!(
+            "workshop",
+            "LuaTools mirror unavailable workshop_id={}: {}; falling back to Hubcap",
+            item.workshop_id,
+            error
+        ),
+    }
+
     crate::desk_log_info!(
         "workshop",
         "Sync requesting authenticated Hubcap Workshop manifest workshop_id={}",
         item.workshop_id
     );
-    let bytes = generate.await?;
+    let bytes = try_hubcap().await?;
     let (depot_id, manifest_gid) = manifest_identity(&bytes)?;
     crate::desk_log_debug!(
         "workshop",
@@ -642,7 +698,24 @@ where
         depot_id,
         manifest_gid,
         from_cache: false,
+        from_free_mirror: false,
     })
+}
+
+/// Acquires and validates a manifest from Desk cache or Hubcap (used after the
+/// batch loop has already checked the free LuaTools mirror).
+async fn prepare_workshop_manifest<F>(
+    item: &WorkshopItem,
+    cache_path: &Path,
+    generate: F,
+) -> Result<PreparedWorkshopManifest, String>
+where
+    F: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    prepare_workshop_manifest_with_free_first(item, cache_path, async { Ok(None) }, move || {
+        generate
+    })
+    .await
 }
 
 /// Publishes a prepared manifest under the single commit gate. The local check
@@ -998,48 +1071,81 @@ pub async fn sync_hubcap_workshop_manifests(
         }
     }
 
-    let needs_remote_generation = runnable
-        .iter()
-        .any(|target| needs_remote_manifest(&steam_path, target.item));
-    crate::desk_log_debug!(
-        "workshop",
-        "Workshop sync local/cache gate runnable={} unavailable={} needs_remote_generation={}",
-        runnable.len(),
-        report.unavailable,
-        needs_remote_generation
-    );
-    if needs_remote_generation && settings.hubcap_api_key.trim().is_empty() {
-        return Err(
-            "A valid authenticated Hubcap API key is required for missing Workshop manifests."
-                .to_string(),
-        );
-    }
-    let client = HubcapClient::new(&settings.hubcap_api_key);
-    if needs_remote_generation && !client.validate_api_key().await? {
-        crate::desk_log_error!(
-            "workshop",
-            "Workshop sync stopped because the Hubcap API key is not valid or not allowed"
-        );
-        return Err("Hubcap API key is not valid or is not allowed to make requests.".to_string());
-    }
-    // The provider rate-limits generation separately from the daily quota, and
-    // the process-wide scheduler already serializes generation traffic shared
-    // with store/versioning actions: process the items one at a time. Remote
-    // generations are additionally capped per run; deferred items are picked
-    // up by the next lane pass.
+    let hubcap_key = settings.hubcap_api_key.trim().to_string();
+    let client = HubcapClient::new(&hubcap_key);
+    let mut hubcap_validated: Option<Result<(), String>> = None;
     let mut remote_attempts = 0usize;
 
     for target in runnable {
+        let item = target.item;
+        let needs_remote = needs_remote_manifest(&steam_path, item);
+
+        // Try the free LuaTools public mirror before checking Hubcap's key,
+        // 404 cache or per-run generation cap: a free hit consumes zero quota
+        // and works even without a configured Hubcap key.
+        if needs_remote {
+            let cache_path = workshop_cache_path(item.workshop_id);
+            if let Ok(Some(bytes)) =
+                crate::providers::luatools::fetch_public_manifest(item.app_id, item.manifest_gid)
+                    .await
+            {
+                if let Ok((depot_id, manifest_gid)) = manifest_identity(&bytes) {
+                    if manifest_gid == item.manifest_gid {
+                        let prepared = PreparedWorkshopManifest {
+                            bytes,
+                            depot_id,
+                            manifest_gid,
+                            from_cache: false,
+                            from_free_mirror: true,
+                        };
+                        match commit_workshop_manifest(
+                            &steam_path,
+                            &item,
+                            &cache_path,
+                            prepared,
+                            target.is_update(),
+                        )
+                        .await
+                        {
+                            Ok(outcome) => {
+                                crate::desk_log_info!(
+                                    "workshop",
+                                    "Workshop manifest staged from LuaTools mirror workshop_id={} manifest_gid={}",
+                                    item.workshop_id,
+                                    manifest_gid
+                                );
+                                record_sync_outcome(
+                                    &mut report,
+                                    target,
+                                    app_names.get(&item.app_id),
+                                    outcome,
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                crate::desk_log_warn!(
+                                    "workshop",
+                                    "LuaTools mirror commit failed workshop_id={}: {}",
+                                    item.workshop_id,
+                                    error
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         match decide_item_action(
-            needs_remote_manifest(&steam_path, target.item),
-            failures.is_unavailable(target.item.workshop_id, target.item.manifest_gid, now),
+            needs_remote,
+            failures.is_unavailable(item.workshop_id, item.manifest_gid, now),
             remote_attempts,
         ) {
             WorkshopItemAction::SkipUnavailable => {
                 report.unavailable += 1;
                 report.items.push(make_report_item(
                     target,
-                    app_names.get(&target.item.app_id),
+                    app_names.get(&item.app_id),
                     WorkshopItemStatus::Unavailable,
                     Some(WorkshopItemReason::HubcapNotFound),
                     Some(404),
@@ -1051,11 +1157,11 @@ pub async fn sync_hubcap_workshop_manifests(
                 crate::desk_log_info!(
                     "workshop",
                     "Workshop target deferred workshop_id={} reason=generation_cap",
-                    target.item.workshop_id
+                    item.workshop_id
                 );
                 report.items.push(make_report_item(
                     target,
-                    app_names.get(&target.item.app_id),
+                    app_names.get(&item.app_id),
                     WorkshopItemStatus::Deferred,
                     Some(WorkshopItemReason::GenerationCap),
                     None,
@@ -1064,6 +1170,26 @@ pub async fn sync_hubcap_workshop_manifests(
             }
             WorkshopItemAction::Run { needs_remote } => {
                 if needs_remote {
+                    if hubcap_validated.is_none() {
+                        hubcap_validated = Some(if hubcap_key.is_empty() {
+                            Err("A valid authenticated Hubcap API key is required for missing Workshop manifests.".to_string())
+                        } else {
+                            match client.validate_api_key().await {
+                                Ok(true) => Ok(()),
+                                Ok(false) => {
+                                    crate::desk_log_error!(
+                                        "workshop",
+                                        "Workshop sync stopped because the Hubcap API key is not valid or not allowed"
+                                    );
+                                    Err("Hubcap API key is not valid or is not allowed to make requests.".to_string())
+                                }
+                                Err(err) => Err(err),
+                            }
+                        });
+                    }
+                    if let Some(Err(error)) = &hubcap_validated {
+                        return Err(error.clone());
+                    }
                     remote_attempts += 1;
                 }
             }
@@ -1277,6 +1403,115 @@ mod tests {
         assert!(prepared.is_err());
     }
 
+    fn minimal_manifest_bytes(depot_id: u32, manifest_gid: u64) -> Vec<u8> {
+        fn push_varint(buf: &mut Vec<u8>, mut value: u64) {
+            loop {
+                let mut byte = (value & 0x7F) as u8;
+                value >>= 7;
+                if value != 0 {
+                    byte |= 0x80;
+                }
+                buf.push(byte);
+                if value == 0 {
+                    break;
+                }
+            }
+        }
+        let mut meta = Vec::new();
+        meta.push(0x08); // field 1: depot_id (varint)
+        push_varint(&mut meta, depot_id as u64);
+        meta.push(0x10); // field 2: gid_manifest (varint)
+        push_varint(&mut meta, manifest_gid);
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x71F6_17D0u32.to_le_bytes()); // payload magic
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // empty payload
+        bytes.extend_from_slice(&0x1F48_12BEu32.to_le_bytes()); // metadata magic
+        bytes.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&meta);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn prepare_prefers_luatools_over_hubcap() {
+        let item = workshop_target().item;
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("missing.manifest");
+        let expected_bytes = minimal_manifest_bytes(item.app_id, item.manifest_gid);
+        let hubcap_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hubcap_flag = hubcap_called.clone();
+
+        let prepared = prepare_workshop_manifest_with_free_first(
+            &item,
+            &cache_path,
+            async { Ok(Some(expected_bytes.clone())) },
+            move || {
+                let flag = hubcap_flag.clone();
+                async move {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err::<Vec<u8>, String>("should not call hubcap".to_string())
+                }
+            },
+        )
+        .await
+        .expect("LuaTools hit should succeed without Hubcap");
+
+        assert!(!hubcap_called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!prepared.from_cache);
+        assert!(prepared.from_free_mirror);
+        assert_eq!(prepared.manifest_gid, item.manifest_gid);
+    }
+
+    #[tokio::test]
+    async fn prepare_falls_back_to_hubcap_when_luatools_misses() {
+        let item = workshop_target().item;
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("missing.manifest");
+        let expected_bytes = minimal_manifest_bytes(item.app_id, item.manifest_gid);
+        let hubcap_bytes = expected_bytes.clone();
+
+        let prepared = prepare_workshop_manifest_with_free_first(
+            &item,
+            &cache_path,
+            async { Ok(None) },
+            move || {
+                let bytes = hubcap_bytes.clone();
+                async move { Ok(bytes) }
+            },
+        )
+        .await
+        .expect("Hubcap fallback should succeed after LuaTools miss");
+
+        assert!(!prepared.from_cache);
+        assert!(!prepared.from_free_mirror);
+        assert_eq!(prepared.manifest_gid, item.manifest_gid);
+    }
+
+    #[tokio::test]
+    async fn prepare_falls_back_to_hubcap_when_luatools_returns_wrong_gid() {
+        let item = workshop_target().item;
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("missing.manifest");
+        let wrong_bytes = minimal_manifest_bytes(item.app_id, item.manifest_gid + 1);
+        let expected_bytes = minimal_manifest_bytes(item.app_id, item.manifest_gid);
+        let hubcap_bytes = expected_bytes.clone();
+
+        let prepared = prepare_workshop_manifest_with_free_first(
+            &item,
+            &cache_path,
+            async { Ok(Some(wrong_bytes)) },
+            move || {
+                let bytes = hubcap_bytes.clone();
+                async move { Ok(bytes) }
+            },
+        )
+        .await
+        .expect("Hubcap fallback should recover from mismatched LuaTools manifest");
+
+        assert!(!prepared.from_free_mirror);
+        assert_eq!(prepared.manifest_gid, item.manifest_gid);
+    }
+
     /// The publish itself stays serialized: two commits must not interleave
     /// the cache write and the depotcache install.
     #[tokio::test]
@@ -1289,6 +1524,7 @@ mod tests {
             depot_id: 1,
             manifest_gid: item.manifest_gid,
             from_cache: true,
+            from_free_mirror: false,
         };
         let guard = workshop_commit_gate().lock().await;
 
