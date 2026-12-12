@@ -36,7 +36,29 @@ const selectGame = async (name: string) => {
 
 describe('HomeView game actions', () => {
   beforeEach(() => {
-    mockInvokeCommands({ get_antivirus_exclusion_done: true });
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_game_dlcs: {
+        baseAppId: 100,
+        baseName: 'Alpha',
+        hasLua: false,
+        isDlcOnlyLua: true,
+        installed: true,
+        gamePath: 'C:/Steam/steamapps/common/Alpha',
+        dlcs: [],
+        unlockerStatus: {
+          installedKind: 'none',
+          gameDirExists: true,
+          steamApi32Count: 0,
+          steamApi64Count: 1,
+          backupCount: 0,
+          canInstall: true,
+          cachedSmokeapi: false,
+          cachedCreamapi: false,
+        },
+      },
+    });
     useLibraryGamesMock.mockReturnValue({
       games: [game(100, { name: 'Alpha' })],
       isLoading: false,
@@ -63,24 +85,29 @@ describe('HomeView game actions', () => {
     );
   });
 
-  it('keeps ADD DLCs disabled until a game is selected and opens the notice modal on click', async () => {
+  it('keeps ADD DLCs disabled until an installed game is selected and opens AddDlcModal on click', async () => {
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: false }), game(200, { name: 'Beta', installed: true })],
+      isLoading: false,
+    });
     render(<HomeView />);
 
     expect(addDlcButton()).toBeDisabled();
 
+    // Non-installed game keeps ADD DLCs disabled.
     const user = await selectGame('Alpha');
+    expect(addDlcButton()).toBeDisabled();
+
+    // Selecting an installed game enables ADD DLCs and opens the DLC modal directly.
+    await user.clear(screen.getByPlaceholderText('Search a Lua game...'));
+    await user.type(screen.getByPlaceholderText('Search a Lua game...'), 'Beta');
+    await user.click(await screen.findByRole('button', { name: /Beta/ }));
 
     expect(addDlcButton()).toBeEnabled();
-    expect(addDlcButton()).not.toHaveAttribute('title');
-
     await user.click(addDlcButton());
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText('Add DLCs')).toBeInTheDocument();
-    expect(screen.getByText(/CreamAPI or SmokeAPI/i)).toBeInTheDocument();
-
-    await user.click(screen.getByText('Close'));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'AetherDLL (.lua)' })).toBeInTheDocument();
   });
 });
 
@@ -89,7 +116,7 @@ describe('HomeView suggestion window', () => {
   const libraryGames = Array.from({ length: 50 }, (_, index) => game(index + 1));
 
   beforeEach(() => {
-    mockInvokeCommands({ get_antivirus_exclusion_done: true });
+    mockInvokeCommands({ get_antivirus_exclusion_done: true, list_dlc_target_games: [] });
     useLibraryGamesMock.mockReturnValue({ games: libraryGames, isLoading: false });
   });
 

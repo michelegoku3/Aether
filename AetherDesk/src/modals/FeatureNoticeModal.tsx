@@ -42,26 +42,3 @@ export const BackupNoticeModal = ({ onClose }: NoticeModalProps) => (
     </p>
   </FeatureNoticeModal>
 );
-
-/**
- * Placeholder notice for ADD DLCs on Home: explains the upcoming Add DLC flow,
- * the current Store base-game Lua workaround, and provider/API limits.
- */
-export const AddDlcNoticeModal = ({ onClose }: NoticeModalProps) => (
-  <FeatureNoticeModal title="Add DLCs" lead="Full Add DLC support will be added in upcoming updates." onClose={onClose}>
-    <p className="uninstall-modal-copy">
-      For now, you can still add DLCs to games you own by downloading the base game&apos;s .lua from the Store. Download
-      the game&apos;s .lua, not the DLC&apos;s .lua.
-    </p>
-    <p className="uninstall-modal-copy">
-      This works for most games, while others require CreamAPI or SmokeAPI and will not unlock via Lua alone.
-    </p>
-    <p className="uninstall-modal-copy">
-      Which DLCs are included depends on the provider rather than Aether, non-owned Lua games already include DLCs if
-      the providers included them.
-    </p>
-    <p className="uninstall-modal-copy">
-      You can verify installed DLCs in-game or in the game&apos;s Steam Properties.
-    </p>
-  </FeatureNoticeModal>
-);

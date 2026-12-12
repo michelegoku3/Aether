@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { InstalledGame, useLibraryGames } from '../hooks/useLibraryGames';
+import { AddDlcModal } from '../modals/AddDlcModal';
 import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
-import { AddDlcNoticeModal } from '../modals/FeatureNoticeModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
 import { SavedCrackModal } from '../modals/SavedCrackModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
+import type { SteamDlcTargetGame } from '../types/dlc';
 import type { ExternalToolStatus } from '../types/externalTools';
 import { SearchSuggest, moveSuggestIndex } from '../ui/SearchSuggest';
 import { toast } from '../ui/toastStore';
@@ -30,14 +31,46 @@ interface SteamlessRunResult {
 
 export const HomeView = memo(function HomeView() {
   const { games, isLoading } = useLibraryGames();
+  const [steamTargets, setSteamTargets] = useState<SteamDlcTargetGame[]>([]);
   const [query, setQuery] = useState('');
   const [selectedGame, setSelectedGame] = useState<InstalledGame | null>(null);
+
+  useEffect(() => {
+    invoke<SteamDlcTargetGame[]>('list_dlc_target_games')
+      .then((items) => setSteamTargets(Array.isArray(items) ? items : []))
+      .catch(() => {
+        // Fall back to Lua library games if Steam scan is unavailable.
+      });
+  }, [games]);
+
+  const allHomeGames = useMemo<InstalledGame[]>(() => {
+    const byId = new Map<number, InstalledGame>();
+    for (const g of games) {
+      byId.set(g.id, g);
+    }
+    for (const t of steamTargets) {
+      if (!byId.has(t.id) && t.installed) {
+        byId.set(t.id, {
+          id: t.id,
+          name: t.name,
+          appId: t.appId,
+          installDir: t.installDir,
+          libraryPath: t.libraryPath,
+          gamePath: t.gamePath,
+          installed: t.installed,
+          installing: t.installing,
+        });
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [games, steamTargets]);
+
   /**
    * Install state, read live: the search result is a snapshot taken when it was
    * picked, and the Library keeps scanning behind this view. A game Steam
    * finishes installing must become actionable without re-searching it.
    */
-  const liveGame = resolveLiveGame(games, selectedGame);
+  const liveGame = resolveLiveGame(allHomeGames, selectedGame);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState<number | null>(null);
   const [isSteamlessRunning, setIsSteamlessRunning] = useState(false);
@@ -47,7 +80,7 @@ export const HomeView = memo(function HomeView() {
   const [savedCrackTarget, setSavedCrackTarget] = useState<CrackTargetGame | null>(null);
   const [showFindCrack, setShowFindCrack] = useState(false);
   const [steamlessInstallStatus, setSteamlessInstallStatus] = useState<ExternalToolStatus | null>(null);
-  const [showAddDlcNotice, setShowAddDlcNotice] = useState(false);
+  const [showAddDlc, setShowAddDlc] = useState(false);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
 
   /**
@@ -107,8 +140,8 @@ export const HomeView = memo(function HomeView() {
   }, []);
 
   const filteredGames = useMemo(() => {
-    return filterAndSortGames(games, query);
-  }, [games, query]);
+    return filterAndSortGames(allHomeGames, query);
+  }, [allHomeGames, query]);
 
   useEffect(() => {
     setActiveResultIndex(null);
@@ -307,7 +340,7 @@ export const HomeView = memo(function HomeView() {
         >
           Apply Crack
         </button>
-        <button className="game-action-btn" disabled={!hasSelectedGame} onClick={() => setShowAddDlcNotice(true)}>
+        <button className="game-action-btn" disabled={!liveGame?.installed} onClick={() => setShowAddDlc(true)}>
           ADD DLCs
         </button>
         <button
@@ -330,7 +363,9 @@ export const HomeView = memo(function HomeView() {
         />
       )}
 
-      {showAddDlcNotice && <AddDlcNoticeModal onClose={() => setShowAddDlcNotice(false)} />}
+      {showAddDlc && liveGame && (
+        <AddDlcModal appId={liveGame.id} gameName={liveGame.name} onClose={() => setShowAddDlc(false)} />
+      )}
 
       {showAntivirus && <AntivirusExclusionModal onDone={() => setShowAntivirus(false)} />}
 
