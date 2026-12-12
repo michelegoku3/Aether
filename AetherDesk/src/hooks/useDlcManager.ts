@@ -14,14 +14,11 @@ import type {
 import { toErrorMessage } from '../util/errors';
 
 export type DlcModalTab = 'lua' | 'unlocker';
-export type DlcFilter = 'all' | 'missing' | 'active' | 'depot' | 'entitlement';
+export type DlcFilter = 'all' | 'unlocked' | 'locked';
 
 export type DlcBusyAction =
   | { kind: 'idle' }
   | { kind: 'applyingLua'; label: string }
-  | { kind: 'togglingDlc'; dlcId: number }
-  | { kind: 'removingDlc'; dlcId: number }
-  | { kind: 'probingLuaTools'; dlcId: number }
   | { kind: 'installingUnlocker'; unlocker: DlcUnlockerKind }
   | { kind: 'uninstallingUnlocker' };
 
@@ -136,7 +133,6 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
       return state.phase === 'ready'
         ? {
             ...state,
-            busy: { kind: 'idle' },
             probedLuaTools: { ...state.probedLuaTools, [event.dlcId]: event.info },
           }
         : state;
@@ -148,16 +144,11 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
 export function filterDlcEntries(entries: DlcCatalogEntry[], search: string, filter: DlcFilter): DlcCatalogEntry[] {
   const q = search.trim().toLowerCase();
   return entries.filter((entry) => {
-    if (filter === 'missing' && entry.status !== 'missing' && entry.status !== 'needsManifest') {
+    const isUnlocked = entry.status === 'installed' || entry.status === 'added';
+    if (filter === 'unlocked' && !isUnlocked) {
       return false;
     }
-    if (filter === 'active' && entry.status !== 'installed' && entry.status !== 'added') {
-      return false;
-    }
-    if (filter === 'depot' && entry.kind !== 'depot') {
-      return false;
-    }
-    if (filter === 'entitlement' && entry.kind !== 'entitlement') {
+    if (filter === 'locked' && isUnlocked) {
       return false;
     }
     if (!q) return true;
@@ -207,48 +198,73 @@ export function useDlcManager(appId: number) {
     }
   }, [appId]);
 
-  const applyLuaDlcs = useCallback(
-    async (dlcIds: number[], mode: DlcApplyMode, source?: DlcBundleSource) => {
+  const applySelectedDlcs = useCallback(
+    async (opts: {
+      reenableIds?: number[];
+      entitlementIds?: number[];
+      depotIds?: number[];
+      depotMode?: Exclude<DlcApplyMode, 'entitlement'>;
+      depotSource?: DlcBundleSource;
+    }) => {
+      const reenableIds = opts.reenableIds ?? [];
+      const entitlementIds = opts.entitlementIds ?? [];
+      const depotIds = opts.depotIds ?? [];
+      if (reenableIds.length === 0 && entitlementIds.length === 0 && depotIds.length === 0) {
+        return;
+      }
+
       const label =
-        mode === 'entitlement'
-          ? 'Adding entitlement DLC(s)...'
-          : mode === 'luaToolsSingle'
-            ? 'Downloading DLC via LuaTools...'
-            : `Extracting DLC(s) from ${source ?? 'bundle'}...`;
+        depotIds.length > 0
+          ? opts.depotMode === 'luaToolsSingle'
+            ? 'Downloading depot DLC(s) via LuaTools...'
+            : `Fetching depot DLC(s) from ${opts.depotSource ?? 'bundle'}...`
+          : entitlementIds.length > 0
+            ? 'Adding selected DLC(s)...'
+            : 'Enabling selected DLC(s)...';
+
       dispatch({ type: 'SET_BUSY', busy: { kind: 'applyingLua', label } });
+      const messages: string[] = [];
       try {
-        const outcome = await invoke<DlcApplyOutcome>('apply_lua_dlcs', {
-          appId,
-          dlcIds,
-          mode,
-          source: source ?? null,
-        });
+        for (const dlcId of reenableIds) {
+          const outcome = await invoke<DlcMutationOutcome>('toggle_lua_dlc', {
+            appId,
+            dlcId,
+            enabled: true,
+          });
+          if (reenableIds.length === 1) {
+            messages.push(outcome.message);
+          }
+        }
+        if (reenableIds.length > 1) {
+          messages.push(`Re-enabled ${reenableIds.length} DLC(s).`);
+        }
+
+        if (entitlementIds.length > 0) {
+          const outcome = await invoke<DlcApplyOutcome>('apply_lua_dlcs', {
+            appId,
+            dlcIds: entitlementIds,
+            mode: 'entitlement',
+            source: null,
+          });
+          messages.push(outcome.message);
+        }
+
+        if (depotIds.length > 0) {
+          const mode = opts.depotMode ?? 'luaToolsSingle';
+          const outcome = await invoke<DlcApplyOutcome>('apply_lua_dlcs', {
+            appId,
+            dlcIds: depotIds,
+            mode,
+            source: mode === 'bundleExtract' ? (opts.depotSource ?? null) : null,
+          });
+          messages.push(outcome.message);
+        }
+
         await reloadInPlace();
         dispatch({ type: 'CLEAR_SELECTION' });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: outcome.message } });
-        return outcome;
+        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: messages.join(' ') } });
       } catch (err: unknown) {
-        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
-        throw err;
-      }
-    },
-    [appId, reloadInPlace]
-  );
-
-  const toggleLuaDlc = useCallback(
-    async (dlcId: number, enabled: boolean) => {
-      dispatch({ type: 'SET_BUSY', busy: { kind: 'togglingDlc', dlcId } });
-      try {
-        const outcome = await invoke<DlcMutationOutcome>('toggle_lua_dlc', {
-          appId,
-          dlcId,
-          enabled,
-        });
         await reloadInPlace();
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: outcome.message } });
-        return outcome;
-      } catch (err: unknown) {
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
         throw err;
@@ -257,18 +273,31 @@ export function useDlcManager(appId: number) {
     [appId, reloadInPlace]
   );
 
-  const removeLuaDlc = useCallback(
-    async (dlcId: number) => {
-      dispatch({ type: 'SET_BUSY', busy: { kind: 'removingDlc', dlcId } });
+  const disableLuaDlcs = useCallback(
+    async (dlcIds: number[]) => {
+      if (dlcIds.length === 0) return;
+      dispatch({ type: 'SET_BUSY', busy: { kind: 'applyingLua', label: 'Disabling selected DLC(s)...' } });
       try {
-        const outcome = await invoke<DlcMutationOutcome>('remove_lua_dlc', {
-          appId,
-          dlcId,
-        });
+        let lastMessage = '';
+        for (const dlcId of dlcIds) {
+          const outcome = await invoke<DlcMutationOutcome>('toggle_lua_dlc', {
+            appId,
+            dlcId,
+            enabled: false,
+          });
+          lastMessage = outcome.message;
+        }
         await reloadInPlace();
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: outcome.message } });
-        return outcome;
+        dispatch({ type: 'CLEAR_SELECTION' });
+        dispatch({
+          type: 'SET_NOTICE',
+          notice: {
+            kind: 'success',
+            text: dlcIds.length === 1 ? lastMessage : `Disabled ${dlcIds.length} DLC(s).`,
+          },
+        });
       } catch (err: unknown) {
+        await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
         throw err;
@@ -277,21 +306,53 @@ export function useDlcManager(appId: number) {
     [appId, reloadInPlace]
   );
 
-  const probeLuaToolsDlc = useCallback(
-    async (dlcId: number) => {
-      dispatch({ type: 'SET_BUSY', busy: { kind: 'probingLuaTools', dlcId } });
+  const removeLuaDlcs = useCallback(
+    async (dlcIds: number[]) => {
+      if (dlcIds.length === 0) return;
+      dispatch({ type: 'SET_BUSY', busy: { kind: 'applyingLua', label: 'Removing selected DLC(s)...' } });
       try {
-        const info = await invoke<LuaToolsDlcInfo>('probe_luatools_dlc', {
-          appId,
-          dlcId,
+        let lastMessage = '';
+        for (const dlcId of dlcIds) {
+          const outcome = await invoke<DlcMutationOutcome>('remove_lua_dlc', {
+            appId,
+            dlcId,
+          });
+          lastMessage = outcome.message;
+        }
+        await reloadInPlace();
+        dispatch({ type: 'CLEAR_SELECTION' });
+        dispatch({
+          type: 'SET_NOTICE',
+          notice: {
+            kind: 'success',
+            text: dlcIds.length === 1 ? lastMessage : `Removed ${dlcIds.length} DLC(s).`,
+          },
         });
-        dispatch({ type: 'RECORD_PROBE', dlcId, info });
-        return info;
       } catch (err: unknown) {
+        await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
         throw err;
       }
+    },
+    [appId, reloadInPlace]
+  );
+
+  const probeLuaToolsDlcs = useCallback(
+    async (dlcIds: number[]) => {
+      await Promise.all(
+        dlcIds.map(async (dlcId) => {
+          try {
+            const info = await invoke<LuaToolsDlcInfo>('probe_luatools_dlc', {
+              appId,
+              dlcId,
+            });
+            dispatch({ type: 'RECORD_PROBE', dlcId, info });
+          } catch {
+            // Silent probe failure: user can still choose any source manually.
+          }
+        })
+      );
     },
     [appId]
   );
@@ -344,10 +405,10 @@ export function useDlcManager(appId: number) {
     filteredDlcs,
     dispatch,
     loadCatalog,
-    applyLuaDlcs,
-    toggleLuaDlc,
-    removeLuaDlc,
-    probeLuaToolsDlc,
+    applySelectedDlcs,
+    disableLuaDlcs,
+    removeLuaDlcs,
+    probeLuaToolsDlcs,
     installUnlocker,
     uninstallUnlocker,
   };

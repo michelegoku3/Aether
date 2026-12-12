@@ -81,8 +81,8 @@ describe('dlcManagerReducer', () => {
     state = dlcManagerReducer(state, { type: 'TOGGLE_SELECT', dlcId: 2002 });
     expect(state.phase === 'ready' && state.selectedIds).toEqual([2003]);
 
-    expect(filterDlcEntries(entries, '', 'depot').map((e) => e.appId)).toEqual([2002]);
-    expect(filterDlcEntries(entries, '', 'active').map((e) => e.appId)).toEqual([2001]);
+    expect(filterDlcEntries(entries, '', 'unlocked').map((e) => e.appId)).toEqual([2001]);
+    expect(filterDlcEntries(entries, '', 'locked').map((e) => e.appId)).toEqual([2002, 2003]);
     expect(filterDlcEntries(entries, '2003', 'all').map((e) => e.appId)).toEqual([2003]);
   });
 });

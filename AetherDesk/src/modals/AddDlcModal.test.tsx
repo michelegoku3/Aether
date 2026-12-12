@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { AddDlcModal } from './AddDlcModal';
@@ -51,7 +51,7 @@ const catalogFixture: GameDlcCatalogResponse = {
 };
 
 describe('AddDlcModal', () => {
-  it('loads DLC catalog, adds entitlement DLC, and installs SmokeAPI from unlocker tab', async () => {
+  it('adds base DLCs immediately, opens decryption modal for depot DLCs, and installs SmokeAPI in Tools', async () => {
     const applySpy = vi.fn().mockResolvedValue({
       addedDlcs: 1,
       addedDepots: 0,
@@ -59,6 +59,12 @@ describe('AddDlcModal', () => {
       missingKeysDlcs: [],
       isDlcOnlyLua: true,
       message: 'Added 1 entitlement DLC(s) to 1245620.lua.',
+    });
+    const probeSpy = vi.fn().mockResolvedValue({
+      dlcId: 2778580,
+      depotCount: 1,
+      haveCount: 1,
+      canGenerate: true,
     });
     const installUnlockerSpy = vi.fn().mockResolvedValue({
       installedKind: 'smokeApi',
@@ -70,6 +76,7 @@ describe('AddDlcModal', () => {
       get_settings: { show_depotbox_source: false },
       get_game_dlcs: catalogFixture,
       apply_lua_dlcs: applySpy,
+      probe_luatools_dlc: probeSpy,
       install_dlc_unlocker: installUnlockerSpy,
     });
 
@@ -77,9 +84,12 @@ describe('AddDlcModal', () => {
     render(<AddDlcModal appId={1245620} gameName="ELDEN RING" onClose={vi.fn()} />);
 
     expect(await screen.findByText('Shadow of the Erdtree')).toBeInTheDocument();
-    expect(screen.getByText('Owned · DLC-Only')).toBeInTheDocument();
-    expect(screen.getByText('Bonus Gesture')).toBeInTheDocument();
+    expect(screen.getByText('OWNED GAME, 0/2 ACTIVE DLCs')).toBeInTheDocument();
+    expect(screen.getByText('Base')).toBeInTheDocument();
+    expect(screen.getByText('Depot')).toBeInTheDocument();
 
+    // Selecting a Base DLC and clicking Add applies it directly without the source picker modal.
+    await user.click(screen.getByLabelText('Select Bonus Gesture'));
     await user.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() =>
       expect(applySpy).toHaveBeenCalledWith({
@@ -90,8 +100,26 @@ describe('AddDlcModal', () => {
       })
     );
 
-    await user.click(screen.getByRole('tab', { name: 'DLL Unlocker' }));
-    await user.click(screen.getByRole('button', { name: 'Install / Update SmokeAPI' }));
+    // Selecting a Depot DLC and clicking Add opens the decryption source picker modal.
+    await user.click(screen.getByLabelText('Select Shadow of the Erdtree'));
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    const sourceHeading = await screen.findByText('Decryption Keys Required');
+    const sourceDialog = sourceHeading.closest('[role="dialog"]') as HTMLElement;
+    expect(sourceDialog).toBeInTheDocument();
+    await user.click(within(sourceDialog).getByRole('button', { name: 'Add' }));
+
+    await waitFor(() =>
+      expect(applySpy).toHaveBeenCalledWith({
+        appId: 1245620,
+        dlcIds: [2778580],
+        mode: 'luaToolsSingle',
+        source: null,
+      })
+    );
+
+    // Switch to Tools tab and install SmokeAPI.
+    await user.click(screen.getByRole('tab', { name: 'Tools' }));
+    await user.click(screen.getByRole('button', { name: 'Install' }));
     await waitFor(() =>
       expect(installUnlockerSpy).toHaveBeenCalledWith({
         appId: 1245620,
@@ -100,5 +128,34 @@ describe('AddDlcModal', () => {
         unlockAll: true,
       })
     );
+  });
+
+  it('disables Tools install/uninstall when the selected game is not installed locally', async () => {
+    mockInvokeCommands({
+      get_settings: { show_depotbox_source: false },
+      get_game_dlcs: {
+        ...catalogFixture,
+        installed: false,
+        gamePath: null,
+        unlockerStatus: {
+          ...catalogFixture.unlockerStatus,
+          gameDirExists: false,
+          steamApi64Count: 0,
+          canInstall: false,
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<AddDlcModal appId={1245620} gameName="ELDEN RING" onClose={vi.fn()} />);
+
+    await screen.findByText('Shadow of the Erdtree');
+    await user.click(screen.getByRole('tab', { name: 'Tools' }));
+
+    expect(
+      screen.getByText('This game must be installed locally before you can install or uninstall SmokeAPI or CreamAPI.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Uninstall' })).toBeDisabled();
   });
 });

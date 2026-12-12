@@ -340,7 +340,7 @@ export const HomeView = memo(function HomeView() {
         >
           Apply Crack
         </button>
-        <button className="game-action-btn" disabled={!liveGame?.installed} onClick={() => setShowAddDlc(true)}>
+        <button className="game-action-btn" disabled={!hasSelectedGame} onClick={() => setShowAddDlc(true)}>
           ADD DLCs
         </button>
         <button
@@ -363,8 +363,12 @@ export const HomeView = memo(function HomeView() {
         />
       )}
 
-      {showAddDlc && liveGame && (
-        <AddDlcModal appId={liveGame.id} gameName={liveGame.name} onClose={() => setShowAddDlc(false)} />
+      {showAddDlc && selectedGame && (
+        <AddDlcModal
+          appId={(liveGame ?? selectedGame).id}
+          gameName={(liveGame ?? selectedGame).name}
+          onClose={() => setShowAddDlc(false)}
+        />
       )}
 
       {showAntivirus && <AntivirusExclusionModal onDone={() => setShowAntivirus(false)} />}

@@ -85,7 +85,7 @@ describe('HomeView game actions', () => {
     );
   });
 
-  it('keeps ADD DLCs disabled until an installed game is selected and opens AddDlcModal on click', async () => {
+  it('enables ADD DLCs for any selected game (including non-installed) and opens AddDlcModal on click', async () => {
     useLibraryGamesMock.mockReturnValue({
       games: [game(100, { name: 'Alpha', installed: false }), game(200, { name: 'Beta', installed: true })],
       isLoading: false,
@@ -94,20 +94,14 @@ describe('HomeView game actions', () => {
 
     expect(addDlcButton()).toBeDisabled();
 
-    // Non-installed game keeps ADD DLCs disabled.
+    // Selecting a non-installed game enables ADD DLCs so .lua edits work before install.
     const user = await selectGame('Alpha');
-    expect(addDlcButton()).toBeDisabled();
-
-    // Selecting an installed game enables ADD DLCs and opens the DLC modal directly.
-    await user.clear(screen.getByPlaceholderText('Search a Lua game...'));
-    await user.type(screen.getByPlaceholderText('Search a Lua game...'), 'Beta');
-    await user.click(await screen.findByRole('button', { name: /Beta/ }));
-
     expect(addDlcButton()).toBeEnabled();
+
     await user.click(addDlcButton());
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(await screen.findByRole('tab', { name: 'AetherDLL (.lua)' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'AetherDLL' })).toBeInTheDocument();
   });
 });
 
