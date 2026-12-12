@@ -237,6 +237,97 @@ pub(crate) fn discover_workshop_items(steam_path: &str) -> Vec<WorkshopTarget> {
     installed
 }
 
+/// Scans `<steam>/userdata/<uid>/ugc/<appid>_subscriptions.vdf` for subscribed
+/// Workshop IDs that Steam has not written into `appworkshop_<appid>.acf` yet.
+fn discover_early_subscriptions(steam_path: &str) -> Vec<(u32, u64)> {
+    let userdata_dir = PathBuf::from(steam_path).join("userdata");
+    let Ok(users) = std::fs::read_dir(userdata_dir) else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for user_entry in users.flatten() {
+        let ugc_dir = user_entry.path().join("ugc");
+        let Ok(entries) = std::fs::read_dir(ugc_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(app_id) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix("_subscriptions.vdf"))
+                .and_then(|id| id.parse::<u32>().ok())
+                .filter(|id| *id > 0)
+            else {
+                continue;
+            };
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for workshop_id in crate::steam::appworkshop::parse_subscriptions_vdf(&content) {
+                pairs.push((app_id, workshop_id));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// Resolves `hcontent_file` manifest GIDs for early `_subscriptions.vdf` items
+/// not already present in `discovered`. Best-effort: network errors return empty.
+async fn resolve_early_subscription_targets(
+    steam_path: &str,
+    discovered: &[WorkshopTarget],
+) -> Vec<WorkshopTarget> {
+    let known: std::collections::HashSet<u64> = discovered
+        .iter()
+        .map(|target| target.item.workshop_id)
+        .collect();
+    let pending: Vec<(u32, u64)> = discover_early_subscriptions(steam_path)
+        .into_iter()
+        .filter(|(_, workshop_id)| !known.contains(workshop_id))
+        .collect();
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let ids: Vec<u64> = pending.iter().map(|(_, id)| *id).collect();
+    let meta = match crate::steam::workshop_titles::fetch_published_file_meta(ids).await {
+        Ok(meta) => meta,
+        Err(error) => {
+            crate::desk_log_warn!(
+                "workshop",
+                "Early subscription metadata lookup failed: {}",
+                error
+            );
+            return Vec::new();
+        }
+    };
+    let mut resolved = Vec::new();
+    for (app_id, workshop_id) in pending {
+        if let Some(manifest_gid) = meta.get(&workshop_id).and_then(|entry| entry.manifest_gid) {
+            resolved.push(WorkshopTarget {
+                item: WorkshopItem {
+                    app_id,
+                    workshop_id,
+                    manifest_gid,
+                },
+                installed_manifest_gid: None,
+                subscription: true,
+                needs_download: true,
+            });
+        }
+    }
+    if !resolved.is_empty() {
+        crate::desk_log_info!(
+            "workshop",
+            "Resolved {} early Workshop subscriptions from Steam UGC VDF",
+            resolved.len()
+        );
+    }
+    resolved
+}
+
 /// `latest_manifest` wins only when Steam says it is newer than the installed
 /// manifest. Some ACFs omit the timestamps; in that case `NeedsDownload` is the
 /// only signal that Steam is waiting for a new manifest.
@@ -850,8 +941,12 @@ pub async fn sync_hubcap_workshop_manifests(
         return Err("Workshop sync cannot run because the Steam path is empty".to_string());
     }
     let steam_path = settings.steam_path;
-    let selection =
-        select_workshop_targets(discover_workshop_items(&steam_path), include_subscriptions);
+    let mut discovered = discover_workshop_items(&steam_path);
+    if include_subscriptions {
+        let early = resolve_early_subscription_targets(&steam_path, &discovered).await;
+        discovered.extend(early);
+    }
+    let selection = select_workshop_targets(discovered, include_subscriptions);
     crate::desk_log_info!(
         "workshop",
         "Workshop discovery complete installed={} subscriptions={}",

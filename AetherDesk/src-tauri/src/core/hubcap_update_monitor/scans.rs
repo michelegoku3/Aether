@@ -182,6 +182,32 @@ pub(super) fn scan_workshop_manifests(steam_path: &str) -> Option<String> {
             }
         }
     }
+    // Also fingerprint Steam's per-user `<appid>_subscriptions.vdf` files so
+    // newly subscribed Workshop items wake the monitor before Steam writes
+    // `appworkshop_<appid>.acf`.
+    let userdata_dir = PathBuf::from(steam_path).join("userdata");
+    if let Ok(users) = fs::read_dir(userdata_dir) {
+        for user_entry in users.flatten() {
+            let ugc_dir = user_entry.path().join("ugc");
+            let Ok(vdfs) = fs::read_dir(ugc_dir) else {
+                continue;
+            };
+            for vdf_entry in vdfs.flatten() {
+                let path = vdf_entry.path();
+                let is_subs = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.ends_with("_subscriptions.vdf"))
+                    .unwrap_or(false);
+                if !is_subs {
+                    continue;
+                }
+                if let Some(fingerprint) = file_fingerprint(&path) {
+                    files.push((path.to_string_lossy().into_owned(), fingerprint));
+                }
+            }
+        }
+    }
     if files.is_empty() {
         return None;
     }
@@ -240,4 +266,41 @@ pub(super) fn managed_update_candidates(
     candidates.sort_unstable();
     candidates.dedup();
     candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workshop_scan_reacts_to_subscriptions_vdf_changes() {
+        let root = std::env::temp_dir().join(format!(
+            "aether-scan-subs-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ugc_dir = root.join("userdata").join("12345").join("ugc");
+        fs::create_dir_all(&ugc_dir).unwrap();
+        let steam_path = root.to_string_lossy().into_owned();
+
+        assert_eq!(scan_workshop_manifests(&steam_path), None);
+
+        let vdf = ugc_dir.join("4000_subscriptions.vdf");
+        fs::write(&vdf, "\"subscribedfiles\"\n{\n}\n").unwrap();
+        let first = scan_workshop_manifests(&steam_path);
+        assert!(first.is_some());
+
+        fs::write(
+            &vdf,
+            "\"subscribedfiles\"\n{\n\t\"0\"\n\t{\n\t\t\"publishedfileid\"\t\t\"123456\"\n\t}\n}\n",
+        )
+        .unwrap();
+        let second = scan_workshop_manifests(&steam_path);
+        assert!(second.is_some());
+        assert_ne!(first, second);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

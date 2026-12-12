@@ -84,6 +84,37 @@ pub fn parse_workshop_acf(content: &str) -> Result<WorkshopAcf, String> {
     Ok(result)
 }
 
+/// Parses Steam's `userdata/<uid>/ugc/<appid>_subscriptions.vdf` and returns
+/// all positive `publishedfileid` entries (sorted, deduplicated).
+///
+/// Steam writes this file as soon as the user subscribes, before it populates
+/// `appworkshop_<appid>.acf`, allowing early pre-staging of manifests.
+pub fn parse_subscriptions_vdf(content: &str) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for line in content.lines() {
+        let mut tokens = line.split('"');
+        let _ = tokens.next();
+        let Some(key) = tokens.next() else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("publishedfileid") {
+            continue;
+        }
+        let _ = tokens.next();
+        let Some(val) = tokens.next() else {
+            continue;
+        };
+        if let Ok(id) = val.trim().parse::<u64>() {
+            if id > 0 {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// Lines inside the top-level `"<name>" { … }` block, excluding its braces.
 fn section_lines<'a>(content: &'a str, name: &str) -> Result<Option<Vec<&'a str>>, String> {
     let lines: Vec<&str> = content.lines().collect();
@@ -506,5 +537,32 @@ mod tests {
     fn missing_both_sections_is_an_error() {
         let content = "\"AppWorkshop\"\n{\n\t\"appid\"\t\t\"1\"\n}\n";
         assert!(parse_workshop_acf(content).is_err());
+    }
+
+    #[test]
+    fn parses_subscriptions_vdf_published_file_ids() {
+        let vdf = r#""subscribedfiles"
+{
+	"0"
+	{
+		"publishedfileid"		"3809288964"
+		"time_subscribed"		"1700000000"
+	}
+	"1"
+	{
+		"publishedfileid"		"2222222222"
+	}
+	"2"
+	{
+		"publishedfileid"		"3809288964"
+	}
+	"3"
+	{
+		"publishedfileid"		"0"
+	}
+}
+"#;
+        assert_eq!(parse_subscriptions_vdf(vdf), vec![2222222222, 3809288964]);
+        assert!(parse_subscriptions_vdf("").is_empty());
     }
 }
