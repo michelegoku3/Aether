@@ -20,6 +20,7 @@ import { useHubcapUsage } from './app/useHubcapUsage';
 import { useSteamRuntime } from './app/useSteamRuntime';
 import { useUnsavedNavigationGuard, useWindowCloseGuard } from './app/useUnsavedNavigationGuard';
 import { useUpdateCoordinator } from './app/useUpdateCoordinator';
+import { ToastViewport } from './ui/ToastViewport';
 
 /** Application composition root. Domain workflows live in focused app hooks. */
 export default function App() {
@@ -160,6 +161,8 @@ export default function App() {
             onClose={hubcapKey.dismiss}
           />
         )}
+
+        <ToastViewport />
       </div>
     </LibraryGamesProvider>
   );

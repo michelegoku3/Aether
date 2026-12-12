@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ChangeVersionModal from './ChangeVersionModal';
 import type { LuaManifestRow } from './SpecificVersionModal';
 import { invokeMock } from '../test/tauriMocks';
+import { ToastViewport } from '../ui/ToastViewport';
 
 const { useLibraryGamesMock, queryGameStateMock, invalidateGameStateMock } = vi.hoisted(() => ({
   useLibraryGamesMock: vi.fn(),
@@ -36,12 +37,15 @@ const renderModal = ({ onClose = vi.fn(), initialTab = 'auto', initialRows = [] 
     return null;
   });
   render(
-    <ChangeVersionModal
-      game={{ name: 'Half-Life', appId: String(APP_ID) }}
-      initialRows={initialRows}
-      initialTab={initialTab}
-      onClose={onClose}
-    />
+    <>
+      <ChangeVersionModal
+        game={{ name: 'Half-Life', appId: String(APP_ID) }}
+        initialRows={initialRows}
+        initialTab={initialTab}
+        onClose={onClose}
+      />
+      <ToastViewport />
+    </>
   );
 };
 

@@ -177,15 +177,7 @@ pub fn apply_antivirus_exclusion(app: tauri::AppHandle) -> Result<String, String
             "antivirus",
             "Successfully applied Windows Defender exclusions"
         );
-        let mut summary: Vec<String> = APP_PROCESS_EXCLUSIONS
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        summary.extend(folders.iter().map(|p| p.to_string_lossy().to_string()));
-        Ok(format!(
-            "Windows Defender exclusions added: {}",
-            summary.join(", ")
-        ))
+        Ok("Windows Defender exclusions added.".to_string())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         crate::desk_log_error!(

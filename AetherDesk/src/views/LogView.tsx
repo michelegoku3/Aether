@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useMemo, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useVisiblePolling } from '../hooks/useVisiblePolling';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 import { stableLineKeys } from './logKeys';
 
 const LEVEL_RANK: Record<string, number> = {
@@ -51,7 +52,6 @@ export const LogView = memo(function LogView({ active }: LogViewProps) {
   const [debouncedFilter, setDebouncedFilter] = useState('');
   const [logLevel, setLogLevel] = useState('trace');
   const [logSource, setLogSource] = useState<'desk' | 'dll' | 'uco2' | 'both'>('desk');
-  const [exportStatus, setExportStatus] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
 
@@ -111,11 +111,9 @@ export const LogView = memo(function LogView({ active }: LogViewProps) {
   const handleSaveBundle = async () => {
     try {
       const msg: string = await invoke('export_logs_bundle');
-      setExportStatus(msg);
-      setTimeout(() => setExportStatus(''), 5000);
+      toast.success(msg);
     } catch (err: unknown) {
-      setExportStatus(`Export failed: ${toErrorMessage(err)}`);
-      setTimeout(() => setExportStatus(''), 6000);
+      toast.error(`Export failed: ${toErrorMessage(err)}`);
     }
   };
 
@@ -149,11 +147,9 @@ export const LogView = memo(function LogView({ active }: LogViewProps) {
   const handleDownloadSource = async () => {
     try {
       const msg: string = await invoke('export_log_source', { source: logSource });
-      setExportStatus(msg);
-      setTimeout(() => setExportStatus(''), 5000);
+      toast.success(msg);
     } catch (err: unknown) {
-      setExportStatus(`Export failed: ${toErrorMessage(err)}`);
-      setTimeout(() => setExportStatus(''), 6000);
+      toast.error(`Export failed: ${toErrorMessage(err)}`);
     }
   };
 
@@ -175,12 +171,6 @@ export const LogView = memo(function LogView({ active }: LogViewProps) {
 
       {/* Separator line */}
       <div className="store-separator"></div>
-
-      {exportStatus && (
-        <div className="settings-alert info" style={{ padding: '8px 14px', fontSize: '12px' }}>
-          {exportStatus}
-        </div>
-      )}
 
       {/* Control bar */}
       <div

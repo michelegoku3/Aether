@@ -10,6 +10,7 @@ import type { SetPresenceDefaultModeArgs } from '../../types/online';
 import { useAppearanceSettings } from './useAppearanceSettings';
 import { useLuaToolsAuth } from './useLuaToolsAuth';
 import { useSteamPath } from './useSteamPath';
+import { toast } from '../../ui/toastStore';
 
 type StatusKind = 'info' | 'success' | 'error';
 
@@ -34,7 +35,6 @@ export function useSettingsController(params: Params) {
   const [showApiKey, setShowApiKey] = useState(false);
   const [showRyuuKey, setShowRyuuKey] = useState(false);
   const [showDepotBoxKey, setShowDepotBoxKey] = useState(false);
-  const [status, setStatus] = useState<{ text: string; type: StatusKind }>({ text: '', type: 'info' });
   const [settingsConflict, setSettingsConflict] = useState(false);
   const [settingsCorrupt, setSettingsCorrupt] = useState(false);
   const [showHubcapWarning, setShowHubcapWarning] = useState(false);
@@ -56,20 +56,13 @@ export function useSettingsController(params: Params) {
     presenceDefaultShowOnline !== presenceSavedRef.current ||
     manifestRestoreOnStartup !== manifestRestoreSavedRef.current;
 
-  const showStatusSeq = useRef(0);
   const hasBootstrappedRef = useRef(false);
   const showStatus = useCallback((text: string, type: StatusKind, options?: { persist?: boolean }) => {
-    const seq = (showStatusSeq.current += 1);
-    setStatus({ text, type });
     if (isSettingsConflict(text)) setSettingsConflict(true);
-    // Progress messages (`persist: true`) outlive the 6s expiry on purpose:
-    // a 10s key validation must stay on screen the whole time instead of
-    // going silent mid-operation. They are still replaced by the next
-    // showStatus call, and final messages still expire after 6s.
+    // In-flight progress messages (`persist: true`) are suppressed so toasts
+    // only appear once an operation finishes.
     if (options?.persist) return;
-    window.setTimeout(() => {
-      if (showStatusSeq.current === seq) setStatus({ text: '', type: 'info' });
-    }, 6000);
+    toast.show(text, type, { replaceKey: 'settings-status' });
   }, []);
 
   // The account list is read from loginusers.vdf, which Steam rewrites when a
@@ -447,7 +440,6 @@ export function useSettingsController(params: Params) {
     showDepotBoxKey,
     setShowDepotBoxKey,
     steamCheck: steamPath.checkStatus,
-    status,
     settingsConflict,
     settingsCorrupt,
     showHubcapWarning,

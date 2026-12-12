@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 import { resetTauriMocks } from './tauriMocks';
+import { toast } from '../ui/toastStore';
 
 vi.mock('@tauri-apps/api/core', async () => {
   const mocks = await import('./tauriMocks');
@@ -32,5 +33,6 @@ afterEach(() => {
   document.getElementById('aether-personal-wallpaper-style')?.remove();
   document.body.classList.remove('aether-wallpaper-enabled');
   resetTauriMocks();
+  toast.clear();
   vi.useRealTimers();
 });

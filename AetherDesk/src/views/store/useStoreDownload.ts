@@ -5,7 +5,7 @@ import { useLibraryGames } from '../../hooks/useLibraryGames';
 import { useModalDismiss } from '../../hooks/useModalDismiss';
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
 import type { LuaManifestRow } from '../../modals/SpecificVersionModal';
-import { emptyStatus, type StatusMessage } from '../../types/ui';
+import { toast } from '../../ui/toastStore';
 
 export type StoreDownloadSource = 'hubcap' | 'luatools' | 'ryuu' | 'depotbox';
 
@@ -31,7 +31,6 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const { loadInstalledGames } = useLibraryGames();
   const [selectedGame, setSelectedGame] = useState<StoreGameResult | null>(null);
   const [source, setSource] = useState<StoreDownloadSource>('hubcap');
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
   const [isDownloading, setIsDownloading] = useState(false);
   const [versionGame, setVersionGame] = useState<StoreGameResult | null>(null);
   const [manifestRows, setManifestRows] = useState<LuaManifestRow[]>([]);
@@ -51,7 +50,6 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
 
   const openDownload = useCallback(async (game: StoreGameResult) => {
     setSelectedGame(game);
-    setStatus(emptyStatus());
     setIsDownloading(false);
     sourceTouched.current = false;
     try {
@@ -80,23 +78,22 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     game: StoreGameResult,
     mode: 'latest' | 'specific'
   ): Promise<ProviderRequest | null> => {
-    setStatus({ text: 'Loading local configurations...', type: 'info' });
     const settings = await getSettings();
     const apiKey = apiKeyFor(source, settings);
     if (source === 'hubcap' && (!apiKey || apiKey.trim() === '')) {
-      setStatus({ text: 'Error: Please enter your Hubcap API Key in Settings first!', type: 'error' });
+      toast.error('Error: Please enter your Hubcap API Key in Settings first!');
       return null;
     }
     if (source === 'ryuu' && (!apiKey || apiKey.trim() === '')) {
-      setStatus({ text: 'Error: Please enter your Ryuu API Key in Settings first!', type: 'error' });
+      toast.error('Error: Please enter your Ryuu API Key in Settings first!');
       return null;
     }
     if (source === 'depotbox' && (!apiKey || apiKey.trim() === '')) {
-      setStatus({ text: 'Error: Please enter your DepotBox API Key in Settings first!', type: 'error' });
+      toast.error('Error: Please enter your DepotBox API Key in Settings first!');
       return null;
     }
     if (!settings.steam_path?.trim()) {
-      setStatus({ text: 'Error: Please specify the Steam path in Settings first!', type: 'error' });
+      toast.error('Error: Please specify the Steam path in Settings first!');
       return null;
     }
 
@@ -126,25 +123,20 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const downloadLatest = async () => {
     if (!selectedGame) return;
     setIsDownloading(true);
-    setStatus({ text: 'Initializing pipeline...', type: 'info' });
     try {
       const request = await providerRequest(selectedGame, 'latest');
       if (!request) {
         setIsDownloading(false);
         return;
       }
-      setStatus({ text: `Connecting to source ${source.toUpperCase()}...`, type: 'info' });
       const result = await invoke<string>(request.command, request.args);
       loadInstalledGames();
-      setStatus({ text: result, type: 'success' });
       setIsDownloading(false);
+      setSelectedGame(null);
+      toast.success(result);
       onRefreshUsage?.();
-      window.setTimeout(() => {
-        setSelectedGame(null);
-        setStatus(emptyStatus());
-      }, 3000);
     } catch (error) {
-      setStatus({ text: `Download failed: ${error}`, type: 'error' });
+      toast.error(`Download failed: ${error}`);
       setIsDownloading(false);
     }
   };
@@ -152,7 +144,6 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const downloadSpecific = async () => {
     if (!selectedGame) return;
     setIsDownloading(true);
-    setStatus({ text: 'Downloading Lua and preparing version table...', type: 'info' });
     try {
       const request = await providerRequest(selectedGame, 'specific');
       if (!request) {
@@ -164,11 +155,10 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       setManifestRows((rows || []).map((row) => ({ ...row, manifestInput: '' })));
       setVersionGame(selectedGame);
       setSelectedGame(null);
-      setStatus(emptyStatus());
       setIsDownloading(false);
       onRefreshUsage?.();
     } catch (error) {
-      setStatus({ text: `Specific version setup failed: ${error}`, type: 'error' });
+      toast.error(`Specific version setup failed: ${error}`);
       setIsDownloading(false);
     }
   };
@@ -181,7 +171,6 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   return {
     selectedGame,
     source,
-    status,
     isDownloading,
     versionGame,
     manifestRows,

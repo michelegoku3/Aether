@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emptyStatus, StatusMessage } from '../types/ui';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 interface AntivirusExclusionModalProps {
   /**
@@ -29,7 +29,6 @@ interface AntivirusExclusionModalProps {
  */
 export const AntivirusExclusionModal = ({ onDone }: AntivirusExclusionModalProps) => {
   const [isApplying, setIsApplying] = useState(false);
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
 
   // ESC / outside click close without confirming (like the X): onDone(false)
   // does not persist the flag, so the popup will reappear next time.
@@ -38,13 +37,12 @@ export const AntivirusExclusionModal = ({ onDone }: AntivirusExclusionModalProps
 
   const handleApply = async () => {
     setIsApplying(true);
-    setStatus({ text: 'Adding exclusions for AetherDesk and Steam libraries...', type: 'info' });
     try {
       const message: string = await invoke('apply_antivirus_exclusion');
-      setStatus({ text: message, type: 'success' });
+      toast.success(message);
       onDone(true);
     } catch (err: unknown) {
-      setStatus({ text: `Could not add the exclusion automatically: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Could not add the exclusion automatically: ${toErrorMessage(err)}`);
     } finally {
       setIsApplying(false);
     }
@@ -83,8 +81,6 @@ export const AntivirusExclusionModal = ({ onDone }: AntivirusExclusionModalProps
             Defender as false positives — which may silently delete them or break your games. To prevent this,
             AetherDesk and all your Steam library folders should be added to Defender's exclusion list.
           </p>
-
-          {status.text && <div className={`settings-alert ${status.type} settings-alert--compact`}>{status.text}</div>}
 
           <div className="av-modal-actions">
             <button className="panel-btn" onClick={handleApply} disabled={isApplying}>

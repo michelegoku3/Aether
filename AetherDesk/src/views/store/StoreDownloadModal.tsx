@@ -1,12 +1,9 @@
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
-import type { StatusMessage } from '../../types/ui';
-import { StatusAlert } from '../../ui/StatusAlert';
 import type { StoreDownloadSource } from './useStoreDownload';
 
 interface StoreDownloadModalProps {
   game: StoreGameResult;
   source: StoreDownloadSource;
-  status: StatusMessage;
   isDownloading: boolean;
   onSourceChange: (source: StoreDownloadSource) => void;
   onDownloadLatest: () => void;
@@ -17,7 +14,6 @@ interface StoreDownloadModalProps {
 export function StoreDownloadModal({
   game,
   source,
-  status,
   isDownloading,
   onSourceChange,
   onDownloadLatest,
@@ -42,7 +38,6 @@ export function StoreDownloadModal({
         </div>
         <div className="modal-separator"></div>
         <div className="modal-body">
-          <StatusAlert status={status} className="settings-alert--compact" />
           <div className="source-box">
             <span className="source-label">Source:</span>
             <div className="source-buttons-row">

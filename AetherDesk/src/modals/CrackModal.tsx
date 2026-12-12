@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emptyStatus, StatusMessage } from '../types/ui';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 // The game a crack is being applied to. `name` and `appId` are enough for the
 // popup; all heavy work happens in the Rust backend.
@@ -26,13 +26,9 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [isApplying, setIsApplying] = useState(false);
   const [vnPatchMode, setVnPatchMode] = useState(false);
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
-
-  const showStatus = (text: string, type: StatusMessage['type']) => setStatus({ text, type });
 
   const addFiles = (paths: string[]) => {
     setSelectedFiles((prev) => [...prev, ...paths]);
-    setStatus(emptyStatus());
   };
 
   // Click on the drop zone → native OS file picker.
@@ -43,7 +39,7 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
       });
       if (paths.length > 0) addFiles(paths);
     } catch (err: unknown) {
-      showStatus(`Failed to open file picker: ${toErrorMessage(err)}`, 'error');
+      toast.error(`Failed to open file picker: ${toErrorMessage(err)}`);
     }
   };
 
@@ -53,23 +49,21 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
   const clearFiles = () => {
     setSelectedFiles([]);
     setVnPatchMode(false);
-    setStatus(emptyStatus());
   };
 
   const handleApply = async () => {
     if (selectedFiles.length === 0) return;
 
     setIsApplying(true);
-    showStatus('Applying crack...', 'info');
     try {
       const message: string = await invoke('apply_crack', {
         appId: Number(game.appId),
         crackFiles: selectedFiles,
         vnPatchMode: vnPatchMode,
       });
-      showStatus(message, 'success');
+      toast.success(message);
     } catch (err: unknown) {
-      showStatus(`${toErrorMessage(err)}`, 'error');
+      toast.error(`${toErrorMessage(err)}`);
     } finally {
       setIsApplying(false);
     }
@@ -99,8 +93,6 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
         <div className="modal-separator"></div>
 
         <div className="modal-body">
-          {status.text && <div className={`settings-alert ${status.type} settings-alert--compact`}>{status.text}</div>}
-
           <div
             className={`crack-drop-zone ${fileNames.length > 0 ? 'has-file' : ''}`}
             role="button"

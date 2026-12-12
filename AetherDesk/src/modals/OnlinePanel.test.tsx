@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OnlinePanel } from './OnlinePanel';
 import type { LibraryActionGame } from './LibraryGameActionsModal';
 import { invokeMock } from '../test/tauriMocks';
+import { ToastViewport } from '../ui/ToastViewport';
 
 const CONFIRM_TEXT =
   'No recovery journal found. AetherDesk can remove the known UCOnline2 files, but some legitimate game files may also be removed. You can easily restore them by verifying the game file integrity.\n\nContinue?';
@@ -122,14 +123,19 @@ describe('OnlinePanel enable warnings', () => {
           throw new Error(`unexpected command ${cmd}`);
       }
     });
-    render(<OnlinePanel game={game} onClose={vi.fn()} />);
+    render(
+      <>
+        <OnlinePanel game={game} onClose={vi.fn()} />
+        <ToastViewport />
+      </>
+    );
 
     await user.click(await screen.findByRole('button', { name: 'Enable' }));
 
     const warning = await screen.findByText(/presence configuration incomplete/);
-    // The result sits above the scrollable body so it is always visible.
-    expect(warning.closest('.op-body')).toBeNull();
-    // The deployment succeeded: the panel reports it and adds the warning.
+    // The result is rendered in the global top-center toast viewport.
+    expect(warning.closest('.toast-item--warning')).not.toBeNull();
+    // The deployment succeeded: the toast reports it and adds the warning.
     expect(screen.getByText(/Online enabled\./)).toBeInTheDocument();
   });
 });

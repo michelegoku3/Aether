@@ -8,6 +8,7 @@ import { ModalShell } from '../ui/ModalShell';
 import { StatusAlert } from '../ui/StatusAlert';
 import { StatusMessage } from '../types/ui';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 export type DepotHostSkipReason = 'wrongOs' | 'wrongArch' | 'wrongCpu' | 'steamDeckOnly' | 'wrongRealm' | 'lowViolence';
 
@@ -194,7 +195,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
     try {
       await invoke('open_steamdb_depots', { appId: Number(game.appId) });
     } catch (err: unknown) {
-      setStatus({ text: `Failed to open SteamDB: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Failed to open SteamDB: ${toErrorMessage(err)}`);
     }
   };
 
@@ -203,17 +204,13 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       return;
     }
     setIsApplying(true);
-    setStatus({ text: 'Applying Lua manifest edits...', type: 'info' });
 
     try {
       // Watchdog: the edit command is synchronous and fast on the backend.
       // If it does not settle, stop the spinner and show a real message
       // instead of loading forever.
       armWatchdog(() => {
-        setStatus({
-          text: 'The edit is taking longer than expected. Check the Logs view for details.',
-          type: 'error',
-        });
+        toast.error('The edit is taking longer than expected. Check the Logs view for details.');
         setIsApplying(false);
       }, 30_000);
 
@@ -232,14 +229,11 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       // invalidation is delayed; the provider coalesces duplicate requests.
       loadInstalledGames();
       clearWatchdog();
-
-      // Successful apply is the user's confirmation. Close immediately to avoid
-      // forcing a second click on X. If opened from Library, the parent Modify
-      // popup remains mounted and becomes visible again.
+      toast.success('Manifest edits applied.');
       onClose();
     } catch (err: unknown) {
       clearWatchdog();
-      setStatus({ text: `Failed to apply specific version edits: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Failed to apply specific version edits: ${toErrorMessage(err)}`);
     } finally {
       clearWatchdog();
       setIsApplying(false);

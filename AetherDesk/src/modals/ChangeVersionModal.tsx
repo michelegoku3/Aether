@@ -7,8 +7,7 @@ import { useWatchdog } from '../hooks/useWatchdog';
 import { useLibraryGames } from '../hooks/useLibraryGames';
 import { useVersioningProgress } from '../hooks/useVersioningProgress';
 import { RefreshIcon } from '../ui/icons';
-import { StatusAlert } from '../ui/StatusAlert';
-import { emptyStatus, StatusMessage } from '../types/ui';
+import { toast } from '../ui/toastStore';
 import { formatDateDDMMYYYY } from '../util/dates';
 import { ManualVersionEditor, LuaManifestRow, SpecificVersionGame } from './SpecificVersionModal';
 
@@ -122,9 +121,6 @@ interface AutoBuildsTabProps {
 
 const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
   const [buildIdInput, setBuildIdInput] = useState('');
-  const [report, setReport] = useState<ApplyVersionReport | null>(null);
-  const [appliedBuildId, setAppliedBuildId] = useState(0);
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
   const [isApplying, setIsApplying] = useState(false);
   const { builds, savedIds, loading, error, reload, toggleSaved } = useGameBuilds(appId);
   const [onlySaved, setOnlySaved] = useState(false);
@@ -137,26 +133,13 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
 
   useModalDismiss(onClose, isApplying);
 
-  // The success toast is transient: give the user a moment to read it, then
-  // dismiss it on its own (same behaviour as the other green status alerts).
-  React.useEffect(() => {
-    if (!report) return;
-    const timer = window.setTimeout(() => {
-      setReport(null);
-      setAppliedBuildId(0);
-    }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [report]);
-
-  // A refused bookmark comes back from the hook in `error`: report it in the
-  // modal's own status line, the channel every other action of this tab uses.
+  // A refused bookmark or failed builds load comes back from the hook in `error`.
   React.useEffect(() => {
     if (error) {
-      setStatus({ text: error, type: 'error' });
-      return;
+      toast.error(error, { replaceKey: 'version-builds-error' });
+    } else {
+      toast.dismiss('version-builds-error');
     }
-    // The failure is over (a reload or a new attempt): drop its message.
-    setStatus((current) => (current.type === 'error' ? emptyStatus() : current));
   }, [error]);
 
   const visibleBuilds = useMemo(() => {
@@ -173,19 +156,16 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
     if (isApplying) return;
     const buildId = parseBuildId(buildIdInput);
     if (!buildId) {
-      setStatus({ text: 'Enter a valid Build ID first.', type: 'error' });
+      toast.error('Enter a valid Build ID first.');
       return;
     }
     setIsApplying(true);
-    setReport(null);
-    setStatus({ text: '', type: 'info' });
 
     try {
       armWatchdog(() => {
-        setStatus({
-          text: 'This is taking longer than expected. The operation continues in the background — check the Logs view for details.',
-          type: 'error',
-        });
+        toast.error(
+          'This is taking longer than expected. The operation continues in the background — check the Logs view for details.'
+        );
         setIsApplying(false);
       }, 90_000);
 
@@ -199,11 +179,10 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
       // The backend emits an invalidation as well; ask the shared cache to
       // rescan now so the Auto flow never depends on event delivery timing.
       loadInstalledGames();
-      setReport(result);
-      setAppliedBuildId(buildId);
+      toast.success(`Build ${buildId} applied: ${result.appliedPins} manifest pin(s) written.`);
     } catch (err: unknown) {
       clearWatchdog();
-      setStatus({ text: toErrorMessage(err), type: 'error' });
+      toast.error(toErrorMessage(err));
     } finally {
       clearWatchdog();
       setIsApplying(false);
@@ -217,15 +196,12 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
       // Manual editor.
       await invoke('open_steamdb_patchnotes', { appId });
     } catch (err: unknown) {
-      setStatus({ text: `Failed to open SteamDB: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Failed to open SteamDB: ${toErrorMessage(err)}`);
     }
   };
 
   const handleToggleSaved = async (build: BuildInfo) => {
     setSavingId(build.buildId);
-    // A new attempt starts clean: the refusal of the previous one is reported
-    // again by the effect above when the backend refuses again.
-    setStatus(emptyStatus());
     // `toggleSaved` never rejects: a refusal comes back in the hook's `error`.
     await toggleSaved(build);
     setSavingId(null);
@@ -280,8 +256,6 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
         </button>
       </div>
 
-      <StatusAlert status={status} className="settings-alert--compact" />
-
       {/* Live progress bar — driven by versioning://progress events. */}
       {isApplying && liveProgress && (
         <div className="version-progress" role="status" aria-live="polite">
@@ -329,7 +303,7 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
               </div>
               <button
                 className="panel-btn version-build-use"
-                disabled={isApplying || report !== null}
+                disabled={isApplying}
                 onClick={() => {
                   setBuildIdInput(String(build.buildId));
                 }}
@@ -338,18 +312,6 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
               </button>
             </div>
           ))}
-        </div>
-      )}
-
-      {report && (
-        <div className="version-report">
-          <StatusAlert
-            status={{
-              text: `Build ${appliedBuildId} applied: ${report.appliedPins} manifest pin(s) written.`,
-              type: 'success',
-            }}
-            className="settings-alert--compact"
-          />
         </div>
       )}
 

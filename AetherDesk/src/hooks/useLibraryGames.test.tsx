@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { CACHE_CLEARED_EVENT } from '../constants/library';
 import { emitTauriEvent, invokeMock, listenMock, mockInvokeCommands } from '../test/tauriMocks';
 import { LibraryGamesProvider, useLibraryGames, type InstalledGame } from './useLibraryGames';
+import { getToastsSnapshot } from '../ui/toastStore';
 
 const game = (id: number): InstalledGame => ({
   id,
@@ -56,7 +57,8 @@ describe('LibraryGamesProvider', () => {
     const { result } = renderProvider();
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.status.type).toBe('error');
+    const toasts = getToastsSnapshot();
+    expect(toasts[toasts.length - 1]?.type).toBe('error');
     expect(warmCalls()).toHaveLength(0);
   });
 

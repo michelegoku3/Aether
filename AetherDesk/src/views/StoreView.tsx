@@ -88,7 +88,6 @@ export const StoreView = memo(function StoreView({
         <StoreDownloadModal
           game={download.selectedGame}
           source={download.source}
-          status={download.status}
           isDownloading={download.isDownloading}
           onSourceChange={download.setSource}
           onDownloadLatest={() => void download.downloadLatest()}

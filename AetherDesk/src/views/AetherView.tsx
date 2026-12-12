@@ -7,6 +7,7 @@ import { useDeskUpdateProgress } from '../hooks/useDeskUpdateProgress';
 import { DllStatusInfo } from '../types/ui';
 import type { SteamKillConsentArgs } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 interface AetherViewProps {
   isUpdateAvailable: boolean;
@@ -56,7 +57,6 @@ export const AetherView = memo(function AetherView({
   dllStatus,
   onDllStatusChange,
 }: AetherViewProps) {
-  const [statusMsg, setStatusMsg] = useState({ text: '', type: 'info' as StatusTone });
   const [isProcessing, setIsProcessing] = useState(false);
   const [uninstallStep, setUninstallStep] = useState<UninstallStep | null>(null);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
@@ -74,8 +74,7 @@ export const AetherView = memo(function AetherView({
   const busyRef = useRef(false);
 
   const showStatus = useCallback((text: string, type: StatusTone) => {
-    setStatusMsg({ text, type });
-    setTimeout(() => setStatusMsg({ text: '', type: 'info' }), 6000);
+    toast.show(text, type, { replaceKey: 'aether-op' });
   }, []);
 
   const formatVersion = (value: string) => {
@@ -104,7 +103,6 @@ export const AetherView = memo(function AetherView({
   const handleInstallDeskUpdate = async () => {
     setIsProcessing(true);
     setIsDeskUpdating(true);
-    showStatus('Preparing AetherDesk portable update...', 'info');
 
     try {
       const result: string = await invoke('install_aether_desk_update');
@@ -155,18 +153,11 @@ export const AetherView = memo(function AetherView({
    * `deleteUserData` controls whether AetherData is deleted or kept in place.
    */
   const finishUninstall = async (deleteUserData: boolean) => {
-    showStatus(
-      deleteUserData
-        ? 'Removing AetherDesk and user data...'
-        : 'Removing verified AetherDesk files (keeping AetherData in place)...',
-      'info'
-    );
     await invoke('uninstall_aether_desk', { deleteUserData });
   };
 
   /** Optional Reset Path, then real folder uninstall. */
   const cleanSteamThenUninstall = async (deleteUserData: boolean, allowSteamKill: boolean) => {
-    showStatus('Resetting the Steam path, then uninstalling AetherDesk...', 'info');
     try {
       // The backend commands resolve the Steam path from settings: only the
       // reset call remains here. It already deletes steam.cfg (one of the
@@ -202,7 +193,6 @@ export const AetherView = memo(function AetherView({
     if (isProcessing) return;
     setIsProcessing(true);
     setIsDeskUpdating(true);
-    showStatus('Restoring the stable AetherDesk build...', 'info');
     try {
       const result: string = await invoke('restore_stable_desk');
       showStatus(result, 'success');
@@ -272,7 +262,6 @@ export const AetherView = memo(function AetherView({
   // and keeps uninstalling, mirroring "No, just uninstall".
 
   const installDll = async (allowSteamKill: boolean) => {
-    showStatus('Fetching latest release from GitHub...', 'info');
     const args: SteamKillConsentArgs = { allowSteamKill };
 
     try {
@@ -285,7 +274,6 @@ export const AetherView = memo(function AetherView({
   };
 
   const uninstallDll = async (allowSteamKill: boolean) => {
-    showStatus('Removing AetherDLL binaries...', 'info');
     const args: SteamKillConsentArgs = { allowSteamKill };
 
     try {
@@ -298,7 +286,6 @@ export const AetherView = memo(function AetherView({
   };
 
   const resetSteamPath = async (allowSteamKill: boolean) => {
-    showStatus('Resetting configurations... Removing custom plugins and update blocks.', 'info');
     const args: SteamKillConsentArgs = { allowSteamKill };
     try {
       // `reset_aether_steam_path` removes every Aether-created file, steam.cfg
@@ -313,7 +300,6 @@ export const AetherView = memo(function AetherView({
 
   const setSteamUpdateBlock = async (blocked: boolean, allowSteamKill: boolean) => {
     const args: SteamKillConsentArgs = { allowSteamKill };
-    showStatus(blocked ? 'Blocking Steam updates...' : 'Unblocking Steam updates...', 'info');
     try {
       const msg = await invoke<string>(blocked ? 'block_steam_updates' : 'unblock_steam_updates', args);
       showStatus(msg, 'success');
@@ -433,7 +419,7 @@ export const AetherView = memo(function AetherView({
     <div className="aether-view">
       <h1 className="aether-title">AETHER</h1>
 
-      {deskUpdateLine ? (
+      {deskUpdateLine && (
         <div className="version-progress aether-update-progress">
           <div className="version-progress-label" id="aether-desk-update-label">
             {deskUpdateLine}
@@ -450,15 +436,6 @@ export const AetherView = memo(function AetherView({
             <div className="version-progress-fill" style={{ width: `${deskUpdateProgress?.progress ?? 0}%` }} />
           </div>
         </div>
-      ) : (
-        statusMsg.text && (
-          <div
-            className={`settings-alert ${statusMsg.type} settings-alert--compact`}
-            style={{ width: '460px', textAlign: 'center' }}
-          >
-            {statusMsg.text}
-          </div>
-        )
       )}
 
       {/* SECTION 1: AetherDesk */}

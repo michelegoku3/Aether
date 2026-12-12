@@ -1,11 +1,9 @@
-export type StatusType = 'info' | 'success' | 'error';
+export type StatusType = 'info' | 'success' | 'warning' | 'error';
 
 export interface StatusMessage {
   text: string;
   type: StatusType;
 }
-
-export const emptyStatus = (): StatusMessage => ({ text: '', type: 'info' });
 
 /**
  * AetherDLL install/version state, shared App → MainContent → AetherView.

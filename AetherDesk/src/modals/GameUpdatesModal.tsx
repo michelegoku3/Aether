@@ -37,17 +37,11 @@ interface BulkProgress {
  */
 export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUpdatesModalProps) => {
   const [busy, setBusy] = useState<BulkProgress | null>(null);
-  const [result, setResult] = useState<string | null>(null);
 
   const runBulk = async (enabled: boolean) => {
     if (busy || games.length === 0) return;
     const action = enabled ? 'unblock' : 'block';
     setBusy({ action, done: 0, total: games.length });
-    setResult(null);
-    onStatus(
-      enabled ? `Enabling updates for ${games.length} games...` : `Disabling updates for ${games.length} games...`,
-      'info'
-    );
     const failed: string[] = [];
     let ok = 0;
     for (let i = 0; i < games.length; i++) {
@@ -72,7 +66,6 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
       failed.length === 0
         ? `${verb} for ${ok} of ${games.length} games.`
         : `${verb} for ${ok} of ${games.length} games. Failed: ${failed.join(', ')}.`;
-    setResult(summary);
     onStatus(summary, failed.length === 0 ? 'success' : 'error');
   };
 
@@ -105,7 +98,6 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
           {busy.action === 'block' ? 'Blocking' : 'Unblocking'} updates… {busy.done}/{busy.total}
         </p>
       )}
-      {!busy && result && <p className="uninstall-modal-copy">{result}</p>}
 
       <div className="uninstall-modal-actions">
         <button

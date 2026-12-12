@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { emptyStatus, type StatusMessage } from '../types/ui';
+import { toast } from '../ui/toastStore';
 import { CACHE_CLEARED_EVENT, LUA_LIBRARY_EVENT, type LuaLibraryChange } from '../constants/library';
 
 /** Why one `setManifestid` line cannot be used (mirrors the Rust enum). */
@@ -78,8 +78,6 @@ interface LibraryGamesContextValue {
   isLoading: boolean;
   /** True while a later refresh preserves the last successful game list. */
   isRefreshing: boolean;
-  status: StatusMessage;
-  setStatus: (status: StatusMessage) => void;
   /** Same canonical backend scan used by the Library Refresh button. */
   loadInstalledGames: () => void;
   /**
@@ -111,7 +109,6 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
   const [games, setGames] = useState<InstalledGame[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
 
   const mountedRef = useRef(true);
   const hasCompletedInitialScanRef = useRef(false);
@@ -176,11 +173,6 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
       } else {
         setIsRefreshing(true);
       }
-      // Automatic filesystem/store invalidations must not clear status feedback
-      // from an action the user just performed. Explicit Refresh starts clean.
-      if (origin === 'manual') {
-        setStatus(emptyStatus());
-      }
     }
 
     void invoke<InstalledGame[]>('get_installed_library_games')
@@ -211,7 +203,7 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
         if (!mountedRef.current || requestRevision !== requestRevisionRef.current) return;
         const message = `Failed to scan Steam library: ${String(error)}`;
         if (origin === 'manual' || !hasCompletedInitialScanRef.current) {
-          setStatus({ text: message, type: 'error' });
+          toast.error(message, { replaceKey: 'library-scan' });
         } else {
           // Keep the last valid list fully usable after a background error.
           console.warn('[library] background refresh failed:', error);
@@ -356,8 +348,6 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
     games,
     isLoading,
     isRefreshing,
-    status,
-    setStatus,
     loadInstalledGames: () => scheduleRefresh('manual'),
     queryGameState,
     invalidateGameState,

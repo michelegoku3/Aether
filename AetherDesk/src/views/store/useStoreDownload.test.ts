@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
 import { invokeMock, mockInvokeCommands } from '../../test/tauriMocks';
 import { useStoreDownload } from './useStoreDownload';
+import { getToastsSnapshot } from '../../ui/toastStore';
 
 const { loadInstalledGames } = vi.hoisted(() => ({ loadInstalledGames: vi.fn() }));
 vi.mock('../../hooks/useLibraryGames', () => ({
@@ -114,13 +115,13 @@ describe('useStoreDownload', () => {
 
     await act(() => result.current.downloadLatest());
 
-    expect(result.current.status.text).toMatch(/Hubcap API Key/i);
+    const toasts = getToastsSnapshot();
+    expect(toasts[toasts.length - 1]?.text).toMatch(/Hubcap API Key/i);
     expect(result.current.isDownloading).toBe(false);
     expect(loadInstalledGames).not.toHaveBeenCalled();
   });
 
   it('downloads latest with the provider-specific command and refreshes consumers', async () => {
-    vi.useFakeTimers();
     const onRefreshUsage = vi.fn().mockResolvedValue(undefined);
     mockInvokeCommands({
       get_settings: configuredSettings,
@@ -138,11 +139,8 @@ describe('useStoreDownload', () => {
     });
     expect(loadInstalledGames).toHaveBeenCalledOnce();
     expect(onRefreshUsage).toHaveBeenCalledOnce();
-    expect(result.current.status).toEqual({ text: 'Installed successfully', type: 'success' });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
-    });
+    const toasts = getToastsSnapshot();
+    expect(toasts[toasts.length - 1]).toMatchObject({ text: 'Installed successfully', type: 'success' });
     expect(result.current.selectedGame).toBeNull();
   });
 

@@ -225,10 +225,8 @@ fn apply_outcome(
         }
     }
 
-    let mut msg = format!(
-        "{prefix}: {applied} file(s) ({replaced} replaced). Files: {}",
-        files.join(", ")
-    );
+    let file_word = if applied == 1 { "file" } else { "files" };
+    let mut msg = format!("{prefix} ({applied} {file_word}, {replaced} replaced).");
     if !failures.is_empty() {
         msg.push_str(" Failed: ");
         msg.push_str(&failures.join("; "));
@@ -236,7 +234,7 @@ fn apply_outcome(
     Ok(cap_message(msg))
 }
 
-/// Bound the message length: a crack with hundreds of files must not produce a
+/// Bound the message length: a crack with many failures must not produce a
 /// payload the UI has to render in full.
 fn cap_message(mut msg: String) -> String {
     const MAX: usize = 500;
@@ -271,13 +269,33 @@ mod tests {
     }
 
     #[test]
+    fn success_reports_counts_without_listing_filenames() {
+        let single = vec!["steam_api64.dll".to_string()];
+        assert_eq!(
+            apply_outcome("Crack applied", 1, 1, &single, &[]),
+            Ok("Crack applied (1 file, 1 replaced).".to_string())
+        );
+
+        let multiple = vec![
+            "a.dll".to_string(),
+            "b.dll".to_string(),
+            "c.exe".to_string(),
+        ];
+        assert_eq!(
+            apply_outcome("Saved crack re-applied", 3, 2, &multiple, &[]),
+            Ok("Saved crack re-applied (3 files, 2 replaced).".to_string())
+        );
+    }
+
+    #[test]
     fn partial_success_keeps_the_message_and_appends_the_failure() {
         let files = vec!["a.dll".to_string(), "b.dll".to_string()];
         let failures = vec!["Patch installer failed: ciao.exe: boom".to_string()];
 
         let outcome = apply_outcome("Crack applied", 2, 1, &files, &failures).unwrap();
 
-        assert!(outcome.starts_with("Crack applied: 2 file(s) (1 replaced). Files: a.dll, b.dll"));
+        assert!(outcome.starts_with("Crack applied (2 files, 1 replaced)."));
+        assert!(!outcome.contains("a.dll"));
         assert!(outcome.contains("Failed: Patch installer failed: ciao.exe: boom"));
     }
 

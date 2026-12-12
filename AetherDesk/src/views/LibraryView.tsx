@@ -9,7 +9,7 @@ import { WorkshopReportModal } from '../modals/WorkshopReportModal';
 import { preloadGameCovers } from '../ui/GameCover';
 import { toErrorMessage } from '../util/errors';
 import { GameCard, type GameCardAction } from '../ui/GameCard';
-import { StatusAlert } from '../ui/StatusAlert';
+import { toast } from '../ui/toastStore';
 import { ArrowUpThickIcon, CloseIcon, HourglassIcon, PlayIcon, RefreshIcon, WrenchIcon } from '../ui/icons';
 import { useLibraryGames, InstalledGame } from '../hooks/useLibraryGames';
 import { useLibraryInstallFilter } from '../hooks/useLibraryInstallFilter';
@@ -35,7 +35,7 @@ export const LibraryView = memo(function LibraryView({
   alternativeCardsOpacity,
   alternativeCardsFade,
 }: LibraryViewProps) {
-  const { games, isLoading, isRefreshing, status, setStatus, loadInstalledGames, queryGameState } = useLibraryGames();
+  const { games, isLoading, isRefreshing, loadInstalledGames, queryGameState } = useLibraryGames();
   const [searchQuery, setSearchQuery] = useState('');
 
   const {
@@ -65,9 +65,9 @@ export const LibraryView = memo(function LibraryView({
     error: string | null;
   } | null>(null);
 
-  const showStatus = (text: string, type: StatusType) => {
-    setStatus({ text, type });
-  };
+  const showStatus = useCallback((text: string, type: StatusType) => {
+    toast.show(text, type);
+  }, []);
 
   useEffect(() => {
     if (!active || filteredGames.length === 0) return;
@@ -85,10 +85,7 @@ export const LibraryView = memo(function LibraryView({
     try {
       await cycleFilter();
     } catch (err: unknown) {
-      setStatus({
-        text: `Unable to save library filter: ${toErrorMessage(err)}`,
-        type: 'error',
-      });
+      toast.error(`Unable to save library filter: ${toErrorMessage(err)}`);
     }
   };
 
@@ -111,7 +108,6 @@ export const LibraryView = memo(function LibraryView({
   // is `queryGameState` (already useCallback in the provider).
   const handleOpenVersionEditor = useCallback(
     async (game: InstalledGame) => {
-      setStatus({ text: '', type: 'info' });
       const appId = Number(game.appId);
 
       // The shared provider cache covers the "close and re-open the editor"
@@ -122,10 +118,7 @@ export const LibraryView = memo(function LibraryView({
         setManifestRows(prepareManifestRows(rows));
         setVersionGame(game);
       } catch (err: unknown) {
-        setStatus({
-          text: `Unable to open version editor for ${game.name}: ${toErrorMessage(err)}`,
-          type: 'error',
-        });
+        toast.error(`Unable to open version editor for ${game.name}: ${toErrorMessage(err)}`);
       }
     },
     [queryGameState]
@@ -153,8 +146,6 @@ export const LibraryView = memo(function LibraryView({
       </div>
 
       <div className="store-separator"></div>
-
-      <StatusAlert status={status} />
 
       <div className="library-toolbar">
         <span className="library-count">{countLabel}</span>

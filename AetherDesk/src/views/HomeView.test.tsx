@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomeView } from './HomeView';
 import { mockInvokeCommands } from '../test/tauriMocks';
 import { INITIAL_SUGGEST_ITEMS, SUGGEST_ITEMS_STEP } from '../ui/SearchSuggest';
+import { ToastViewport } from '../ui/ToastViewport';
 import type { InstalledGame } from '../hooks/useLibraryGames';
 
 const { useLibraryGamesMock } = vi.hoisted(() => ({ useLibraryGamesMock: vi.fn() }));
@@ -43,7 +44,12 @@ describe('HomeView game actions', () => {
   });
 
   it('leaves Apply Crack tooltip-free and reports the requirement only on click', async () => {
-    render(<HomeView />);
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
 
     const user = await selectGame('Alpha');
 

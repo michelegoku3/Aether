@@ -19,15 +19,7 @@ const renderModal = (isDownloading = false) => {
     onDownloadSpecific: vi.fn(),
     onClose: vi.fn(),
   };
-  const view = render(
-    <StoreDownloadModal
-      game={game}
-      source="hubcap"
-      status={{ text: '', type: 'info' }}
-      isDownloading={isDownloading}
-      {...callbacks}
-    />
-  );
+  const view = render(<StoreDownloadModal game={game} source="hubcap" isDownloading={isDownloading} {...callbacks} />);
   return { ...view, ...callbacks };
 };
 

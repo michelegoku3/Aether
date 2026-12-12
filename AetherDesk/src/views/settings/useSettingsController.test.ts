@@ -4,6 +4,12 @@ import type { AppSettings } from '../../hooks/useSettings';
 import { invokeMock, mockInvokeCommands } from '../../test/tauriMocks';
 import type { SettingsGuard } from './types';
 import { useSettingsController } from './useSettingsController';
+import { DEFAULT_TOAST_DURATIONS, TOAST_EXIT_MS, getToastsSnapshot } from '../../ui/toastStore';
+
+const latestToast = () => {
+  const toasts = getToastsSnapshot();
+  return toasts[toasts.length - 1] ?? { text: '', type: 'info' };
+};
 
 const settings: AppSettings = {
   hubcap_api_key: '',
@@ -168,7 +174,7 @@ describe('useSettingsController', () => {
     );
     expect(params.onRefreshUsage).toHaveBeenLastCalledWith('', undefined, { quiet: false });
     expect(params.onRefreshCustomCss).toHaveBeenCalled();
-    expect(result.current.status.type).toBe('success');
+    expect(latestToast().type).toBe('success');
     expect(params.guardRef.current?.isDirty()).toBe(false);
   });
 
@@ -425,7 +431,7 @@ describe('useSettingsController', () => {
     expect(params.onRefreshUsage).toHaveBeenLastCalledWith('smm_good', undefined, {
       quiet: false,
     });
-    expect(result.current.status.type).toBe('success');
+    expect(latestToast().type).toBe('success');
   });
 
   it('keeps an inactive api key but saves the rest', async () => {
@@ -446,8 +452,8 @@ describe('useSettingsController', () => {
 
     expect(success).toBe(true);
     expect(result.current.form.apiKey).toBe('smm_bad');
-    expect(result.current.status.type).toBe('error');
-    expect(result.current.status.text).toContain('not active');
+    expect(latestToast().type).toBe('error');
+    expect(latestToast().text).toContain('not active');
     expect(invokeMock).toHaveBeenCalledWith(
       'save_settings',
       expect.objectContaining({
@@ -477,7 +483,7 @@ describe('useSettingsController', () => {
     });
 
     expect(success).toBe(true);
-    expect(result.current.status.text).toContain('could not be validated');
+    expect(latestToast().text).toContain('could not be validated');
   });
 
   it('blocks enabling updates without a valid key', async () => {
@@ -555,7 +561,7 @@ describe('useSettingsController', () => {
       await result.current.changeDownloadUpdates(true);
     });
     expect(result.current.form.downloadGamesWithUpdatesOn).toBe(true);
-    expect(result.current.status.type).toBe('success');
+    expect(latestToast().type).toBe('success');
   });
 
   it('changeDownloadUpdates warns on invalid keys and validation errors', async () => {
@@ -583,7 +589,7 @@ describe('useSettingsController', () => {
       await result.current.reset();
     });
 
-    expect(result.current.status.type).toBe('success');
+    expect(latestToast().type).toBe('success');
     expect(invokeMock).toHaveBeenCalledWith('reset_settings_to_defaults');
   });
 
@@ -620,7 +626,7 @@ describe('useSettingsController', () => {
       await result.current.reloadSaved();
     });
 
-    expect(result.current.status.type).toBe('info');
+    expect(latestToast().type).toBe('info');
   });
 
   it('reloadSaved reports backend failures', async () => {
@@ -636,7 +642,7 @@ describe('useSettingsController', () => {
       await result.current.reloadSaved();
     });
 
-    expect(result.current.status.type).toBe('error');
+    expect(latestToast().type).toBe('error');
   });
 
   it('persistAppearance saves the appearance patch', async () => {
@@ -716,7 +722,7 @@ describe('useSettingsController', () => {
       await result.current.save();
     });
 
-    expect(result.current.status.type).toBe('error');
+    expect(latestToast().type).toBe('error');
     expect(invokeMock.mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
   });
 
@@ -734,7 +740,7 @@ describe('useSettingsController', () => {
       await result.current.save();
     });
 
-    expect(result.current.status.type).toBe('error');
+    expect(latestToast().type).toBe('error');
     expect(invokeMock.mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
   });
 
@@ -753,7 +759,7 @@ describe('useSettingsController', () => {
       await result.current.save();
     });
 
-    expect(result.current.status.text).toContain('Invalid App ID');
+    expect(latestToast().text).toContain('Invalid App ID');
     expect(invokeMock.mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
   });
 
@@ -812,11 +818,11 @@ describe('useSettingsController', () => {
     vi.useFakeTimers();
     try {
       act(() => result.current.showStatus('hello', 'info'));
-      expect(result.current.status.text).toBe('hello');
+      expect(latestToast().text).toBe('hello');
       act(() => {
-        vi.advanceTimersByTime(6000);
+        vi.advanceTimersByTime(DEFAULT_TOAST_DURATIONS.info + TOAST_EXIT_MS);
       });
-      expect(result.current.status.text).toBe('');
+      expect(getToastsSnapshot()).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
@@ -859,21 +865,21 @@ describe('useSettingsController', () => {
 
     vi.useFakeTimers();
     try {
-      act(() => result.current.showStatus('Validating...', 'info'));
+      act(() => result.current.showStatus('First message', 'info'));
       act(() => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(DEFAULT_TOAST_DURATIONS.info - 500);
       });
       // A newer message replaces the first one before its timer fires.
-      act(() => result.current.showStatus('Saving...', 'info'));
+      act(() => result.current.showStatus('Second message', 'info'));
       act(() => {
-        vi.advanceTimersByTime(2000);
+        vi.advanceTimersByTime(1000);
       });
-      // The first timer fired here: the live message must survive it.
-      expect(result.current.status.text).toBe('Saving...');
+      // The first timer would have fired here: the live message must survive it.
+      expect(latestToast().text).toBe('Second message');
       act(() => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(DEFAULT_TOAST_DURATIONS.info + TOAST_EXIT_MS);
       });
-      expect(result.current.status.text).toBe('');
+      expect(getToastsSnapshot()).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
@@ -899,7 +905,7 @@ describe('useSettingsController', () => {
     expect(settingsReads()).toBe(1);
   });
 
-  it('a persistent progress message outlives its own expiry', async () => {
+  it('suppresses in-flight persist progress messages and shows completion toasts', async () => {
     mockInvokeCommands(commandDefaults());
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));
@@ -908,18 +914,14 @@ describe('useSettingsController', () => {
     vi.useFakeTimers();
     try {
       act(() => result.current.showStatus('Validating...', 'info', { persist: true }));
-      // Past the normal 6s expiry: a long validation must stay visible.
-      act(() => {
-        vi.advanceTimersByTime(10000);
-      });
-      expect(result.current.status.text).toBe('Validating...');
-      // ...until the next message replaces it, which then expires normally.
+      expect(getToastsSnapshot()).toHaveLength(0);
+      // Completion message appears and expires normally.
       act(() => result.current.showStatus('done', 'success'));
-      expect(result.current.status.text).toBe('done');
+      expect(latestToast().text).toBe('done');
       act(() => {
-        vi.advanceTimersByTime(6000);
+        vi.advanceTimersByTime(DEFAULT_TOAST_DURATIONS.success + TOAST_EXIT_MS);
       });
-      expect(result.current.status.text).toBe('');
+      expect(getToastsSnapshot()).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }

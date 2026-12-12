@@ -9,6 +9,7 @@ import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import type { ExternalToolStatus } from '../types/externalTools';
 import { SearchSuggest, moveSuggestIndex } from '../ui/SearchSuggest';
+import { toast } from '../ui/toastStore';
 import { filterAndSortGames } from '../util/search';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
@@ -27,8 +28,6 @@ interface SteamlessRunResult {
   stderrTail: string;
 }
 
-type HomeStatus = { text: string; type: 'info' | 'success' | 'error' };
-
 export const HomeView = memo(function HomeView() {
   const { games, isLoading } = useLibraryGames();
   const [query, setQuery] = useState('');
@@ -41,7 +40,6 @@ export const HomeView = memo(function HomeView() {
   const liveGame = resolveLiveGame(games, selectedGame);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeResultIndex, setActiveResultIndex] = useState<number | null>(null);
-  const [status, setStatus] = useState<HomeStatus>({ text: '', type: 'info' });
   const [isSteamlessRunning, setIsSteamlessRunning] = useState(false);
   // Drop-zone Apply Crack modal target.
   const [crackTarget, setCrackTarget] = useState<CrackTargetGame | null>(null);
@@ -62,7 +60,7 @@ export const HomeView = memo(function HomeView() {
     // the message names the requirement instead of failing deep in the
     // pipeline. A game Steam is still writing is not ready yet either.
     if (!liveGame?.installed) {
-      setStatus({ text: 'Apply Crack requires the selected game to be installed locally.', type: 'error' });
+      toast.error('Apply Crack requires the selected game to be installed locally.');
       return;
     }
     try {
@@ -129,7 +127,6 @@ export const HomeView = memo(function HomeView() {
     setQuery(game.name);
     setIsSearchOpen(false);
     setActiveResultIndex(null);
-    setStatus({ text: '', type: 'info' });
   };
 
   const selectActiveResult = () => {
@@ -146,7 +143,7 @@ export const HomeView = memo(function HomeView() {
 
   const openResource = async (site: HomeResource) => {
     if (!selectedGame) {
-      setStatus({ text: 'Select a Lua game first.', type: 'error' });
+      toast.error('Select a Lua game first.');
       return;
     }
 
@@ -155,15 +152,13 @@ export const HomeView = memo(function HomeView() {
         site,
         gameName: selectedGame.name,
       });
-      setStatus({ text: '', type: 'info' });
     } catch (err: unknown) {
-      setStatus({ text: `Failed to open external resource: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Failed to open external resource: ${toErrorMessage(err)}`);
     }
   };
 
   const executeSteamless = async (gameId: number) => {
     setIsSteamlessRunning(true);
-    setStatus({ text: 'Select the game executable to run Steamless...', type: 'info' });
 
     try {
       const result: SteamlessRunResult = await invoke('pick_and_run_steamless', {
@@ -171,16 +166,12 @@ export const HomeView = memo(function HomeView() {
       });
 
       if (result.cancelled) {
-        setStatus({ text: '', type: 'info' });
         return;
       }
 
-      setStatus({
-        text: result.message,
-        type: result.success ? 'success' : 'error',
-      });
+      toast.show(result.message, result.success ? 'success' : 'error');
     } catch (err: unknown) {
-      setStatus({ text: `Steamless failed: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Steamless failed: ${toErrorMessage(err)}`);
     } finally {
       setIsSteamlessRunning(false);
     }
@@ -188,12 +179,12 @@ export const HomeView = memo(function HomeView() {
 
   const runSteamless = async () => {
     if (!liveGame) {
-      setStatus({ text: 'Select a Lua game first.', type: 'error' });
+      toast.error('Select a Lua game first.');
       return;
     }
 
     if (!liveGame.installed || !liveGame.gamePath) {
-      setStatus({ text: 'Steamless requires the selected game to be installed locally.', type: 'error' });
+      toast.error('Steamless requires the selected game to be installed locally.');
       return;
     }
 
@@ -206,7 +197,7 @@ export const HomeView = memo(function HomeView() {
         return;
       }
     } catch (err: unknown) {
-      setStatus({ text: `Failed to check Steamless status: ${toErrorMessage(err)}`, type: 'error' });
+      toast.error(`Failed to check Steamless status: ${toErrorMessage(err)}`);
       return;
     }
 
@@ -230,7 +221,6 @@ export const HomeView = memo(function HomeView() {
               setSelectedGame(null);
               setIsSearchOpen(true);
               setActiveResultIndex(null);
-              setStatus({ text: '', type: 'info' });
             }}
             onKeyDown={(event) => {
               if (event.key === 'ArrowDown') {
@@ -267,7 +257,6 @@ export const HomeView = memo(function HomeView() {
                 setSelectedGame(null);
                 setIsSearchOpen(false);
                 setActiveResultIndex(null);
-                setStatus({ text: '', type: 'info' });
               }}
             >
               &times;
@@ -296,7 +285,7 @@ export const HomeView = memo(function HomeView() {
           disabled={!hasSelectedGame}
           onClick={() => {
             if (!hasSelectedGame) {
-              setStatus({ text: 'Select a Lua game first.', type: 'error' });
+              toast.error('Select a Lua game first.');
               return;
             }
             setShowFindCrack(true);
@@ -331,8 +320,6 @@ export const HomeView = memo(function HomeView() {
         </button>
       </div>
 
-      {status.text && <div className={`home-status ${status.type}`}>{status.text}</div>}
-
       {showFindCrack && (
         <FindCrackModal
           onClose={() => setShowFindCrack(false)}
@@ -352,13 +339,13 @@ export const HomeView = memo(function HomeView() {
           game={savedCrackTarget}
           onReapplied={(message) => {
             setSavedCrackTarget(null);
-            setStatus({ text: message, type: 'success' });
+            toast.success(message);
           }}
           onDeclined={(cleanupMessage) => {
             const target = savedCrackTarget;
             setSavedCrackTarget(null);
             if (cleanupMessage) {
-              setStatus({ text: cleanupMessage, type: 'info' });
+              toast.info(cleanupMessage);
             }
             setCrackTarget(target);
           }}

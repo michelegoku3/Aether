@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ModalShell } from '../ui/ModalShell';
 import type { CrackTargetGame } from './CrackModal';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 export interface SavedCrackModalProps {
   game: CrackTargetGame;
@@ -26,25 +27,22 @@ export interface SavedCrackModalProps {
  */
 export const SavedCrackModal = ({ game, onReapplied, onDeclined, onCancel }: SavedCrackModalProps) => {
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState('');
 
   const handleYes = async () => {
     setIsBusy(true);
-    setError('');
     try {
       const message: string = await invoke('reapply_saved_crack', {
         appId: Number(game.appId),
       });
       onReapplied(message);
     } catch (err: unknown) {
-      setError(toErrorMessage(err));
+      toast.error(toErrorMessage(err));
       setIsBusy(false);
     }
   };
 
   const handleNo = async () => {
     setIsBusy(true);
-    setError('');
     try {
       const message: string = await invoke('remove_applied_crack', {
         appId: Number(game.appId),
@@ -71,8 +69,6 @@ export const SavedCrackModal = ({ game, onReapplied, onDeclined, onCancel }: Sav
         Do you want to apply the saved crack from your Aether backup? Choosing No removes the crack currently in the
         game folder and opens the usual file drop dialog.
       </p>
-
-      {error && <div className="settings-alert error settings-alert--compact">{error}</div>}
 
       <div className="uninstall-modal-actions">
         <button type="button" className="uninstall-btn uninstall-btn-primary" onClick={handleYes} disabled={isBusy}>

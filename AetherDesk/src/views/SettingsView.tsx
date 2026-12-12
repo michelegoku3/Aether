@@ -44,7 +44,6 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
         </p>
       </div>
       <div className="settings-separator"></div>
-      {c.status.text && <div className={`settings-alert ${c.status.type}`}>{c.status.text}</div>}
       {c.settingsConflict && (
         <div className="settings-alert error">
           Settings changed elsewhere. Your unsaved edits have not been overwritten.

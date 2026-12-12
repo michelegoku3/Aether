@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emptyStatus, StatusMessage } from '../types/ui';
 import { AntivirusExclusionModal } from './AntivirusExclusionModal';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 import { useLibraryGames } from '../hooks/useLibraryGames';
 import { toErrorMessage } from '../util/errors';
+import { toast } from '../ui/toastStore';
 
 // Optional target game for backwards compatibility. When omitted, the modal
 // operates in Bulk Mode (recursive search for any .lua and .manifest).
@@ -32,10 +32,7 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [isInstalling, setIsInstalling] = useState(false);
   const [showAntivirus, setShowAntivirus] = useState(false);
-  const [status, setStatus] = useState<StatusMessage>(emptyStatus());
   const { loadInstalledGames } = useLibraryGames();
-
-  const showStatus = (text: string, type: StatusMessage['type']) => setStatus({ text, type });
 
   const addFiles = (paths: string[]) => {
     setSelectedFiles((prev) => {
@@ -45,7 +42,6 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
       }
       return Array.from(set);
     });
-    setStatus(emptyStatus());
   };
 
   // Click on the drop zone → native OS file/folder picker.
@@ -56,7 +52,7 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
       });
       if (paths && paths.length > 0) addFiles(paths);
     } catch (err: unknown) {
-      showStatus(`Failed to open file picker: ${toErrorMessage(err)}`, 'error');
+      toast.error(`Failed to open file picker: ${toErrorMessage(err)}`);
     }
   };
 
@@ -65,7 +61,6 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
 
   const clearFiles = () => {
     setSelectedFiles([]);
-    setStatus(emptyStatus());
   };
 
   const handleInstall = async () => {
@@ -85,7 +80,6 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
 
   const doInstall = async () => {
     setIsInstalling(true);
-    showStatus('Scanning and importing .lua and .manifest files into Steam...', 'info');
     try {
       let message: string;
       if (game) {
@@ -104,15 +98,14 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
       // changes. This direct UI path starts the shared canonical scan at once.
       loadInstalledGames();
       const hasBuildWarning = message.includes('Warning:');
-      showStatus(message, hasBuildWarning ? 'info' : 'success');
-
-      if (!hasBuildWarning) {
-        setTimeout(() => {
-          onInstalled?.();
-        }, 3000);
+      if (hasBuildWarning) {
+        toast.warning(message);
+      } else {
+        toast.success(message);
+        onInstalled?.();
       }
     } catch (err: unknown) {
-      showStatus(`${toErrorMessage(err)}`, 'error');
+      toast.error(`${toErrorMessage(err)}`);
     } finally {
       setIsInstalling(false);
     }
@@ -152,8 +145,6 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
         <div className="modal-separator"></div>
 
         <div className="modal-body">
-          {status.text && <div className={`settings-alert ${status.type} settings-alert--compact`}>{status.text}</div>}
-
           <div
             className={`crack-drop-zone ${fileNames.length > 0 ? 'has-file' : ''}`}
             role="button"

@@ -11,6 +11,7 @@ import { OnlineConfigSection } from './online/OnlineConfigSection';
 import { CleanupModal } from './CleanupModal';
 import { ExternalToolInstallModal } from './ExternalToolInstallModal';
 import type { ExternalToolStatus } from '../types/externalTools';
+import { toast } from '../ui/toastStore';
 
 // Re-export all online domain types for backwards compatibility with any callers
 export * from '../types/online';
@@ -26,10 +27,6 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
   const [request, setRequest] = useState<OnlineEnableRequest>(() => emptyRequest(Number(game.appId) || 0));
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{
-    text: string;
-    kind: 'info' | 'success' | 'error';
-  } | null>(null);
   // Journal-less Disable: confirmation text, then the verify-integrity warning.
   const [cleanupConfirm, setCleanupConfirm] = useState<string | null>(null);
   const [cleanupWarning, setCleanupWarning] = useState<string | null>(null);
@@ -57,7 +54,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         return next;
       });
     } catch (err) {
-      setMessage({ text: `Plan unavailable: ${err}`, kind: 'error' });
+      toast.error(`Plan unavailable: ${err}`);
     } finally {
       setLoading(false);
     }
@@ -75,7 +72,6 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
 
   const executeEnable = async () => {
     setBusy(true);
-    setMessage({ text: 'Enabling...', kind: 'info' });
     try {
       const result = await invoke<OnlineActionResult>('enable_online', {
         appId: Number(game.appId),
@@ -83,13 +79,11 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       });
       // A presence-config failure happens after the files are deployed: it is
       // a warning on a successful enable, not an error that invites a retry.
-      setMessage({
-        text: result.warning ? `${result.message} ${result.warning}` : result.message,
-        kind: result.success ? (result.warning ? 'info' : 'success') : 'error',
-      });
+      const text = result.warning ? `${result.message} ${result.warning}` : result.message;
+      toast.show(text, result.success ? (result.warning ? 'warning' : 'success') : 'error');
       await refresh();
     } catch (err) {
-      setMessage({ text: `Enable failed: ${toErrorMessage(err)}`, kind: 'error' });
+      toast.error(`Enable failed: ${toErrorMessage(err)}`);
     } finally {
       setBusy(false);
     }
@@ -105,7 +99,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         return;
       }
     } catch (err) {
-      setMessage({ text: `Failed to check UCOnline2 status: ${toErrorMessage(err)}`, kind: 'error' });
+      toast.error(`Failed to check UCOnline2 status: ${toErrorMessage(err)}`);
       return;
     }
     await executeEnable();
@@ -113,7 +107,6 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
 
   const runDisable = async (confirmCleanup: boolean) => {
     setBusy(true);
-    if (!confirmCleanup) setMessage({ text: 'Disabling...', kind: 'info' });
     try {
       const result = await invoke<OnlineActionResult>('disable_online', {
         appId: Number(game.appId),
@@ -122,14 +115,13 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       if (result.confirmationRequired) {
         // Not an error: the journal is gone, so ask before deleting anything.
         setCleanupConfirm(result.message);
-        setMessage(null);
         return;
       }
       if (result.warning) setCleanupWarning(result.warning);
-      setMessage({ text: result.message, kind: result.success ? 'success' : 'error' });
+      toast.show(result.message, result.success ? 'success' : 'error');
       await refresh();
     } catch (err) {
-      setMessage({ text: `Disable failed: ${toErrorMessage(err)}`, kind: 'error' });
+      toast.error(`Disable failed: ${toErrorMessage(err)}`);
     } finally {
       setBusy(false);
     }
@@ -150,9 +142,8 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
     try {
       await invoke('clear_online_preferences', { appId });
       setRequest(emptyRequest(appId));
-      setMessage(null);
     } catch (err) {
-      setMessage({ text: `Reset failed: ${err}`, kind: 'error' });
+      toast.error(`Reset failed: ${err}`);
     }
   };
 
@@ -160,7 +151,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
     try {
       await openInFileManager(folder);
     } catch (err) {
-      setMessage({ text: `Could not open the folder: ${err}`, kind: 'error' });
+      toast.error(`Could not open the folder: ${err}`);
     }
   };
 
@@ -185,17 +176,6 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
               ×
             </button>
           </div>
-
-          {/* Result message: above the scrollable body so an action taken from
-              the footer is always visible, even when the body is scrolled. */}
-          {message && (
-            <div
-              className={`op-box op-message op-message--top op-message--${message.kind}`}
-              role={message.kind === 'error' ? 'alert' : 'status'}
-            >
-              {message.text}
-            </div>
-          )}
 
           <div className="op-body">
             {loading ? (

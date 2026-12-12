@@ -2201,33 +2201,6 @@ body {
   cursor: not-allowed;
 }
 
-.home-status {
-  width: 460px;
-  padding: 10px 15px;
-  border-radius: 8px;
-  font-size: 12px;
-  text-align: center;
-  border: 1px solid transparent;
-}
-
-.home-status.info {
-  background-color: rgba(var(--color-cyan-rgb), 0.08);
-  border-color: rgba(var(--color-cyan-rgb), 0.25);
-  color: var(--color-cyan);
-}
-
-.home-status.success {
-  background-color: rgba(var(--color-installed-green-rgb), 0.08);
-  border-color: rgba(var(--color-installed-green-rgb), 0.25);
-  color: var(--color-installed-green);
-}
-
-.home-status.error {
-  background-color: rgba(var(--color-danger-rgb), 0.08);
-  border-color: rgba(var(--color-danger-rgb), 0.25);
-  color: var(--color-danger);
-}
-
 /* ==========================================
    Apply Crack modal
    ========================================== */
@@ -4274,24 +4247,6 @@ body {
   color: var(--color-warning);
 }
 
-.op-message--info {
-  color: var(--color-text);
-}
-
-/* The result notice sits between the header and the scrollable body, so it
-   keeps the body's horizontal inset without being scrolled away. */
-.op-message--top {
-  margin: 12px 20px 0;
-}
-
-.op-message--success {
-  color: var(--color-success);
-}
-
-.op-message--error {
-  color: var(--color-danger);
-}
-
 .op-footer {
   display: flex;
   gap: 10px;
@@ -4895,4 +4850,160 @@ body {
   box-sizing: border-box;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* Top-center notification stack (mobile banner style). Sits above modals (999),
+   search dropdowns (1000), and the screenshot lightbox (1200). */
+.toast-viewport {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(460px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: fit-content;
+  min-width: 260px;
+  max-width: 100%;
+  padding: 10px 12px 10px 12px;
+  border-radius: 14px;
+  background: rgba(23, 23, 27, 0.94);
+  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.25);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  animation: toastSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.toast-item--exiting {
+  pointer-events: none;
+  animation: toastSlideOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.toast-icon {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.toast-item--success {
+  border-color: rgba(var(--color-installed-green-rgb), 0.38);
+}
+
+.toast-item--success .toast-icon {
+  background: rgba(var(--color-installed-green-rgb), 0.16);
+  color: var(--color-installed-green);
+}
+
+.toast-item--error {
+  border-color: rgba(var(--color-danger-rgb), 0.42);
+}
+
+.toast-item--error .toast-icon {
+  background: rgba(var(--color-danger-rgb), 0.16);
+  color: var(--color-danger);
+}
+
+.toast-item--warning {
+  border-color: rgba(var(--color-installing-amber-rgb), 0.4);
+}
+
+.toast-item--warning .toast-icon {
+  background: rgba(var(--color-installing-amber-rgb), 0.16);
+  color: var(--color-warning);
+}
+
+.toast-item--info {
+  border-color: rgba(var(--color-cyan-rgb), 0.38);
+}
+
+.toast-item--info .toast-icon {
+  background: rgba(var(--color-cyan-rgb), 0.16);
+  color: var(--color-cyan);
+}
+
+.toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--text-strong);
+}
+
+.toast-close {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.toast-close:hover {
+  background: var(--overlay-soft);
+  color: var(--text-strong);
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlideOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-item,
+  .toast-item--exiting {
+    animation-duration: 0.01ms;
+  }
 }

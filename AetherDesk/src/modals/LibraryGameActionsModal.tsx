@@ -249,7 +249,6 @@ export const LibraryGameActionsModal = ({
     setIsBusy(true);
     const nextEnabled = !updatesEnabled;
     try {
-      onStatus(nextEnabled ? 'Enabling updates for this game...' : 'Disabling updates for this game...', 'info');
       const result: string = await invoke('set_lua_game_updates_enabled', {
         appId: Number(game.appId),
         enabled: nextEnabled,
@@ -273,7 +272,6 @@ export const LibraryGameActionsModal = ({
   const handleRepairManifests = async () => {
     setIsBusy(true);
     try {
-      onStatus('Repairing manifests for this game...', 'info');
       // Local-first on the backend: backup/config hits are restored into
       // depotcache first; only genuinely absent manifests use the Hubcap key.
       const report = await invoke<GameManifestSyncReport>('sync_hubcap_game_manifest', {
@@ -292,7 +290,6 @@ export const LibraryGameActionsModal = ({
   const handleDownloadBundle = async () => {
     setIsBusy(true);
     try {
-      onStatus("Collecting this game's Lua and pinned manifests...", 'info');
       // The backend resolves the game's Lua and each pin locally first and,
       // for anything absent, through the same Hubcap path as Repair manifests.
       const report = await invoke<GameBundleExportReport>('export_game_bundle', {
@@ -311,7 +308,6 @@ export const LibraryGameActionsModal = ({
   const performRemove = async () => {
     setIsBusy(true);
     try {
-      onStatus('Removing Lua from Aether library...', 'info');
       const result: string = await invoke('remove_lua_game_from_library', {
         appId: Number(game.appId),
       });
