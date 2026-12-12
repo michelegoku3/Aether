@@ -200,6 +200,7 @@ fn main() {
             commands::settings::validate_hubcap_key,
             commands::settings::get_hubcap_usage,
             commands::settings::get_luatools_auth_status,
+            commands::settings::get_luatools_usage,
             commands::settings::sign_in_luatools,
             commands::settings::cancel_luatools_sign_in,
             commands::settings::sign_in_luatools_with_code,

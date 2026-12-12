@@ -17,8 +17,8 @@ use tokio::sync::oneshot;
 use crate::core::paths::LocalAppPaths;
 use crate::providers::http;
 
-const SUPABASE_URL: &str = "https://db.lua.tools";
-const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE3NzYwMzkzNzYsImV4cCI6MTg5MzQ1NjAwMCwicm9sZSI6ImFub24iLCJpc3MiOiJzdXBhYmFzZSJ9.f_-K38u3odjltP-g_67FVmG32Vg-_-k-lNBvIaVUVBM";
+pub(crate) const SUPABASE_URL: &str = "https://db.lua.tools";
+pub(crate) const SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE3NzYwMzkzNzYsImV4cCI6MTg5MzQ1NjAwMCwicm9sZSI6ImFub24iLCJpc3MiOiJzdXBhYmFzZSJ9.f_-K38u3odjltP-g_67FVmG32Vg-_-k-lNBvIaVUVBM";
 const CALLBACK_PORT: u16 = 53789;
 // GoTrue accepts a loopback IP literal without consulting the redirect
 // allowlist (RFC 8252), so the state can ride in the redirect query even when

@@ -1,6 +1,6 @@
 import React from 'react';
 import { EyeIcon, EyeOffIcon } from '../../ui/icons';
-import type { LuaToolsAuthStatus } from './types';
+import type { LuaToolsAuthStatus, LuaToolsUsage } from './types';
 
 interface SettingsProvidersSectionProps {
   hubcapUsage: { usage: number; limit: number; hasKey: boolean; active: boolean | null; reason?: string };
@@ -19,6 +19,7 @@ interface SettingsProvidersSectionProps {
   showDepotBoxKey: boolean;
   setShowDepotBoxKey: (v: boolean | ((prev: boolean) => boolean)) => void;
   luaToolsAuth: LuaToolsAuthStatus;
+  luaToolsUsage?: LuaToolsUsage | null;
   isLuaToolsAuthBusy: boolean;
   isLuaToolsOAuthBusy: boolean;
   onLuaToolsSignOut: () => Promise<void>;
@@ -43,6 +44,7 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
   showDepotBoxKey,
   setShowDepotBoxKey,
   luaToolsAuth,
+  luaToolsUsage = null,
   isLuaToolsAuthBusy,
   isLuaToolsOAuthBusy,
   onLuaToolsSignOut,
@@ -174,7 +176,13 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
           <p className="settings-desc">
             Log in to your lua.tools account to download from its available manifest sources.
           </p>
-          {luaToolsAuth.signedIn && <span className="settings-provider-badge">25/day</span>}
+          {luaToolsAuth.signedIn && (
+            <span className="settings-provider-badge">
+              {luaToolsUsage?.signedIn
+                ? `${luaToolsUsage.isSupporter ? '★ ' : ''}${luaToolsUsage.usage}/${luaToolsUsage.limit}`
+                : '25/day'}
+            </span>
+          )}
         </div>
         <div className="settings-toggle-row settings-toggle-row--flush">
           <span className="settings-toggle-text">

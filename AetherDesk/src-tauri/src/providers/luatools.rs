@@ -1,18 +1,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 use crate::manifest::identity::verify_manifest_bytes;
 use crate::manifest::package::{ManifestPackage, ManifestPackageExtractor, ManifestPackageFile};
 use crate::manifest::pins::DepotManifestPin;
 use crate::manifest::resolver::manifest_file_name;
 use crate::providers::http;
-use crate::providers::luatools_auth::LuaToolsAuth;
+use crate::providers::luatools_auth::{LuaToolsAuth, SUPABASE_ANON_KEY, SUPABASE_URL};
 
 const API_BASE_URL: &str = "https://lua.tools";
 const DIRECT_CHECK_APIS_URL: &str = "http://167.235.229.108/check_apis";
 const DIRECT_CHECK_USER_AGENT: &str = "secretgoonpoon";
 const SOURCE_CHECK_TIMEOUT_SECONDS: u64 = 30;
+const USAGE_TIMEOUT_SECONDS: u64 = 10;
+pub const DAILY_DOWNLOAD_LIMIT: u32 = 25;
 const PUBLIC_MANIFEST_BASE_URL: &str = "https://manifest.luastools.xyz/m";
 const PUBLIC_MANIFEST_TIMEOUT_SECONDS: u64 = 15;
 const DOWNLOAD_TIMEOUT_SECONDS: u64 = 5 * 60;
@@ -77,6 +81,58 @@ pub async fn fetch_public_manifest(
 pub struct LuaToolsClient {
     auth: Arc<LuaToolsAuth>,
     client: reqwest::Client,
+}
+
+/// Live daily download usage and supporter tier for the signed-in LuaTools account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsUsage {
+    pub signed_in: bool,
+    pub usage: u32,
+    pub limit: u32,
+    pub is_supporter: bool,
+}
+
+impl LuaToolsUsage {
+    pub fn signed_out() -> Self {
+        Self {
+            signed_in: false,
+            usage: 0,
+            limit: DAILY_DOWNLOAD_LIMIT,
+            is_supporter: false,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SupporterStatusResponse {
+    #[serde(default)]
+    is_supporter: bool,
+}
+
+/// Formats the UTC midnight boundary (`YYYY-MM-DDT00:00:00Z`) for `unix_secs`
+/// using Howard Hinnant's civil-from-days algorithm (no external chrono crate).
+pub(crate) fn today_utc_iso_start(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T00:00:00Z")
+}
+
+/// Parses the total row count from PostgREST's `Content-Range` header
+/// (e.g. `"0-3/4"` -> `Some(4)`, `"*/0"` -> `Some(0)`).
+pub(crate) fn parse_content_range_total(header: &str) -> Option<u32> {
+    let (_, total) = header.split_once('/')?;
+    total.trim().parse::<u32>().ok()
 }
 
 /// Outcome of [`LuaToolsClient::complete_manifests`].
@@ -348,6 +404,82 @@ impl LuaToolsClient {
         completion
     }
 
+    /// Fetches today's UTC download count (`user_downloads` via PostgREST
+    /// `HEAD` with `Prefer: count=exact`) and supporter status in parallel.
+    pub async fn fetch_usage(&self) -> Result<LuaToolsUsage, String> {
+        let Ok(access_token) = self.auth.valid_access_token().await else {
+            return Ok(LuaToolsUsage::signed_out());
+        };
+        let (usage_res, supporter_res) = tokio::join!(
+            self.fetch_daily_download_count(&access_token),
+            self.fetch_supporter_status(&access_token),
+        );
+        let usage = usage_res?;
+        let is_supporter = supporter_res.unwrap_or(false);
+        Ok(LuaToolsUsage {
+            signed_in: true,
+            usage,
+            limit: DAILY_DOWNLOAD_LIMIT,
+            is_supporter,
+        })
+    }
+
+    async fn fetch_daily_download_count(&self, access_token: &str) -> Result<u32, String> {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let today_utc = today_utc_iso_start(now_secs);
+        let response = self
+            .client
+            .head(format!("{SUPABASE_URL}/rest/v1/user_downloads"))
+            .header("apikey", SUPABASE_ANON_KEY)
+            .header("Prefer", "count=exact")
+            .bearer_auth(access_token)
+            .query(&[
+                ("select", "appid".to_string()),
+                ("downloaded_at", format!("gte.{today_utc}")),
+            ])
+            .timeout(Duration::from_secs(USAGE_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("Could not query LuaTools daily quota: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "LuaTools daily quota check returned HTTP {}",
+                response.status()
+            ));
+        }
+        let range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        Ok(parse_content_range_total(range).unwrap_or(0))
+    }
+
+    async fn fetch_supporter_status(&self, access_token: &str) -> Result<bool, String> {
+        let response = self
+            .client
+            .get(format!("{API_BASE_URL}/api/me/supporter-status"))
+            .bearer_auth(access_token)
+            .timeout(Duration::from_secs(USAGE_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("Could not check LuaTools supporter status: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "LuaTools supporter check returned HTTP {}",
+                response.status()
+            ));
+        }
+        let body: SupporterStatusResponse = response
+            .json()
+            .await
+            .map_err(|e| format!("Could not parse LuaTools supporter status: {e}"))?;
+        Ok(body.is_supporter)
+    }
+
     /// Queries the direct LuaTools manifest backend (`GET /check_apis?appid=…`)
     /// first — the same endpoint the official client uses — and falls back to
     /// the authenticated `https://lua.tools/api/manifest/check` proxy if the
@@ -499,4 +631,27 @@ pub(crate) fn rank_available_sources(statuses: &HashMap<String, String>) -> Vec<
     others.sort();
     ranked.extend(others);
     ranked
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn today_utc_iso_start_formats_known_dates_including_leap_day() {
+        assert_eq!(today_utc_iso_start(0), "1970-01-01T00:00:00Z");
+        // 2024-02-29 12:34:56 UTC
+        assert_eq!(today_utc_iso_start(1_709_210_096), "2024-02-29T00:00:00Z");
+        // 2026-12-12 14:00:00 UTC
+        assert_eq!(today_utc_iso_start(1_797_084_000), "2026-12-12T00:00:00Z");
+    }
+
+    #[test]
+    fn parse_content_range_total_handles_postgrest_formats() {
+        assert_eq!(parse_content_range_total("0-24/25"), Some(25));
+        assert_eq!(parse_content_range_total("*/0"), Some(0));
+        assert_eq!(parse_content_range_total("0-3/4"), Some(4));
+        assert_eq!(parse_content_range_total("*/invalid"), None);
+        assert_eq!(parse_content_range_total(""), None);
+    }
 }

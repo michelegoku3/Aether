@@ -119,6 +119,7 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           showDepotBoxKey={c.showDepotBoxKey}
           setShowDepotBoxKey={c.setShowDepotBoxKey}
           luaToolsAuth={lua.auth}
+          luaToolsUsage={lua.usage}
           isLuaToolsAuthBusy={lua.busy}
           isLuaToolsOAuthBusy={lua.oauthBusy}
           onLuaToolsSignOut={lua.signOut}

@@ -6,13 +6,18 @@ import { useLuaToolsAuth } from './useLuaToolsAuth';
 const signedIn = { signedIn: true, displayName: 'Luie', email: 'luie@example.test' };
 
 describe('useLuaToolsAuth', () => {
-  it('loads the current authentication status', async () => {
-    mockInvokeCommands({ get_luatools_auth_status: signedIn });
+  it('loads the current authentication status and live daily usage', async () => {
+    const usage = { signedIn: true, usage: 4, limit: 25, isSupporter: false };
+    mockInvokeCommands({
+      get_luatools_auth_status: signedIn,
+      get_luatools_usage: usage,
+    });
     const { result } = renderHook(() => useLuaToolsAuth(vi.fn()));
 
     await act(() => result.current.refresh());
 
     expect(result.current.auth).toEqual(signedIn);
+    await waitFor(() => expect(result.current.usage).toEqual(usage));
   });
 
   it('opens and resets the login modal', () => {

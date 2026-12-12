@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import type { LuaToolsAuthStatus } from './types';
+import type { LuaToolsAuthStatus, LuaToolsUsage } from './types';
 
 const SIGNED_OUT: LuaToolsAuthStatus = { signedIn: false, displayName: null, email: null };
 
@@ -8,6 +8,7 @@ type StatusKind = 'info' | 'success' | 'error';
 
 export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => void) {
   const [auth, setAuth] = useState<LuaToolsAuthStatus>(SIGNED_OUT);
+  const [usage, setUsage] = useState<LuaToolsUsage | null>(null);
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -15,13 +16,30 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
 
+  const refreshUsage = useCallback(async (signedIn: boolean) => {
+    if (!signedIn) {
+      setUsage(null);
+      return;
+    }
+    try {
+      const next = await Promise.resolve(invoke<LuaToolsUsage>('get_luatools_usage'));
+      if (next && typeof next.usage === 'number') {
+        setUsage(next);
+      }
+    } catch (err) {
+      console.warn('[settings] failed to load LuaTools daily usage:', err);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
-      setAuth(await invoke<LuaToolsAuthStatus>('get_luatools_auth_status'));
+      const next = await invoke<LuaToolsAuthStatus>('get_luatools_auth_status');
+      setAuth(next);
+      void refreshUsage(next.signedIn);
     } catch (err) {
       console.warn('[settings] failed to load LuaTools auth status:', err);
     }
-  }, []);
+  }, [refreshUsage]);
 
   const open = useCallback(() => {
     setMode('choice');
@@ -46,6 +64,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     try {
       const next = await invoke<LuaToolsAuthStatus>('sign_in_luatools');
       setAuth(next);
+      void refreshUsage(next.signedIn);
       showStatus(`LuaTools connected${next.displayName ? ` as ${next.displayName}` : ''}.`, 'success');
     } catch (err) {
       if (!String(err).toLowerCase().includes('cancelled')) showStatus(`LuaTools sign-in failed: ${err}`, 'error');
@@ -53,7 +72,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
       setOauthBusy(false);
       setBusy(false);
     }
-  }, [busy, showStatus]);
+  }, [busy, refreshUsage, showStatus]);
 
   const cancelOAuth = useCallback(async () => {
     try {
@@ -79,6 +98,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     try {
       const next = await invoke<LuaToolsAuthStatus>('sign_in_luatools_with_code', { code: normalized });
       setAuth(next);
+      void refreshUsage(next.signedIn);
       setModalOpen(false);
       setMode('choice');
       setCode('');
@@ -88,7 +108,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     } finally {
       setBusy(false);
     }
-  }, [busy, code, showStatus]);
+  }, [busy, code, refreshUsage, showStatus]);
 
   const signOut = useCallback(async () => {
     if (busy) return;
@@ -96,6 +116,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     try {
       await invoke('sign_out_luatools');
       setAuth(SIGNED_OUT);
+      setUsage(null);
       showStatus('LuaTools disconnected.', 'success');
     } catch (err) {
       showStatus(`LuaTools sign-out failed: ${err}`, 'error');
@@ -115,6 +136,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
 
   return {
     auth,
+    usage,
     busy,
     oauthBusy,
     modalOpen,

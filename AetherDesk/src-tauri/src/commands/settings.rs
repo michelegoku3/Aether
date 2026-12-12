@@ -305,6 +305,13 @@ pub fn get_luatools_auth_status() -> Result<LuaToolsAuthStatus, String> {
 }
 
 #[tauri::command]
+pub async fn get_luatools_usage() -> Result<crate::providers::luatools::LuaToolsUsage, String> {
+    crate::providers::luatools::LuaToolsClient::new()
+        .fetch_usage()
+        .await
+}
+
+#[tauri::command]
 pub async fn sign_in_luatools() -> Result<LuaToolsAuthStatus, String> {
     crate::desk_log_info!("luatools", "Starting LuaTools Discord PKCE sign-in");
     let result = LuaToolsAuth::new().sign_in().await;

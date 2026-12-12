@@ -4,6 +4,13 @@ export interface LuaToolsAuthStatus {
   email: string | null;
 }
 
+export interface LuaToolsUsage {
+  signedIn: boolean;
+  usage: number;
+  limit: number;
+  isSupporter: boolean;
+}
+
 export interface AppearanceAssets {
   themeExists: boolean;
   themeName: string | null;
