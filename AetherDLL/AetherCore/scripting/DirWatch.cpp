@@ -30,6 +30,7 @@
 #include "hooks/steamui/AppOverviewHooks.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
+#include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/ProductInfoRequest.h"
 #include "scripting/LuaData.h"
@@ -366,9 +367,12 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
         ac::retiredkeys::PersistFromMemory();
         diag::Record("lua_hot_reload", std::to_string(order.size()) + " change(s)");
         hooks::LicenseManager::NotifyLicenseChanged();
-        // A new .lua app needs its AppInfo before Steam lists it; the queue is
-        // one-shot per app, so a reload does not repeat the request.
-        hooks::productinfo::RequestAll(luadata::LibraryAppIds());
+        // A new .lua app needs its AppInfo before Steam lists it and its
+        // achievement schema before the user opens its page; both queues
+        // deduplicate per app, so an unrelated reload stays a no-op.
+        const std::vector<steam::AppId> libraryApps = luadata::LibraryAppIds();
+        hooks::productinfo::RequestAll(libraryApps);
+        ac::achieve::PrefetchApps(libraryApps, "hot-reload");
         // A root taken away by this batch and named by no script any more is
         // verified on BMainLoop after package-0 pruning before retiring its
         // SteamUI card: a legit-owned or Steam-family-shared app keeps its card.
