@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::Deserialize;
 
+use crate::application::acquisition::CancelToken;
 use crate::manifest::package::{ManifestPackage, ManifestPackageExtractor};
 use crate::providers::http;
 
@@ -145,13 +146,24 @@ impl DepotBoxClient {
     }
 
     /// Polls until a terminal state, then downloads and parses the ZIP.
-    pub async fn wait_for_package(&self, job: &DepotBoxJob) -> Result<ManifestPackage, String> {
+    pub async fn wait_for_package_cancellable<F>(
+        &self,
+        job: &DepotBoxJob,
+        cancel: Option<&CancelToken>,
+        mut on_progress: F,
+    ) -> Result<ManifestPackage, String>
+    where
+        F: FnMut(&str),
+    {
         const MAX_CONSECUTIVE_POLL_ERRORS: u32 = 5;
         let started = Instant::now();
         let deadline = started + JOB_DEADLINE;
         let mut last_message = String::new();
         let mut consecutive_poll_errors: u32 = 0;
         loop {
+            if let Some(token) = cancel {
+                token.check()?;
+            }
             if Instant::now() >= deadline {
                 crate::desk_log_error!(
                     "depotbox",
@@ -184,7 +196,7 @@ impl DepotBoxClient {
                         crate::core::logger::format_appid(job.app_id),
                         error
                     );
-                    tokio::time::sleep(POLL_INTERVAL).await;
+                    sleep_or_cancel(POLL_INTERVAL, cancel).await?;
                     continue;
                 }
             };
@@ -204,9 +216,14 @@ impl DepotBoxClient {
                                 message.as_str()
                             }
                         );
+                        on_progress(if message.is_empty() {
+                            "DepotBox is preparing the package..."
+                        } else {
+                            message.as_str()
+                        });
                         last_message = message;
                     }
-                    tokio::time::sleep(POLL_INTERVAL).await;
+                    sleep_or_cancel(POLL_INTERVAL, cancel).await?;
                 }
                 JobPhase::Failed => {
                     let reason = status
@@ -502,5 +519,16 @@ pub(crate) fn describe_api_error(status: u16, body: &str) -> String {
         429 => server_message
             .unwrap_or_else(|| "the DepotBox rate limit was reached (HTTP 429)".to_string()),
         _ => server_message.unwrap_or_else(|| format!("DepotBox returned HTTP {status}")),
+    }
+}
+
+async fn sleep_or_cancel(duration: Duration, cancel: Option<&CancelToken>) -> Result<(), String> {
+    let Some(token) = cancel else {
+        tokio::time::sleep(duration).await;
+        return Ok(());
+    };
+    tokio::select! {
+        () = tokio::time::sleep(duration) => token.check(),
+        () = token.cancelled() => token.check(),
     }
 }

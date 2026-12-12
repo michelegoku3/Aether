@@ -1,14 +1,19 @@
 //! Latest-version provider download use cases.
 //!
-//! Flow: validate, acquire/complete a provider package, publish it through the
-//! shared installer, then report without exposing provider details to IPC.
+//! Every provider flows through the explicit acquisition state machine:
+//! `AcquiringLock -> ResolvingSource -> DownloadingPackage -> CompletingManifests
+//! -> PreparingCommit -> Committing -> PostCommit -> Completed`.
 
 use super::concurrency::{acquire_latest_package, acquire_server_job, ServerJobGuard};
 use super::installation::install_standard_package;
 use super::model::{AuthenticatedDownloadRequest, LuaToolsDownloadRequest};
-use super::package_completion::{complete_hubcap_package, download_complete_luatools_package};
+use super::package_completion::{
+    complete_hubcap_package, complete_third_party_package, download_complete_luatools_package,
+};
 use super::validation::{validate_authenticated_download, validate_steam_download_path};
-use crate::core::game_mutations::MutationPlan;
+use crate::application::acquisition::{
+    global_registry, AcquisitionJob, AcquisitionKind, AcquisitionPhase, AcquisitionProvider,
+};
 use crate::manifest::package::ManifestPackage;
 use crate::providers::depotbox::DepotBoxClient;
 use crate::providers::hubcap::HubcapClient;
@@ -21,11 +26,6 @@ pub async fn trigger_hubcap_download(
     let app_id = request.download.app_id;
     let steam_path = request.download.steam_path;
     let api_key = request.api_key;
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(&steam_path),
-        app_id,
-        "trigger_hubcap_download",
-    )?;
     if let Err(error) =
         validate_authenticated_download(&api_key, &steam_path, "call Hubcap Manifest")
     {
@@ -38,6 +38,13 @@ pub async fn trigger_hubcap_download(
         return Err(error);
     }
 
+    let mut job = global_registry().start(
+        app_id,
+        AcquisitionKind::StoreLatest,
+        Some(AcquisitionProvider::Hubcap),
+        "Starting Hubcap download...",
+        Some(app.clone()),
+    )?;
     let _package_guard = acquire_latest_package(app_id).await?;
     crate::desk_log_info!(
         "store",
@@ -46,18 +53,32 @@ pub async fn trigger_hubcap_download(
     );
 
     let result = async {
+        job.transition(
+            AcquisitionPhase::ResolvingSource,
+            "Validating Hubcap API key...",
+        )?;
         let hubcap = HubcapClient::new(&api_key);
         if !hubcap.validate_api_key().await? {
             return Err(
                 "Hubcap API key is not valid or is not allowed to make requests.".to_string(),
             );
         }
+        job.transition(
+            AcquisitionPhase::DownloadingPackage,
+            "Downloading package from Hubcap...",
+        )?;
         let mut package = hubcap.download_lua_package(app_id).await?;
-        complete_hubcap_package(app_id, &steam_path, &mut package, &api_key).await?;
-        install_standard_package(app, app_id, &steam_path, package, "Hubcap", plan).await
+        job.transition(
+            AcquisitionPhase::CompletingManifests,
+            "Checking and completing manifests...",
+        )?;
+        let cancel = job.cancel_token();
+        complete_hubcap_package(app_id, &steam_path, &mut package, &api_key, &cancel).await?;
+        install_standard_package(app, app_id, &steam_path, package, "Hubcap", &mut job).await
     }
     .await;
 
+    let result = job.finish(result, "Hubcap download completed.");
     match &result {
         Ok(message) => crate::desk_log_info!(
             "store",
@@ -82,11 +103,6 @@ pub async fn trigger_ryuu_download(
     let app_id = request.download.app_id;
     let steam_path = request.download.steam_path;
     let api_key = request.api_key;
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(&steam_path),
-        app_id,
-        "trigger_ryuu_download",
-    )?;
     if let Err(error) = validate_authenticated_download(&api_key, &steam_path, "call Ryuu") {
         crate::desk_log_error!(
             "store",
@@ -97,18 +113,40 @@ pub async fn trigger_ryuu_download(
         return Err(error);
     }
 
+    let mut job = global_registry().start(
+        app_id,
+        AcquisitionKind::StoreLatest,
+        Some(AcquisitionProvider::Ryuu),
+        "Starting Ryuu download...",
+        Some(app.clone()),
+    )?;
+    let _package_guard = acquire_latest_package(app_id).await?;
     crate::desk_log_info!(
         "store",
         "Triggering Ryuu download for {}",
         crate::core::logger::format_appid(app_id)
     );
+
     let result = async {
-        let package = RyuuClient::new(api_key)
+        job.transition(
+            AcquisitionPhase::DownloadingPackage,
+            "Downloading package from Ryuu...",
+        )?;
+        let mut package = RyuuClient::new(api_key)
             .download_lua_package(app_id)
             .await?;
-        install_standard_package(app, app_id, &steam_path, package, "Ryuu", plan).await
+        job.transition(
+            AcquisitionPhase::CompletingManifests,
+            "Checking and completing manifests...",
+        )?;
+        let cancel = job.cancel_token();
+        complete_third_party_package(app, app_id, &steam_path, &mut package, "Ryuu", &cancel)
+            .await?;
+        install_standard_package(app, app_id, &steam_path, package, "Ryuu", &mut job).await
     }
     .await;
+
+    let result = job.finish(result, "Ryuu download completed.");
     match &result {
         Ok(message) => crate::desk_log_info!(
             "store",
@@ -133,45 +171,27 @@ pub async fn trigger_ryuu_download(
 pub(super) async fn acquire_depotbox_package(
     app_id: u32,
     api_key: &str,
+    job: &mut AcquisitionJob,
 ) -> Result<(ServerJobGuard, ManifestPackage), String> {
+    let cancel = job.cancel_token();
     let client = DepotBoxClient::new(api_key);
     let mut job_gate = acquire_server_job(app_id).await?;
-    let job = client.start_job(app_id).await?;
+    job.transition(
+        AcquisitionPhase::ResolvingSource,
+        "Queueing DepotBox package build...",
+    )?;
+    let remote_job = client.start_job(app_id).await?;
     job_gate.release_provider_lane();
-    let package = client.wait_for_package(&job).await?;
+    job.transition(
+        AcquisitionPhase::DownloadingPackage,
+        "Waiting for DepotBox server build...",
+    )?;
+    let package = client
+        .wait_for_package_cancellable(&remote_job, Some(&cancel), |msg| {
+            job.update_progress(42, format!("DepotBox: {msg}"));
+        })
+        .await?;
     Ok((job_gate, package))
-}
-
-/// Completes a DepotBox package local-first, falling back to Hubcap manifest
-/// generation with the key already configured in Settings. DepotBox is not a
-/// manifest generator: without a Hubcap key it cannot fill gaps by itself.
-pub(super) async fn complete_depotbox_package(
-    app: &tauri::AppHandle,
-    app_id: u32,
-    steam_path: &str,
-    package: &mut ManifestPackage,
-) -> Result<(), String> {
-    let bundled = package.manifest_files.len();
-    let hubcap_key = crate::core::settings::load_settings(app)
-        .hubcap_api_key
-        .trim()
-        .to_string();
-    if hubcap_key.is_empty() {
-        crate::desk_log_info!(
-            "store",
-            "DepotBox package for {}: no Hubcap key configured, completion uses local manifests only",
-            crate::core::logger::format_appid(app_id)
-        );
-    }
-    complete_hubcap_package(app_id, steam_path, package, &hubcap_key).await?;
-    crate::desk_log_info!(
-        "store",
-        "DepotBox package for {} complete: {} bundled manifest(s), {} added from local/generated sources",
-        crate::core::logger::format_appid(app_id),
-        bundled,
-        package.manifest_files.len() - bundled
-    );
-    Ok(())
 }
 
 pub async fn trigger_depotbox_download(
@@ -190,6 +210,14 @@ pub async fn trigger_depotbox_download(
         );
         return Err(error);
     }
+
+    let mut job = global_registry().start(
+        app_id,
+        AcquisitionKind::StoreLatest,
+        Some(AcquisitionProvider::DepotBox),
+        "Starting DepotBox download...",
+        Some(app.clone()),
+    )?;
     crate::desk_log_info!(
         "store",
         "Triggering DepotBox download for {} (source: depotbox)",
@@ -197,20 +225,20 @@ pub async fn trigger_depotbox_download(
     );
 
     let result = async {
-        // The mutation plan is prepared after the download: a remote build can
-        // take minutes, and a plan snapshotted before it would be more likely
-        // to be stale by publication time.
-        let (_job_guard, mut package) = acquire_depotbox_package(app_id, &api_key).await?;
-        complete_depotbox_package(app, app_id, &steam_path, &mut package).await?;
-        let plan = MutationPlan::prepare(
-            std::path::Path::new(&steam_path),
-            app_id,
-            "trigger_depotbox_download",
+        let (_job_guard, mut package) =
+            acquire_depotbox_package(app_id, &api_key, &mut job).await?;
+        job.transition(
+            AcquisitionPhase::CompletingManifests,
+            "Checking and completing manifests...",
         )?;
-        install_standard_package(app, app_id, &steam_path, package, "DepotBox", plan).await
+        let cancel = job.cancel_token();
+        complete_third_party_package(app, app_id, &steam_path, &mut package, "DepotBox", &cancel)
+            .await?;
+        install_standard_package(app, app_id, &steam_path, package, "DepotBox", &mut job).await
     }
     .await;
 
+    let result = job.finish(result, "DepotBox download completed.");
     match &result {
         Ok(message) => crate::desk_log_info!(
             "store",
@@ -234,19 +262,34 @@ pub async fn trigger_luatools_download(
 ) -> Result<String, String> {
     let app_id = request.download.app_id;
     let steam_path = request.download.steam_path;
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(&steam_path),
-        app_id,
-        "trigger_luatools_download",
-    )?;
     validate_steam_download_path(&steam_path)?;
+
+    let mut job = global_registry().start(
+        app_id,
+        AcquisitionKind::StoreLatest,
+        Some(AcquisitionProvider::LuaTools),
+        "Starting LuaTools download...",
+        Some(app.clone()),
+    )?;
+    let _package_guard = acquire_latest_package(app_id).await?;
     crate::desk_log_info!(
         "store",
         "Triggering authenticated LuaTools download for {}",
         crate::core::logger::format_appid(app_id)
     );
-    let package =
-        download_complete_luatools_package(app, app_id, &steam_path, request.game_name.as_deref())
-            .await?;
-    install_standard_package(app, app_id, &steam_path, package, "LuaTools", plan).await
+
+    let result = async {
+        let package = download_complete_luatools_package(
+            app,
+            app_id,
+            &steam_path,
+            request.game_name.as_deref(),
+            &mut job,
+        )
+        .await?;
+        install_standard_package(app, app_id, &steam_path, package, "LuaTools", &mut job).await
+    }
+    .await;
+
+    job.finish(result, "LuaTools download completed.")
 }

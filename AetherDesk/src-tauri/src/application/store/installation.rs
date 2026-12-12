@@ -5,6 +5,7 @@
 //! completeness verification, update policy, backup and library notification.
 
 use super::package_completion::enabled_pins_from_content;
+use crate::application::acquisition::{AcquisitionJob, AcquisitionPhase};
 use crate::core::backup::GameBackup;
 use crate::core::game_mutations::MutationPlan;
 use crate::core::settings::load_settings;
@@ -34,8 +35,26 @@ pub(super) async fn install_standard_package(
     steam_path: &str,
     package: ManifestPackage,
     source: &str,
-    plan: MutationPlan,
+    job: &mut AcquisitionJob,
 ) -> Result<String, String> {
+    job.transition(
+        AcquisitionPhase::PreparingCommit,
+        "Preparing atomic Steam commit...",
+    )?;
+    let updates_on = load_settings(app).download_games_with_updates_on;
+    let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
+    // Prepare the mutation plan after network acquisition completes so long
+    // downloads never race against background monitors or Steam ACF writes.
+    let plan = MutationPlan::prepare(
+        std::path::Path::new(steam_path),
+        app_id,
+        "install_standard_package",
+    )?;
+
+    job.transition(
+        AcquisitionPhase::Committing,
+        "Installing manifests and Lua...",
+    )?;
     let mutation = plan.commit_for(app).await?;
     let steam = SteamCompat::new(steam_path);
     steam.clear_residual_download_state(app_id);
@@ -49,14 +68,22 @@ pub(super) async fn install_standard_package(
         &package.lua_content,
         &package.manifest_files,
     )?;
-    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
-    let post = apply_update_policy_and_backup(
-        app,
-        app_id,
-        steam_path,
-        &package.lua_content,
-        &package.manifest_files,
-    );
+    // Single atomic publish: update policy was already applied in memory so
+    // AetherDLL observes one clean Lua write instead of a double hot-reload.
+    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+
+    job.transition(
+        AcquisitionPhase::PostCommit,
+        "Backing up Lua and manifests...",
+    )?;
+    let post = GameBackup::for_app(app_id).and_then(|backup| {
+        backup.backup_installed_lua(
+            app_id,
+            &package.lua_content,
+            &published_lua,
+            &package.manifest_files,
+        )
+    });
     // The refresh acquires its own mutation plan; never nest per-game locks.
     drop(mutation);
     if let Err(error) = post {
@@ -94,8 +121,8 @@ pub(super) async fn install_specific_package(
     steam_path: &str,
     package: ManifestPackage,
     source: &str,
-    plan: MutationPlan,
     policy: SpecificInstallPolicy,
+    job: &mut AcquisitionJob,
 ) -> Result<Vec<LuaManifestRow>, String> {
     let manifest_rows = LuaManifestPins::rows_from_content(&package.lua_content);
     if manifest_rows.is_empty() {
@@ -105,6 +132,22 @@ pub(super) async fn install_specific_package(
         ));
     }
 
+    job.transition(
+        AcquisitionPhase::PreparingCommit,
+        "Preparing atomic Steam commit...",
+    )?;
+    let updates_on = load_settings(app).download_games_with_updates_on;
+    let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
+    let plan = MutationPlan::prepare(
+        std::path::Path::new(steam_path),
+        app_id,
+        "install_specific_package",
+    )?;
+
+    job.transition(
+        AcquisitionPhase::Committing,
+        "Installing manifests and Lua...",
+    )?;
     let _mutation = plan.commit_for(app).await?;
     let steam = SteamCompat::new(steam_path);
     if policy.clear_residual_download {
@@ -119,13 +162,18 @@ pub(super) async fn install_specific_package(
         &package.lua_content,
         &package.manifest_files,
     )?;
-    steam.install_lua_and_manifest_files(app_id, &package.lua_content, &package.manifest_files)?;
+    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+
+    job.transition(
+        AcquisitionPhase::PostCommit,
+        "Backing up and verifying Lua...",
+    )?;
     let result = (|| -> Result<Vec<LuaManifestRow>, String> {
-        apply_update_policy_and_backup(
-            app,
+        let backup = GameBackup::for_app(app_id)?;
+        backup.backup_installed_lua(
             app_id,
-            steam_path,
             &package.lua_content,
+            &published_lua,
             &package.manifest_files,
         )?;
 
@@ -147,6 +195,17 @@ pub(super) async fn install_specific_package(
     })();
     notify_store_change(app, app_id);
     result
+}
+
+/// Applies the install-time update policy in memory before publishing so the
+/// disk commit writes `<app_id>.lua` once instead of triggering a double
+/// hot-reload in AetherDLL.
+pub(crate) fn prepare_published_lua(pristine: &str, updates_on: bool) -> Result<String, String> {
+    if !updates_on {
+        return Ok(pristine.to_string());
+    }
+    let (next, _) = LuaManifestPins::preview_updates_enabled(pristine, true)?;
+    Ok(next.unwrap_or_else(|| pristine.to_string()))
 }
 
 async fn restore_local_manifests(
@@ -225,34 +284,9 @@ fn verify_package_completeness_before_commit(
     Ok(())
 }
 
-fn apply_update_policy_and_backup(
-    app: &tauri::AppHandle,
-    app_id: u32,
-    steam_path: &str,
-    lua_fallback: &str,
-    manifests: &[ManifestPackageFile],
-) -> Result<(), String> {
-    let settings = load_settings(app);
-    crate::desk_log_debug!(
-        "store",
-        "Update policy after package install app_id={} enabled={}",
-        app_id,
-        settings.download_games_with_updates_on
-    );
-    let backup = GameBackup::for_app(app_id)?;
-    apply_update_policy_and_backup_with(
-        &backup,
-        settings.download_games_with_updates_on,
-        app_id,
-        steam_path,
-        lua_fallback,
-        manifests,
-    )
-}
-
-/// The install-time policy and backup with the update flag injected, so the
-/// ordering can be exercised without a Tauri handle: the installed Lua is
-/// read before the policy rewrites the pins and again after it.
+/// The install-time policy and backup with the update flag injected, kept for
+/// backup characterization tests.
+#[cfg(test)]
 pub(crate) fn apply_update_policy_and_backup_with(
     backup: &GameBackup,
     updates_on: bool,
@@ -319,5 +353,13 @@ mod tests {
         .expect("write local manifest");
         verify_package_completeness_before_commit(987_654_321, &steam_path, lua, &bundled)
             .expect("bundled + local manifests satisfy pre-commit gate");
+    }
+
+    #[test]
+    fn prepare_published_lua_applies_update_policy_in_memory() {
+        let pristine = "addappid(100)\nsetManifestid(101, \"1001\")\n";
+        assert_eq!(prepare_published_lua(pristine, false).unwrap(), pristine);
+        let commented = prepare_published_lua(pristine, true).unwrap();
+        assert!(commented.contains("--setManifestid(101, \"1001\")"));
     }
 }
