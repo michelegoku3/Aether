@@ -11,6 +11,7 @@ import type {
   GameDlcCatalogResponse,
   LuaToolsDlcInfo,
 } from '../types/dlc';
+import { toast } from '../ui/toastStore';
 import { toErrorMessage } from '../util/errors';
 
 export type DlcModalTab = 'lua' | 'unlocker';
@@ -45,7 +46,6 @@ export type DlcManagerState =
       selectedIds: number[];
       busy: DlcBusyAction;
       probedLuaTools: Record<number, LuaToolsDlcInfo>;
-      lastNotice: { kind: 'success' | 'error' | 'info'; text: string } | null;
     };
 
 export type DlcManagerEvent =
@@ -59,8 +59,7 @@ export type DlcManagerEvent =
   | { type: 'SELECT_MANY'; dlcIds: number[] }
   | { type: 'CLEAR_SELECTION' }
   | { type: 'SET_BUSY'; busy: DlcBusyAction }
-  | { type: 'RECORD_PROBE'; dlcId: number; info: LuaToolsDlcInfo }
-  | { type: 'SET_NOTICE'; notice: { kind: 'success' | 'error' | 'info'; text: string } | null };
+  | { type: 'RECORD_PROBE'; dlcId: number; info: LuaToolsDlcInfo };
 
 export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent): DlcManagerState {
   switch (event.type) {
@@ -79,7 +78,6 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
       const prevSearch = state.phase === 'ready' ? state.search : '';
       const prevFilter = state.phase === 'ready' ? state.filter : 'all';
       const prevProbes = state.phase === 'ready' && state.appId === event.catalog.baseAppId ? state.probedLuaTools : {};
-      const prevNotice = state.phase === 'ready' && state.appId === event.catalog.baseAppId ? state.lastNotice : null;
       const validIds = new Set(event.catalog.dlcs.map((d) => d.appId));
       const keptSelection =
         state.phase === 'ready' && state.appId === event.catalog.baseAppId
@@ -96,7 +94,6 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
         selectedIds: keptSelection,
         busy: { kind: 'idle' },
         probedLuaTools: prevProbes,
-        lastNotice: prevNotice,
       };
     }
     case 'LOAD_ERROR':
@@ -136,8 +133,6 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
             probedLuaTools: { ...state.probedLuaTools, [event.dlcId]: event.info },
           }
         : state;
-    case 'SET_NOTICE':
-      return state.phase === 'ready' ? { ...state, lastNotice: event.notice } : state;
   }
 }
 
@@ -262,11 +257,11 @@ export function useDlcManager(appId: number) {
 
         await reloadInPlace();
         dispatch({ type: 'CLEAR_SELECTION' });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: messages.join(' ') } });
+        toast.success(messages.join(' '));
       } catch (err: unknown) {
         await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
+        toast.error(toErrorMessage(err));
         throw err;
       }
     },
@@ -289,17 +284,11 @@ export function useDlcManager(appId: number) {
         }
         await reloadInPlace();
         dispatch({ type: 'CLEAR_SELECTION' });
-        dispatch({
-          type: 'SET_NOTICE',
-          notice: {
-            kind: 'success',
-            text: dlcIds.length === 1 ? lastMessage : `Disabled ${dlcIds.length} DLC(s).`,
-          },
-        });
+        toast.success(dlcIds.length === 1 ? lastMessage : `Disabled ${dlcIds.length} DLC(s).`);
       } catch (err: unknown) {
         await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
+        toast.error(toErrorMessage(err));
         throw err;
       }
     },
@@ -321,17 +310,11 @@ export function useDlcManager(appId: number) {
         }
         await reloadInPlace();
         dispatch({ type: 'CLEAR_SELECTION' });
-        dispatch({
-          type: 'SET_NOTICE',
-          notice: {
-            kind: 'success',
-            text: dlcIds.length === 1 ? lastMessage : `Removed ${dlcIds.length} DLC(s).`,
-          },
-        });
+        toast.success(dlcIds.length === 1 ? lastMessage : `Removed ${dlcIds.length} DLC(s).`);
       } catch (err: unknown) {
         await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
+        toast.error(toErrorMessage(err));
         throw err;
       }
     },
@@ -368,11 +351,11 @@ export function useDlcManager(appId: number) {
           unlockAll,
         });
         await reloadInPlace();
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: outcome.message } });
+        toast.success(outcome.message);
         return outcome;
       } catch (err: unknown) {
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-        dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
+        toast.error(toErrorMessage(err));
         throw err;
       }
     },
@@ -386,11 +369,11 @@ export function useDlcManager(appId: number) {
         appId,
       });
       await reloadInPlace();
-      dispatch({ type: 'SET_NOTICE', notice: { kind: 'success', text: outcome.message } });
+      toast.success(outcome.message);
       return outcome;
     } catch (err: unknown) {
       dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
-      dispatch({ type: 'SET_NOTICE', notice: { kind: 'error', text: toErrorMessage(err) } });
+      toast.error(toErrorMessage(err));
       throw err;
     }
   }, [appId, reloadInPlace]);

@@ -5149,43 +5149,6 @@ body {
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.dlc-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
-}
-
-.dlc-notice--success {
-  background: rgba(var(--color-installed-green-rgb), 0.14);
-  border: 1px solid rgba(var(--color-installed-green-rgb), 0.35);
-  color: var(--color-installed-green);
-}
-
-.dlc-notice--error {
-  background: rgba(var(--color-danger-rgb), 0.14);
-  border: 1px solid rgba(var(--color-danger-rgb), 0.35);
-  color: var(--color-danger);
-}
-
-.dlc-notice--info {
-  background: rgba(var(--color-cyan-rgb), 0.14);
-  border: 1px solid rgba(var(--color-cyan-rgb), 0.35);
-  color: var(--color-cyan);
-}
-
-.dlc-notice-close {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 16px;
-  cursor: pointer;
-  line-height: 1;
-}
-
 .dlc-busy-banner {
   padding: 6px 10px;
   border-radius: 6px;
@@ -5285,7 +5248,7 @@ body {
 
 .dlc-row {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) 162px 24px;
+  grid-template-columns: 64px minmax(0, 1fr) 160px 24px;
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
@@ -5307,7 +5270,7 @@ body {
 
 .dlc-row-badges {
   display: grid;
-  grid-template-columns: 64px 88px;
+  grid-template-columns: 75px 75px;
   align-items: center;
   justify-items: center;
   gap: 10px;
@@ -5372,6 +5335,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 75px;
   padding: 4px 0;
   border-radius: 6px;
   font-size: 12px;
@@ -5379,14 +5343,6 @@ body {
   line-height: 1;
   white-space: nowrap;
   box-sizing: border-box;
-}
-
-.dlc-kind-pill {
-  width: 64px;
-}
-
-.dlc-status-pill {
-  width: 88px;
 }
 
 .dlc-probe-pill {

@@ -243,20 +243,6 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
               </button>
             </div>
 
-            {state.lastNotice && (
-              <div className={`dlc-notice dlc-notice--${state.lastNotice.kind}`}>
-                <span>{state.lastNotice.text}</span>
-                <button
-                  type="button"
-                  className="dlc-notice-close"
-                  aria-label="Dismiss notice"
-                  onClick={() => dispatch({ type: 'SET_NOTICE', notice: null })}
-                >
-                  &times;
-                </button>
-              </div>
-            )}
-
             {state.busy.kind === 'applyingLua' && <div className="dlc-busy-banner">{state.busy.label}</div>}
 
             {state.tab === 'lua' && (
