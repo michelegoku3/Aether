@@ -27,6 +27,7 @@ export interface SettingsFormState {
   customIconEnabled: boolean;
   iconSelectedFile: string;
   ryuuKey: string;
+  showDepotBoxSource: boolean;
   depotboxKey: string;
   libraryBannerEnabled: boolean;
   libraryBannerAppIds: string;
@@ -59,6 +60,7 @@ export const settingsToForm = (settings: AppSettings): SettingsFormState => ({
   customIconEnabled: Boolean(settings.custom_icon_enabled),
   iconSelectedFile: String(settings.icon_selected_file || ''),
   ryuuKey: String(settings.ryuu_api_key || ''),
+  showDepotBoxSource: Boolean(settings.show_depotbox_source),
   depotboxKey: String(settings.depotbox_api_key || ''),
   libraryBannerEnabled: Boolean(settings.library_banner_enabled),
   libraryBannerAppIds: formatAppIdList(settings.library_banner_appids),
@@ -86,6 +88,7 @@ export const buildSettings = (
   alternative_cards_opacity: form.alternativeCardsOpacity,
   alternative_cards_fade: form.alternativeCardsFade,
   ryuu_api_key: form.ryuuKey,
+  show_depotbox_source: form.showDepotBoxSource,
   depotbox_api_key: form.depotboxKey,
   download_games_with_updates_on: form.downloadGamesWithUpdatesOn,
   show_store_front_games: form.showStoreFrontGames,

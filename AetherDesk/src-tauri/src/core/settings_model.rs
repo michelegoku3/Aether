@@ -56,6 +56,10 @@ pub struct AppSettings {
     /// Limit is 50 uses per day (enforced server-side).
     #[serde(default)]
     pub ryuu_api_key: String,
+    /// When false (default), DepotBox is hidden from Store download sources and
+    /// its API key input is collapsed in Settings.
+    #[serde(default)]
+    pub show_depotbox_source: bool,
     /// DepotBox download API key for `depotbox.lol`. No validation endpoint,
     /// so any non-empty value is saved verbatim. Unrelated to
     /// `build_details_token`, which belongs to the `depotbox.org` build details
@@ -303,6 +307,7 @@ impl Default for AppSettings {
             library_banner_steamid: String::new(),
             hubcap_api_key: String::new(),
             ryuu_api_key: String::new(),
+            show_depotbox_source: false,
             depotbox_api_key: String::new(),
             show_store_dlcs: false,
             show_store_delisted: true,
@@ -349,6 +354,7 @@ mod tests {
             "library_banner_steamid",
             "hubcap_api_key",
             "ryuu_api_key",
+            "show_depotbox_source",
             "depotbox_api_key",
             "show_store_dlcs",
             "show_store_delisted",

@@ -4,6 +4,7 @@ import type { StoreDownloadSource } from './useStoreDownload';
 interface StoreDownloadModalProps {
   game: StoreGameResult;
   source: StoreDownloadSource;
+  showDepotBox?: boolean;
   isDownloading: boolean;
   onSourceChange: (source: StoreDownloadSource) => void;
   onDownloadLatest: () => void;
@@ -14,6 +15,7 @@ interface StoreDownloadModalProps {
 export function StoreDownloadModal({
   game,
   source,
+  showDepotBox = false,
   isDownloading,
   onSourceChange,
   onDownloadLatest,
@@ -55,13 +57,15 @@ export function StoreDownloadModal({
               >
                 LuaTools
               </button>
-              <button
-                disabled={isDownloading}
-                onClick={() => onSourceChange('depotbox')}
-                className={`source-btn ${source === 'depotbox' ? 'active' : ''}`}
-              >
-                DepotBox
-              </button>
+              {showDepotBox && (
+                <button
+                  disabled={isDownloading}
+                  onClick={() => onSourceChange('depotbox')}
+                  className={`source-btn ${source === 'depotbox' ? 'active' : ''}`}
+                >
+                  DepotBox
+                </button>
+              )}
               <button
                 disabled={isDownloading}
                 onClick={() => onSourceChange('ryuu')}

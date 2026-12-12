@@ -22,6 +22,7 @@ const game: StoreGameResult = {
 const configuredSettings = {
   hubcap_api_key: 'hubcap-key',
   ryuu_api_key: 'ryuu-key',
+  show_depotbox_source: true,
   depotbox_api_key: 'depotbox-key',
   steam_path: 'C:/Steam',
 };
@@ -57,10 +58,11 @@ describe('useStoreDownload', () => {
 
     invokeMock.mockReset();
     mockInvokeCommands({
-      get_settings: { ...configuredSettings, hubcap_api_key: '', depotbox_api_key: '' },
+      get_settings: { ...configuredSettings, hubcap_api_key: '', show_depotbox_source: false },
       get_luatools_auth_status: { signedIn: false },
     });
     await act(() => result.current.openDownload(game));
+    expect(result.current.showDepotBox).toBe(false);
     expect(result.current.source).toBe('ryuu');
   });
 

@@ -114,6 +114,8 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           setShowRyuuKey={c.setShowRyuuKey}
           depotboxKey={form.depotboxKey}
           setDepotboxKey={(value) => c.setField('depotboxKey', value)}
+          showDepotBoxSource={form.showDepotBoxSource}
+          setShowDepotBoxSource={(value) => c.setField('showDepotBoxSource', value)}
           showDepotBoxKey={c.showDepotBoxKey}
           setShowDepotBoxKey={c.setShowDepotBoxKey}
           luaToolsAuth={lua.auth}

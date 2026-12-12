@@ -77,12 +77,16 @@ describe('settingsModel', () => {
     expect(isFormDirty(form, base)).toBe(true);
   });
 
-  it('round-trips the DepotBox download key through the form', () => {
-    const base = settings({ depotbox_api_key: 'dpb_live_abc' });
+  it('round-trips the DepotBox toggle and download key through the form', () => {
+    const base = settings({ show_depotbox_source: true, depotbox_api_key: 'dpb_live_abc' });
     const form = settingsToForm(base);
 
+    expect(form.showDepotBoxSource).toBe(true);
     expect(form.depotboxKey).toBe('dpb_live_abc');
-    expect(buildSettings({ ...form, depotboxKey: 'dpb_live_new' }, base).depotbox_api_key).toBe('dpb_live_new');
+    const built = buildSettings({ ...form, showDepotBoxSource: false, depotboxKey: 'dpb_live_new' }, base);
+    expect(built.show_depotbox_source).toBe(false);
+    expect(built.depotbox_api_key).toBe('dpb_live_new');
+    expect(settingsToForm(settings()).showDepotBoxSource).toBe(false);
     expect(settingsToForm(settings()).depotboxKey).toBe('');
   });
 

@@ -31,6 +31,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const { loadInstalledGames } = useLibraryGames();
   const [selectedGame, setSelectedGame] = useState<StoreGameResult | null>(null);
   const [source, setSource] = useState<StoreDownloadSource>('hubcap');
+  const [showDepotBox, setShowDepotBox] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [versionGame, setVersionGame] = useState<StoreGameResult | null>(null);
   const [manifestRows, setManifestRows] = useState<LuaManifestRow[]>([]);
@@ -62,14 +63,17 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
         return;
       }
       const settings = settingsResult.value;
+      const depotBoxVisible = Boolean(settings.show_depotbox_source);
+      setShowDepotBox(depotBoxVisible);
       const luaToolsSignedIn = authResult.status === 'fulfilled' && authResult.value.signedIn;
       if (sourceTouched.current) return;
       if (settings.hubcap_api_key?.trim()) setSource('hubcap');
       else if (luaToolsSignedIn) setSource('luatools');
-      else if (settings.depotbox_api_key?.trim()) setSource('depotbox');
+      else if (depotBoxVisible && settings.depotbox_api_key?.trim()) setSource('depotbox');
       else if (settings.ryuu_api_key?.trim()) setSource('ryuu');
       else setSource('hubcap');
     } catch {
+      setShowDepotBox(false);
       if (!sourceTouched.current) setSource('hubcap');
     }
   }, []);
@@ -171,6 +175,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   return {
     selectedGame,
     source,
+    showDepotBox,
     isDownloading,
     versionGame,
     manifestRows,
