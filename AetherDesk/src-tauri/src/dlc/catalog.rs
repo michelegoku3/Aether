@@ -1,0 +1,741 @@
+//! DLC catalog discovery (`api.steamcmd.net` + Steam Store `appdetails` +
+//! `IStoreBrowseService/GetItems`) and local status projection (Lua +
+//! `depotcache` + read-only ACF `InstalledDepots` / `DisabledDLC`).
+
+use crate::dlc::lua_doc::{inspect_dlc_lua, DlcLuaState};
+use crate::manifest::pins::DepotManifestPin;
+use crate::manifest::resolver::manifest_file_name;
+use crate::providers::http;
+use crate::steam::acf::SteamAcfEditor;
+use crate::steam::api::fetch_app_details;
+use crate::steam::compat::SteamCompat;
+use crate::steam::store_items;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const STEAMCMD_INFO_URL: &str = "https://api.steamcmd.net/v1/info";
+const STEAMCMD_TIMEOUT_SECS: u64 = 12;
+const STEAMCMD_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DlcKind {
+    Entitlement,
+    Depot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DlcLocalStatus {
+    Installed,
+    Added,
+    Disabled,
+    NeedsManifest,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlcDepotMeta {
+    pub depot_id: u32,
+    pub manifest_gid: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub os_list: Option<String>,
+    pub has_key: bool,
+    pub has_local_manifest: bool,
+    pub installed_in_acf: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlcCatalogEntry {
+    pub app_id: u32,
+    pub name: String,
+    pub image_url: String,
+    pub kind: DlcKind,
+    pub status: DlcLocalStatus,
+    pub size_bytes: Option<u64>,
+    pub depots: Vec<DlcDepotMeta>,
+    pub in_lua_active: bool,
+    pub in_lua_disabled: bool,
+    pub disabled_in_steam_acf: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RawDepotInfo {
+    pub depot_id: u32,
+    pub public_gid: Option<String>,
+    pub public_size: Option<u64>,
+    pub os_list: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SteamCmdAppInfo {
+    pub name: Option<String>,
+    pub list_of_dlc: Vec<u32>,
+    /// Maps `dlc_app_id` -> depots whose `dlcappid` equals `dlc_app_id` (or
+    /// self-depots with a valid public manifest GID).
+    pub dlc_depots: HashMap<u32, Vec<RawDepotInfo>>,
+    /// Base-game depots (not belonging to any DLC) so we never misclassify them
+    /// as DLCs when inspecting an existing full-game `.lua`.
+    pub base_depot_ids: HashSet<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredDlcCatalog {
+    pub base_app_id: u32,
+    pub base_name: String,
+    pub has_lua: bool,
+    pub is_dlc_only_lua: bool,
+    pub entries: Vec<DlcCatalogEntry>,
+}
+
+fn steamcmd_cache() -> &'static Mutex<HashMap<u32, (SteamCmdAppInfo, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<u32, (SteamCmdAppInfo, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn json_u32(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
+}
+
+fn json_u64(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn json_non_empty_str(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Pure parser for `https://api.steamcmd.net/v1/info/{app_id}` JSON responses.
+pub fn parse_steamcmd_json(
+    app_id: u32,
+    root: &serde_json::Value,
+) -> Result<SteamCmdAppInfo, String> {
+    let app_key = app_id.to_string();
+    let app_node = root
+        .get("data")
+        .and_then(|d| d.get(&app_key))
+        .ok_or_else(|| format!("SteamCMD response missing data.{app_id}"))?;
+
+    let mut info = SteamCmdAppInfo {
+        name: app_node
+            .get("common")
+            .and_then(|c| c.get("name"))
+            .and_then(json_non_empty_str),
+        ..Default::default()
+    };
+
+    if let Some(raw_list) = app_node
+        .get("extended")
+        .and_then(|e| e.get("listofdlc"))
+        .and_then(|v| v.as_str())
+    {
+        let mut seen = HashSet::new();
+        for token in raw_list.split(',') {
+            if let Ok(id) = token.trim().parse::<u32>() {
+                if id > 0 && id != app_id && seen.insert(id) {
+                    info.list_of_dlc.push(id);
+                }
+            }
+        }
+    }
+
+    let dlc_set: HashSet<u32> = info.list_of_dlc.iter().copied().collect();
+
+    if let Some(depots_obj) = app_node.get("depots").and_then(|d| d.as_object()) {
+        for (depot_key, depot_val) in depots_obj {
+            let Ok(depot_id) = depot_key.parse::<u32>() else {
+                continue;
+            };
+            let public_node = depot_val.get("manifests").and_then(|m| m.get("public"));
+            let public_gid = public_node
+                .and_then(|p| {
+                    p.get("gid")
+                        .and_then(json_non_empty_str)
+                        .or_else(|| json_non_empty_str(p))
+                })
+                .filter(|g| g.parse::<u64>().is_ok_and(|n| n > 0));
+            let public_size = public_node
+                .and_then(|p| p.get("size"))
+                .and_then(json_u64)
+                .filter(|&s| s > 0);
+            let os_list = depot_val
+                .get("config")
+                .and_then(|c| c.get("oslist"))
+                .and_then(json_non_empty_str);
+
+            let explicit_dlc = depot_val.get("dlcappid").and_then(json_u32);
+            let owner_dlc = if let Some(dlc_id) = explicit_dlc {
+                (dlc_id != app_id).then_some(dlc_id)
+            } else if dlc_set.contains(&depot_id) {
+                // Self-depot: only treat as a content depot if it actually has a
+                // public manifest GID. Empty self-depots remain entitlement-only.
+                public_gid.as_ref().map(|_| depot_id)
+            } else {
+                None
+            };
+
+            if let Some(dlc_id) = owner_dlc {
+                info.dlc_depots
+                    .entry(dlc_id)
+                    .or_default()
+                    .push(RawDepotInfo {
+                        depot_id,
+                        public_gid,
+                        public_size,
+                        os_list,
+                    });
+            } else {
+                info.base_depot_ids.insert(depot_id);
+            }
+        }
+    }
+
+    for depots in info.dlc_depots.values_mut() {
+        depots.sort_by_key(|d| d.depot_id);
+    }
+
+    Ok(info)
+}
+
+pub async fn fetch_steamcmd_appinfo(
+    app_id: u32,
+    force_refresh: bool,
+) -> Result<SteamCmdAppInfo, String> {
+    if !force_refresh {
+        if let Ok(guard) = steamcmd_cache().lock() {
+            if let Some((cached, fetched_at)) = guard.get(&app_id) {
+                if fetched_at.elapsed() < STEAMCMD_CACHE_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+    }
+
+    let client = http::shared_client(STEAMCMD_TIMEOUT_SECS);
+    let url = format!("{STEAMCMD_INFO_URL}/{app_id}");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("SteamCMD request failed for {app_id}: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "SteamCMD returned HTTP {} for {app_id}",
+            resp.status()
+        ));
+    }
+
+    let root: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse SteamCMD JSON for {app_id}: {e}"))?;
+    let parsed = parse_steamcmd_json(app_id, &root)?;
+
+    if let Ok(mut guard) = steamcmd_cache().lock() {
+        guard.insert(app_id, (parsed.clone(), Instant::now()));
+    }
+    Ok(parsed)
+}
+
+fn is_windows_compatible(os_list: Option<&str>) -> bool {
+    let Some(raw) = os_list.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    raw.split(',')
+        .any(|token| token.trim().eq_ignore_ascii_case("windows"))
+}
+
+fn compute_windows_size(depots: &[DlcDepotMeta]) -> Option<u64> {
+    let win_sizes: Vec<u64> = depots
+        .iter()
+        .filter(|d| is_windows_compatible(d.os_list.as_deref()))
+        .filter_map(|d| d.size_bytes)
+        .collect();
+    if !win_sizes.is_empty() {
+        return Some(win_sizes.into_iter().sum());
+    }
+    let any_sizes: Vec<u64> = depots.iter().filter_map(|d| d.size_bytes).collect();
+    if any_sizes.is_empty() {
+        None
+    } else {
+        Some(any_sizes.into_iter().sum())
+    }
+}
+
+/// Pure catalog assembler combining remote metadata with local Lua, depotcache,
+/// and read-only ACF state.
+#[allow(clippy::too_many_arguments)]
+pub fn build_dlc_entries(
+    base_app_id: u32,
+    steamcmd: Option<&SteamCmdAppInfo>,
+    store_dlc_ids: &[u32],
+    names: &HashMap<u32, String>,
+    images: &HashMap<u32, String>,
+    lua_state: &DlcLuaState,
+    local_manifests: &HashSet<(u32, String)>,
+    acf_installed_depots: &HashSet<u32>,
+    acf_disabled_dlcs: &BTreeSet<u32>,
+) -> Vec<DlcCatalogEntry> {
+    let store_set: HashSet<u32> = store_dlc_ids.iter().copied().collect();
+    let mut all_dlc_depot_ids: HashSet<u32> = HashSet::new();
+    let mut base_depot_ids: HashSet<u32> = HashSet::new();
+    let mut candidate_ids: BTreeSet<u32> = BTreeSet::new();
+
+    if let Some(sc) = steamcmd {
+        base_depot_ids.extend(sc.base_depot_ids.iter().copied());
+        for &id in &sc.list_of_dlc {
+            candidate_ids.insert(id);
+        }
+        for (&dlc_id, depots) in &sc.dlc_depots {
+            candidate_ids.insert(dlc_id);
+            for d in depots {
+                if d.depot_id != dlc_id {
+                    all_dlc_depot_ids.insert(d.depot_id);
+                }
+            }
+        }
+    }
+
+    for &id in store_dlc_ids {
+        if id > 0 && id != base_app_id {
+            candidate_ids.insert(id);
+        }
+    }
+
+    // Include any DLCs already declared in the local Lua (excluding base app and
+    // known depots) so users can always toggle or remove them even if delisted.
+    for &id in lua_state
+        .active_app_ids
+        .iter()
+        .chain(lua_state.disabled_app_ids.iter())
+    {
+        if id > 0
+            && id != base_app_id
+            && !base_depot_ids.contains(&id)
+            && !all_dlc_depot_ids.contains(&id)
+            && !lua_state.keyed_depots.contains_key(&id)
+            && !lua_state.disabled_keyed_depots.contains_key(&id)
+        {
+            candidate_ids.insert(id);
+        }
+    }
+
+    let mut entries = Vec::new();
+    for dlc_id in candidate_ids {
+        let raw_depots = steamcmd
+            .and_then(|sc| sc.dlc_depots.get(&dlc_id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let has_real_depot = raw_depots.iter().any(|d| d.public_gid.is_some());
+        let in_lua_active = lua_state.active_app_ids.contains(&dlc_id);
+        let in_lua_disabled = lua_state.disabled_app_ids.contains(&dlc_id);
+        let disabled_in_steam_acf = acf_disabled_dlcs.contains(&dlc_id);
+
+        // Filter out unreleased/phantom entries in `listofdlc` when the Store
+        // list is available, unless backed by a real depot or already in Lua.
+        if !store_set.is_empty()
+            && !store_set.contains(&dlc_id)
+            && !has_real_depot
+            && !in_lua_active
+            && !in_lua_disabled
+        {
+            continue;
+        }
+
+        let depots: Vec<DlcDepotMeta> = raw_depots
+            .iter()
+            .filter(|d| d.public_gid.is_some())
+            .map(|d| {
+                let has_key = lua_state.keyed_depots.contains_key(&d.depot_id);
+                let has_local_manifest = d
+                    .public_gid
+                    .as_ref()
+                    .is_some_and(|gid| local_manifests.contains(&(d.depot_id, gid.clone())))
+                    || lua_state
+                        .pinned_manifests
+                        .get(&d.depot_id)
+                        .is_some_and(|gid| local_manifests.contains(&(d.depot_id, gid.clone())));
+                let installed_in_acf = acf_installed_depots.contains(&d.depot_id);
+                DlcDepotMeta {
+                    depot_id: d.depot_id,
+                    manifest_gid: d.public_gid.clone(),
+                    size_bytes: d.public_size,
+                    os_list: d.os_list.clone(),
+                    has_key,
+                    has_local_manifest,
+                    installed_in_acf,
+                }
+            })
+            .collect();
+
+        let kind = if depots.is_empty() {
+            DlcKind::Entitlement
+        } else {
+            DlcKind::Depot
+        };
+
+        let size_bytes = compute_windows_size(&depots);
+
+        let status = if in_lua_disabled || disabled_in_steam_acf {
+            DlcLocalStatus::Disabled
+        } else if kind == DlcKind::Entitlement {
+            if in_lua_active {
+                DlcLocalStatus::Installed
+            } else {
+                DlcLocalStatus::Missing
+            }
+        } else {
+            let relevant: Vec<&DlcDepotMeta> = {
+                let win: Vec<&DlcDepotMeta> = depots
+                    .iter()
+                    .filter(|d| is_windows_compatible(d.os_list.as_deref()))
+                    .collect();
+                if win.is_empty() {
+                    depots.iter().collect()
+                } else {
+                    win
+                }
+            };
+            let all_installed = !relevant.is_empty() && relevant.iter().all(|d| d.installed_in_acf);
+            let all_ready =
+                !relevant.is_empty() && relevant.iter().all(|d| d.has_key && d.has_local_manifest);
+            let any_present = in_lua_active || relevant.iter().any(|d| d.has_key);
+
+            if all_installed {
+                DlcLocalStatus::Installed
+            } else if in_lua_active && all_ready {
+                DlcLocalStatus::Added
+            } else if any_present {
+                DlcLocalStatus::NeedsManifest
+            } else {
+                DlcLocalStatus::Missing
+            }
+        };
+
+        let name = names
+            .get(&dlc_id)
+            .cloned()
+            .unwrap_or_else(|| format!("DLC {dlc_id}"));
+        let image_url = images.get(&dlc_id).cloned().unwrap_or_default();
+
+        entries.push(DlcCatalogEntry {
+            app_id: dlc_id,
+            name,
+            image_url,
+            kind,
+            status,
+            size_bytes,
+            depots,
+            in_lua_active,
+            in_lua_disabled,
+            disabled_in_steam_acf,
+        });
+    }
+
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries
+}
+
+fn scan_local_manifests(steam_root: &Path) -> HashSet<(u32, String)> {
+    let mut set = HashSet::new();
+    for dir in [
+        steam_root.join("depotcache"),
+        steam_root.join("config").join("depotcache"),
+    ] {
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".manifest") else {
+                continue;
+            };
+            let Some((depot_str, gid)) = stem.split_once('_') else {
+                continue;
+            };
+            if let Ok(depot_id) = depot_str.parse::<u32>() {
+                if !gid.is_empty() && gid.bytes().all(|b| b.is_ascii_digit()) {
+                    set.insert((depot_id, gid.to_string()));
+                }
+            }
+        }
+    }
+    set
+}
+
+pub fn local_manifest_exists(steam_root: &Path, depot_id: u32, gid: &str) -> bool {
+    let pin = DepotManifestPin {
+        depot_id,
+        manifest_id: gid.to_string(),
+    };
+    let file_name = manifest_file_name(&pin);
+    steam_root.join("depotcache").join(&file_name).is_file()
+        || steam_root
+            .join("config")
+            .join("depotcache")
+            .join(&file_name)
+            .is_file()
+}
+
+/// Discovers all DLCs for `base_app_id`, enriching names/covers and local state.
+pub async fn discover_game_dlcs(
+    steam_root: &Path,
+    library_path: Option<&Path>,
+    base_app_id: u32,
+    fallback_base_name: &str,
+    force_refresh: bool,
+) -> Result<DiscoveredDlcCatalog, String> {
+    let steamcmd_fut = fetch_steamcmd_appinfo(base_app_id, force_refresh);
+    let appdetails_fut = async {
+        let client = http::shared_client(STEAMCMD_TIMEOUT_SECS);
+        fetch_app_details(&client, base_app_id).await.ok()
+    };
+
+    let (steamcmd_res, appdetails_opt) = tokio::join!(steamcmd_fut, appdetails_fut);
+    let steamcmd = steamcmd_res.ok();
+
+    let (store_name, store_dlc_ids) = appdetails_opt
+        .and_then(|env| env.data)
+        .map(|data| {
+            let name = data.get("name").and_then(json_non_empty_str);
+            let dlcs = data
+                .get("dlc")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(json_u32).collect::<Vec<u32>>())
+                .unwrap_or_default();
+            (name, dlcs)
+        })
+        .unwrap_or((None, Vec::new()));
+
+    let compat = SteamCompat::new(&steam_root.to_string_lossy());
+    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
+    let (has_lua, lua_state) = match fs::read_to_string(&lua_path) {
+        Ok(content) => (true, inspect_dlc_lua(&content, base_app_id)),
+        Err(_) => (
+            false,
+            DlcLuaState {
+                is_dlc_only: true,
+                ..Default::default()
+            },
+        ),
+    };
+
+    let local_manifests = scan_local_manifests(steam_root);
+    let (acf_installed_depots, acf_disabled_dlcs) = if let Some(lib_path) = library_path {
+        let editor = SteamAcfEditor::for_app(lib_path, base_app_id);
+        let installed: HashSet<u32> = editor
+            .installed_depot_manifests()
+            .into_iter()
+            .map(|(depot_id, _)| depot_id)
+            .collect();
+        let disabled = editor.disabled_dlc_ids();
+        (installed, disabled)
+    } else {
+        (HashSet::new(), BTreeSet::new())
+    };
+
+    // Collect candidate IDs first so we can batch-fetch names & covers in one
+    // `IStoreBrowseService/GetItems/v1` call.
+    let pre_entries = build_dlc_entries(
+        base_app_id,
+        steamcmd.as_ref(),
+        &store_dlc_ids,
+        &HashMap::new(),
+        &HashMap::new(),
+        &lua_state,
+        &local_manifests,
+        &acf_installed_depots,
+        &acf_disabled_dlcs,
+    );
+    let dlc_ids: Vec<u32> = pre_entries.iter().map(|e| e.app_id).collect();
+
+    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut images: HashMap<u32, String> = HashMap::new();
+    if !dlc_ids.is_empty() {
+        let metas = store_items::fetch_store_items_for_country(dlc_ids, "US").await;
+        for (id, meta) in metas {
+            if let Some(n) = meta.name.filter(|s| !s.trim().is_empty()) {
+                names.insert(id, n);
+            }
+            if let Some(img) = meta.hero_image_url.or(meta.library_capsule_url) {
+                images.insert(id, img);
+            }
+        }
+    }
+
+    let entries = build_dlc_entries(
+        base_app_id,
+        steamcmd.as_ref(),
+        &store_dlc_ids,
+        &names,
+        &images,
+        &lua_state,
+        &local_manifests,
+        &acf_installed_depots,
+        &acf_disabled_dlcs,
+    );
+
+    let base_name = store_name
+        .or_else(|| steamcmd.as_ref().and_then(|s| s.name.clone()))
+        .unwrap_or_else(|| fallback_base_name.to_string());
+
+    Ok(DiscoveredDlcCatalog {
+        base_app_id,
+        base_name,
+        has_lua,
+        is_dlc_only_lua: lua_state.is_dlc_only,
+        entries,
+    })
+}
+
+/// Convenience helper returning `dlc_id -> Vec<depot_id>` from a catalog.
+pub fn dlc_depot_map_from_steamcmd(info: &SteamCmdAppInfo) -> BTreeMap<u32, Vec<u32>> {
+    info.dlc_depots
+        .iter()
+        .map(|(&dlc_id, depots)| {
+            let ids: Vec<u32> = depots
+                .iter()
+                .filter(|d| d.public_gid.is_some())
+                .map(|d| d.depot_id)
+                .collect();
+            (dlc_id, ids)
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_steamcmd_distinguishes_depot_dlc_and_ignores_empty_self_depot() {
+        let payload = json!({
+            "data": {
+                "1000": {
+                    "common": { "name": "Test Game" },
+                    "extended": { "listofdlc": "2001,2002,2003" },
+                    "depots": {
+                        "1001": { "manifests": { "public": { "gid": "111", "size": "5000" } } },
+                        "2001": { "config": { "oslist": "windows" } },
+                        "2002": {
+                            "dlcappid": "2002",
+                            "config": { "oslist": "windows" },
+                            "manifests": { "public": { "gid": "222", "size": "2048" } }
+                        },
+                        "2099": {
+                            "dlcappid": "2002",
+                            "config": { "oslist": "linux" },
+                            "manifests": { "public": { "gid": "333", "size": "9999" } }
+                        }
+                    }
+                }
+            }
+        });
+
+        let parsed = parse_steamcmd_json(1000, &payload).expect("valid json");
+        assert_eq!(parsed.name.as_deref(), Some("Test Game"));
+        assert_eq!(parsed.list_of_dlc, vec![2001, 2002, 2003]);
+        assert!(parsed.base_depot_ids.contains(&1001));
+        // 2001 is an empty self-depot with no public manifest -> not in dlc_depots
+        assert!(!parsed.dlc_depots.contains_key(&2001));
+        assert_eq!(parsed.dlc_depots.get(&2002).map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn build_entries_filters_phantom_dlcs_and_computes_windows_size_and_statuses() {
+        let mut sc = SteamCmdAppInfo {
+            name: Some("Base".into()),
+            list_of_dlc: vec![2001, 2002, 2003, 9999],
+            ..Default::default()
+        };
+        sc.dlc_depots.insert(
+            2002,
+            vec![
+                RawDepotInfo {
+                    depot_id: 20021,
+                    public_gid: Some("555".into()),
+                    public_size: Some(1024),
+                    os_list: Some("windows".into()),
+                },
+                RawDepotInfo {
+                    depot_id: 20022,
+                    public_gid: Some("666".into()),
+                    public_size: Some(4096),
+                    os_list: Some("linux".into()),
+                },
+            ],
+        );
+
+        let lua_state = inspect_dlc_lua(
+            "addappid(2001)\naddappid(2002)\naddappid(20021, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\n-- addappid(2003)\n",
+            1000,
+        );
+        let mut local_manifests = HashSet::new();
+        local_manifests.insert((20021, "555".to_string()));
+
+        // Store lists 2001, 2002, 2003 — 9999 is a phantom/unreleased entry.
+        let entries = build_dlc_entries(
+            1000,
+            Some(&sc),
+            &[2001, 2002, 2003],
+            &HashMap::new(),
+            &HashMap::new(),
+            &lua_state,
+            &local_manifests,
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+
+        assert_eq!(entries.len(), 3);
+        let e2001 = entries.iter().find(|e| e.app_id == 2001).unwrap();
+        assert_eq!(e2001.kind, DlcKind::Entitlement);
+        assert_eq!(e2001.status, DlcLocalStatus::Installed);
+
+        let e2002 = entries.iter().find(|e| e.app_id == 2002).unwrap();
+        assert_eq!(e2002.kind, DlcKind::Depot);
+        assert_eq!(e2002.size_bytes, Some(1024)); // Windows only, not 1024+4096
+        assert_eq!(e2002.status, DlcLocalStatus::Added);
+
+        let e2003 = entries.iter().find(|e| e.app_id == 2003).unwrap();
+        assert_eq!(e2003.status, DlcLocalStatus::Disabled);
+    }
+
+    #[test]
+    fn parse_acf_disabled_dlc_reads_userconfig_and_falls_back_to_mountedconfig() {
+        let acf = r#"
+"AppState"
+{
+	"appid"		"1000"
+	"UserConfig"
+	{
+		"language"		"english"
+		"DisabledDLC"		"2001, 2002"
+	}
+}
+"#;
+        let ids = SteamAcfEditor::parse_disabled_dlc_ids(acf);
+        assert!(ids.contains(&2001));
+        assert!(ids.contains(&2002));
+        assert_eq!(ids.len(), 2);
+    }
+}

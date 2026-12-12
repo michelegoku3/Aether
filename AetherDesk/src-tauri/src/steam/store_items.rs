@@ -43,6 +43,8 @@ pub struct StoreItemMeta {
     /// Lowercase type string ("game", "dlc", "demo", "mod", "rerelease",
     /// "tool", "video", "music", "advertising"); "" when GetItems had no body.
     pub kind: String,
+    /// Display name returned by `GetItems`, when non-empty.
+    pub name: Option<String>,
     /// Set only for DLC of another app; None for base games and demos.
     pub parent_appid: Option<u32>,
     /// True when Steam returned a row with no name and no type: it strips all
@@ -533,6 +535,10 @@ async fn fetch_chunk(
             app_id,
             StoreItemMeta {
                 kind: item.type_code.map(map_type_code).unwrap_or_default(),
+                name: item
+                    .name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty()),
                 parent_appid,
                 // Steam strips name + type from fully delisted DLC entries.
                 delisted_blank: name_empty && item.type_code.is_none(),

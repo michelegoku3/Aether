@@ -118,6 +118,61 @@ impl SteamAcfEditor {
         Self::installed_depot_manifest_in(&lines, depot_id)
     }
 
+    /// DLC AppIDs currently disabled by the user in Steam's DLC tab
+    /// (`UserConfig.DisabledDLC` preferred, `MountedConfig.DisabledDLC`
+    /// fallback). Read-only; never mutated by AetherDesk.
+    pub fn disabled_dlc_ids(&self) -> std::collections::BTreeSet<u32> {
+        let Ok(content) = self.read_raw() else {
+            return std::collections::BTreeSet::new();
+        };
+        Self::parse_disabled_dlc_ids(&content)
+    }
+
+    pub(crate) fn parse_disabled_dlc_ids(content: &str) -> std::collections::BTreeSet<u32> {
+        let lines: Vec<String> = content.lines().map(str::to_string).collect();
+        for section in ["\"UserConfig\"", "\"MountedConfig\""] {
+            if let Some(raw) = Self::find_section_key(&lines, section, "DisabledDLC") {
+                return raw
+                    .split(',')
+                    .filter_map(|token| token.trim().parse::<u32>().ok())
+                    .filter(|&id| id > 0)
+                    .collect();
+            }
+        }
+        std::collections::BTreeSet::new()
+    }
+
+    fn find_section_key(lines: &[String], section_quoted: &str, key_name: &str) -> Option<String> {
+        let start = lines
+            .iter()
+            .position(|line| line.trim().eq_ignore_ascii_case(section_quoted))?;
+        let mut depth = 0i32;
+        let mut opened = false;
+        for line in lines.iter().skip(start + 1) {
+            let trimmed = line.trim();
+            if trimmed == "{" {
+                depth += 1;
+                opened = true;
+                continue;
+            }
+            if trimmed == "}" {
+                depth -= 1;
+                if opened && depth <= 0 {
+                    break;
+                }
+                continue;
+            }
+            if depth == 1 {
+                if let Some(caps) = KEY_VALUE_RE.captures(line) {
+                    if caps[1].eq_ignore_ascii_case(key_name) {
+                        return Some(caps[2].trim().to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// All `(depot_id, manifest_gid)` pairs declared in `InstalledDepots` with
     /// a positive numeric manifest GID.
     pub fn installed_depot_manifests(&self) -> Vec<(u32, String)> {
