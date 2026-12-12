@@ -345,13 +345,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
 
       {isApplying && (
         <div className="version-progress" role="status" aria-live="polite">
-          <div className="version-progress-bar">
-            <div
-              className="version-progress-fill"
-              style={{ width: `${Math.max(5, Math.min(100, acquisition.snapshot?.progress ?? 15))}%` }}
-            />
-          </div>
-          <div className="acquisition-progress-footer">
+          <div className="acquisition-progress-header">
             <span className="version-progress-label">
               {acquisition.snapshot?.message || 'Applying manifest edits...'}
             </span>
@@ -365,6 +359,12 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
             >
               &times;
             </button>
+          </div>
+          <div className="version-progress-bar">
+            <div
+              className="version-progress-fill"
+              style={{ width: `${Math.max(5, Math.min(100, acquisition.snapshot?.progress ?? 15))}%` }}
+            />
           </div>
         </div>
       )}

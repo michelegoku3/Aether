@@ -4035,7 +4035,7 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-.acquisition-progress-footer {
+.acquisition-progress-header {
   display: flex;
   align-items: center;
   justify-content: space-between;

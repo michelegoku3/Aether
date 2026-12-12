@@ -250,15 +250,7 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
       {/* Live progress bar — driven by acquisition://state & versioning://progress. */}
       {isApplying && (
         <div className="version-progress" role="status" aria-live="polite">
-          <div className="version-progress-bar">
-            <div
-              className="version-progress-fill"
-              style={{
-                width: `${Math.max(5, Math.min(100, liveProgress?.step ?? acquisition.snapshot?.progress ?? 10))}%`,
-              }}
-            />
-          </div>
-          <div className="acquisition-progress-footer">
+          <div className="acquisition-progress-header">
             <span className="version-progress-label">
               {liveProgress
                 ? `Step ${liveProgress.step}/100 — ${liveProgress.message}`
@@ -274,6 +266,14 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
             >
               &times;
             </button>
+          </div>
+          <div className="version-progress-bar">
+            <div
+              className="version-progress-fill"
+              style={{
+                width: `${Math.max(5, Math.min(100, liveProgress?.step ?? acquisition.snapshot?.progress ?? 10))}%`,
+              }}
+            />
           </div>
         </div>
       )}

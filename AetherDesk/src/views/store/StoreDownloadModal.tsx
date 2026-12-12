@@ -85,13 +85,7 @@ export function StoreDownloadModal({
 
           {isDownloading && (
             <div className="version-progress" role="status" aria-live="polite">
-              <div className="version-progress-bar">
-                <div
-                  className="version-progress-fill"
-                  style={{ width: `${Math.max(5, Math.min(100, acquisitionState?.progress ?? 10))}%` }}
-                />
-              </div>
-              <div className="acquisition-progress-footer">
+              <div className="acquisition-progress-header">
                 <span className="version-progress-label">{acquisitionState?.message || 'Preparing download...'}</span>
                 {onCancel && (
                   <button
@@ -105,6 +99,12 @@ export function StoreDownloadModal({
                     &times;
                   </button>
                 )}
+              </div>
+              <div className="version-progress-bar">
+                <div
+                  className="version-progress-fill"
+                  style={{ width: `${Math.max(5, Math.min(100, acquisitionState?.progress ?? 10))}%` }}
+                />
               </div>
             </div>
           )}
