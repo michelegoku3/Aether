@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { AddDlcModal } from './AddDlcModal';
 import { mockInvokeCommands } from '../test/tauriMocks';
+import { ToastViewport } from '../ui/ToastViewport';
 import type { GameDlcCatalogResponse } from '../types/dlc';
 
 const catalogFixture: GameDlcCatalogResponse = {
@@ -130,7 +131,8 @@ describe('AddDlcModal', () => {
     );
   });
 
-  it('disables Tools install/uninstall when the selected game is not installed locally', async () => {
+  it('shows an error toast on Install when the selected game is not installed locally', async () => {
+    const installUnlockerSpy = vi.fn();
     mockInvokeCommands({
       get_settings: { show_depotbox_source: false },
       get_game_dlcs: {
@@ -144,18 +146,26 @@ describe('AddDlcModal', () => {
           canInstall: false,
         },
       },
+      install_dlc_unlocker: installUnlockerSpy,
     });
 
     const user = userEvent.setup();
-    render(<AddDlcModal appId={1245620} gameName="ELDEN RING" onClose={vi.fn()} />);
+    render(
+      <>
+        <AddDlcModal appId={1245620} gameName="ELDEN RING" onClose={vi.fn()} />
+        <ToastViewport />
+      </>
+    );
 
     await screen.findByText('Shadow of the Erdtree');
     await user.click(screen.getByRole('tab', { name: 'Tools' }));
 
-    expect(
-      screen.getByText('This game must be installed locally before you can install or uninstall SmokeAPI or CreamAPI.')
-    ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled();
+    const installBtn = screen.getByRole('button', { name: 'Install' });
+    expect(installBtn).toBeEnabled();
+    await user.click(installBtn);
+
+    expect(await screen.findByText('Tools require the selected game to be installed locally.')).toBeInTheDocument();
+    expect(installUnlockerSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Uninstall' })).toBeDisabled();
   });
 });

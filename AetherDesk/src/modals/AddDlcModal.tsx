@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ModalShell } from '../ui/ModalShell';
 import { RefreshIcon } from '../ui/icons';
+import { toast } from '../ui/toastStore';
 import { useDlcManager, type DlcFilter } from '../hooks/useDlcManager';
 import { getSettings } from '../hooks/useSettings';
 import type { DlcBundleSource, DlcCatalogEntry, DlcLocalStatus, DlcUnlockerKind } from '../types/dlc';
@@ -69,6 +70,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
 
   const [depotSource, setDepotSource] = useState<DepotSourceOption>('luaToolsSingle');
   const [unlockerKind, setUnlockerKind] = useState<DlcUnlockerKind>('smokeApi');
+  const [failedImages, setFailedImages] = useState<Record<number, true>>({});
 
   const isBusy = state.phase === 'ready' && state.busy.kind !== 'idle';
 
@@ -149,7 +151,11 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
   };
 
   const handleInstallUnlocker = async () => {
-    if (state.phase !== 'ready' || !state.catalog.installed) return;
+    if (state.phase !== 'ready') return;
+    if (!state.catalog.installed) {
+      toast.error('Tools require the selected game to be installed locally.');
+      return;
+    }
     const allIds = state.catalog.dlcs.map((d) => d.appId);
     await installUnlocker(unlockerKind, allIds, true).catch(() => {});
   };
@@ -194,6 +200,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
         title={title}
         onClose={onClose}
         closeDisabled={isBusy}
+        closeOnOverlayClick={false}
         closeOnEscape={!showDepotSourceModal}
         containerClassName={`dlc-modal${state.phase === 'ready' && state.tab === 'lua' ? ' dlc-modal--lua' : ''}`}
         bodyClassName="dlc-modal-body"
@@ -318,8 +325,14 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                           className={`dlc-row ${checked ? 'dlc-row--selected' : ''}`}
                           onClick={() => dispatch({ type: 'TOGGLE_SELECT', dlcId: dlc.appId })}
                         >
-                          {dlc.imageUrl ? (
-                            <img className="dlc-row-thumb" src={dlc.imageUrl} alt="" loading="lazy" />
+                          {dlc.imageUrl && !failedImages[dlc.appId] ? (
+                            <img
+                              className="dlc-row-thumb"
+                              src={dlc.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              onError={() => setFailedImages((prev) => ({ ...prev, [dlc.appId]: true }))}
+                            />
                           ) : (
                             <div className="dlc-row-thumb dlc-row-thumb--empty">DLC</div>
                           )}
@@ -382,6 +395,11 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
 
             {state.tab === 'unlocker' && (
               <div className="dlc-unlocker-panel">
+                <p className="dlc-unlocker-note">
+                  Enable Tools only if, after adding DLCs in AetherDLL, they still cannot be played because they remain
+                  locked in-game.
+                </p>
+
                 <div className="dlc-unlocker-status-card">
                   <div className="dlc-unlocker-stat">
                     <span className="dlc-unlocker-label">Current Unlocker</span>
@@ -405,17 +423,6 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                     <strong className="dlc-unlocker-value">{state.catalog.unlockerStatus.backupCount}</strong>
                   </div>
                 </div>
-
-                {!state.catalog.installed && (
-                  <p className="dlc-unlocker-warning">
-                    This game must be installed locally before you can install or uninstall SmokeAPI or CreamAPI.
-                  </p>
-                )}
-
-                <p className="dlc-unlocker-note">
-                  Enable Tools only if, after adding DLCs in AetherDLL, they still cannot be played because they remain
-                  locked in-game.
-                </p>
 
                 <div className="dlc-unlocker-choices">
                   <label
@@ -453,7 +460,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                   <button
                     type="button"
                     className="dlc-btn dlc-btn-primary dlc-unlocker-action-btn"
-                    disabled={isBusy || !state.catalog.installed || !state.catalog.unlockerStatus.canInstall}
+                    disabled={isBusy || (state.catalog.installed && !state.catalog.unlockerStatus.canInstall)}
                     onClick={() => void handleInstallUnlocker()}
                   >
                     {state.busy.kind === 'installingUnlocker' ? 'Installing...' : 'Install'}

@@ -512,7 +512,7 @@ pub async fn discover_game_dlcs(
     let (steamcmd_res, appdetails_opt) = tokio::join!(steamcmd_fut, appdetails_fut);
     let steamcmd = steamcmd_res.ok();
 
-    let (store_name, store_dlc_ids) = appdetails_opt
+    let (store_name, store_dlc_ids, base_image_url) = appdetails_opt
         .and_then(|env| env.data)
         .map(|data| {
             let name = data.get("name").and_then(json_non_empty_str);
@@ -521,9 +521,13 @@ pub async fn discover_game_dlcs(
                 .and_then(|v| v.as_array())
                 .map(|arr| arr.iter().filter_map(json_u32).collect::<Vec<u32>>())
                 .unwrap_or_default();
-            (name, dlcs)
+            let image = data
+                .get("header_image")
+                .and_then(json_non_empty_str)
+                .or_else(|| data.get("capsule_image").and_then(json_non_empty_str));
+            (name, dlcs, image)
         })
-        .unwrap_or((None, Vec::new()));
+        .unwrap_or((None, Vec::new(), None));
 
     let compat = SteamCompat::new(&steam_root.to_string_lossy());
     let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
@@ -570,13 +574,39 @@ pub async fn discover_game_dlcs(
     let mut names: HashMap<u32, String> = HashMap::new();
     let mut images: HashMap<u32, String> = HashMap::new();
     if !dlc_ids.is_empty() {
-        let metas = store_items::fetch_store_items_for_country(dlc_ids, "US").await;
+        let metas = store_items::fetch_store_items_for_country(dlc_ids.clone(), "US").await;
         for (id, meta) in metas {
             if let Some(n) = meta.name.filter(|s| !s.trim().is_empty()) {
                 names.insert(id, n);
             }
             if let Some(img) = meta.hero_image_url.or(meta.library_capsule_url) {
                 images.insert(id, img);
+            }
+        }
+
+        // Hidden or pre-purchase DLCs have no Steam Store page, so GetItems returns
+        // neither artwork nor a display name. Fall back to the base game's header
+        // thumbnail and, for a small number of unnamed DLCs, resolve names via SteamCMD.
+        if let Some(ref fallback_img) = base_image_url {
+            for &id in &dlc_ids {
+                images.entry(id).or_insert_with(|| fallback_img.clone());
+            }
+        }
+        let unnamed: Vec<u32> = dlc_ids
+            .iter()
+            .copied()
+            .filter(|id| !names.contains_key(id))
+            .take(8)
+            .collect();
+        if !unnamed.is_empty() {
+            let mut join_set = tokio::task::JoinSet::new();
+            for id in unnamed {
+                join_set.spawn(async move { (id, fetch_steamcmd_appinfo(id, false).await.ok()) });
+            }
+            while let Some(Ok((id, info))) = join_set.join_next().await {
+                if let Some(n) = info.and_then(|i| i.name).filter(|s| !s.trim().is_empty()) {
+                    names.insert(id, n);
+                }
             }
         }
     }
