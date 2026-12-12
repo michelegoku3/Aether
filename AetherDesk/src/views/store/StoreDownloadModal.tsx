@@ -6,6 +6,7 @@ interface StoreDownloadModalProps {
   game: StoreGameResult;
   source: StoreDownloadSource;
   showDepotBox?: boolean;
+  luaToolsAvailable?: boolean;
   isDownloading: boolean;
   acquisitionState?: AcquisitionSnapshot | null;
   canCancel?: boolean;
@@ -20,6 +21,7 @@ export function StoreDownloadModal({
   game,
   source,
   showDepotBox = false,
+  luaToolsAvailable,
   isDownloading,
   acquisitionState = null,
   canCancel = false,
@@ -29,6 +31,7 @@ export function StoreDownloadModal({
   onDownloadSpecific,
   onClose,
 }: StoreDownloadModalProps) {
+  const isLuaToolsAvailable = luaToolsAvailable ?? Boolean(game.has_luatools_manifest);
   return (
     <div className="modal-overlay" onClick={isDownloading ? undefined : onClose}>
       <div className="modal-container" onClick={(event) => event.stopPropagation()}>
@@ -56,6 +59,9 @@ export function StoreDownloadModal({
                 className={`source-btn ${source === 'hubcap' ? 'active' : ''}`}
               >
                 Hubcap
+                {game.has_manifest && (
+                  <span className="source-available-dot" title="Available on Hubcap" aria-label="Available on Hubcap" />
+                )}
               </button>
               <button
                 disabled={isDownloading}
@@ -63,6 +69,13 @@ export function StoreDownloadModal({
                 className={`source-btn ${source === 'luatools' ? 'active' : ''}`}
               >
                 LuaTools
+                {isLuaToolsAvailable && (
+                  <span
+                    className="source-available-dot"
+                    title="Available on LuaTools"
+                    aria-label="Available on LuaTools"
+                  />
+                )}
               </button>
               {showDepotBox && (
                 <button

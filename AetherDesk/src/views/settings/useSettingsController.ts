@@ -178,6 +178,13 @@ export function useSettingsController(params: Params) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // Refresh the live LuaTools daily counter each time the user returns to Settings.
+  useEffect(() => {
+    if (!active || !hasBootstrappedRef.current || !luaTools.auth.signedIn) return;
+    void luaTools.refreshUsage(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
   // A Steam sign-in/sign-out happens in another window: refresh the picker on
   // focus instead of polling loginusers.vdf in the background.
   useEffect(() => {

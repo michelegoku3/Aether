@@ -89,6 +89,7 @@ export const StoreView = memo(function StoreView({
           game={download.selectedGame}
           source={download.source}
           showDepotBox={download.showDepotBox}
+          luaToolsAvailable={download.luaToolsAvailable}
           isDownloading={download.isDownloading}
           acquisitionState={download.acquisitionState}
           canCancel={download.canCancel}

@@ -33,7 +33,9 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   const [selectedGame, setSelectedGame] = useState<StoreGameResult | null>(null);
   const [source, setSource] = useState<StoreDownloadSource>('hubcap');
   const [showDepotBox, setShowDepotBox] = useState(false);
+  const [luaToolsAvailable, setLuaToolsAvailable] = useState(false);
   const [isRequesting, setIsRequesting] = useState(false);
+  const selectedAppIdRef = useRef<string | null>(null);
   const [versionGame, setVersionGame] = useState<StoreGameResult | null>(null);
   const [manifestRows, setManifestRows] = useState<LuaManifestRow[]>([]);
   const acquisition = useAcquisitionState(selectedGame ? Number(selectedGame.appId) : null);
@@ -49,13 +51,36 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   useModalDismiss(() => setSelectedGame(null), isDownloading);
 
   const closeDownload = useCallback(() => {
-    if (!isDownloading) setSelectedGame(null);
+    if (!isDownloading) {
+      selectedAppIdRef.current = null;
+      setSelectedGame(null);
+      setLuaToolsAvailable(false);
+    }
   }, [isDownloading]);
 
   const openDownload = useCallback(async (game: StoreGameResult) => {
+    selectedAppIdRef.current = String(game.appId);
     setSelectedGame(game);
+    setLuaToolsAvailable(Boolean(game.has_luatools_manifest));
     setIsRequesting(false);
     sourceTouched.current = false;
+
+    if (game.has_luatools_manifest === undefined) {
+      const targetAppId = String(game.appId);
+      void Promise.resolve(
+        invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: [Number(game.appId)] })
+      )
+        .then((map) => {
+          if (selectedAppIdRef.current !== targetAppId || !map || typeof map !== 'object') return;
+          const flag = map[targetAppId];
+          if (typeof flag === 'boolean') {
+            setLuaToolsAvailable(flag);
+          }
+        })
+        .catch(() => {
+          // Best-effort badge probe; never disrupts the download modal.
+        });
+    }
     try {
       const [settingsResult, authResult] = await Promise.allSettled([
         getSettings(),
@@ -179,6 +204,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     selectedGame,
     source,
     showDepotBox,
+    luaToolsAvailable,
     isDownloading,
     acquisitionState: acquisition.snapshot,
     canCancel: acquisition.canCancel,

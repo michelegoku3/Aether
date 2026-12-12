@@ -1,5 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { ACQUISITION_STATE_EVENT, type AcquisitionSnapshot } from '../../constants/library';
 import type { LuaToolsAuthStatus, LuaToolsUsage } from './types';
 
 const SIGNED_OUT: LuaToolsAuthStatus = { signedIn: false, displayName: null, email: null };
@@ -39,6 +41,31 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     } catch (err) {
       console.warn('[settings] failed to load LuaTools auth status:', err);
     }
+  }, [refreshUsage]);
+
+  // Refresh the live X/25 daily counter whenever a LuaTools acquisition finishes.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void Promise.resolve(
+      listen<AcquisitionSnapshot>(ACQUISITION_STATE_EVENT, (event) => {
+        if (event.payload?.provider === 'luatools' && event.payload?.phase === 'completed') {
+          void refreshUsage(true);
+        }
+      })
+    )
+      .then((fn) => {
+        if (typeof fn !== 'function') return;
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Non-Tauri unit test environments may not expose the event bridge.
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, [refreshUsage]);
 
   const open = useCallback(() => {
@@ -144,6 +171,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     code,
     error,
     refresh,
+    refreshUsage,
     open,
     close,
     signIn,

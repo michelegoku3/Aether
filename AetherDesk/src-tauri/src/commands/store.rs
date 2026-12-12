@@ -54,6 +54,13 @@ pub async fn check_denuvo_bulk(
 }
 
 #[tauri::command]
+pub async fn check_luatools_availability_bulk(
+    app_ids: Vec<u32>,
+) -> Result<HashMap<u32, bool>, String> {
+    Ok(crate::providers::luatools::check_availability_bulk(app_ids).await)
+}
+
+#[tauri::command]
 pub async fn trigger_hubcap_download(
     app: tauri::AppHandle,
     app_id: u32,

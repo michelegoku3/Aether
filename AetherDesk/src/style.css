@@ -1447,6 +1447,7 @@ body {
 }
 
 .source-btn {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
   background-color: var(--bg-control);
@@ -1459,6 +1460,24 @@ body {
   border-radius: 6px;
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+.source-available-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.8);
+  pointer-events: none;
+}
+
+.source-btn.active .source-available-dot {
+  box-shadow:
+    0 0 0 1.5px rgba(10, 18, 30, 0.75),
+    0 0 6px rgba(56, 189, 248, 0.9);
 }
 
 .source-btn:hover {

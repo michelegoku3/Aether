@@ -92,4 +92,23 @@ describe('StoreDownloadModal', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel download' }));
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it('shows blue availability dots on Hubcap and LuaTools when available', () => {
+    const view = render(
+      <StoreDownloadModal
+        game={{ ...game, has_manifest: true }}
+        source="hubcap"
+        luaToolsAvailable={true}
+        isDownloading={false}
+        onSourceChange={vi.fn()}
+        onDownloadLatest={vi.fn()}
+        onDownloadSpecific={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(view.container.querySelectorAll('.source-available-dot')).toHaveLength(2);
+    expect(screen.getByLabelText('Available on Hubcap')).toBeInTheDocument();
+    expect(screen.getByLabelText('Available on LuaTools')).toBeInTheDocument();
+  });
 });

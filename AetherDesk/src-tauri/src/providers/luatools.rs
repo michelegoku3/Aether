@@ -1,8 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::manifest::identity::verify_manifest_bytes;
 use crate::manifest::package::{ManifestPackage, ManifestPackageExtractor, ManifestPackageFile};
@@ -15,6 +17,10 @@ const API_BASE_URL: &str = "https://lua.tools";
 const DIRECT_CHECK_APIS_URL: &str = "http://167.235.229.108/check_apis";
 const DIRECT_CHECK_USER_AGENT: &str = "secretgoonpoon";
 const SOURCE_CHECK_TIMEOUT_SECONDS: u64 = 30;
+const AVAILABILITY_SINGLE_TIMEOUT_SECONDS: u64 = 15;
+const AVAILABILITY_BATCH_TIMEOUT_SECONDS: u64 = 8;
+const AVAILABILITY_BATCH_CONCURRENCY: usize = 4;
+const AVAILABILITY_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const USAGE_TIMEOUT_SECONDS: u64 = 10;
 pub const DAILY_DOWNLOAD_LIMIT: u32 = 25;
 const PUBLIC_MANIFEST_BASE_URL: &str = "https://manifest.luastools.xyz/m";
@@ -28,6 +34,99 @@ const DEPOT_MANIFEST_TIMEOUT_SECONDS: u64 = 60;
 /// small fan-out keeps a full completion well under a minute without ever
 /// looking like a burst.
 const DEPOT_MANIFEST_CONCURRENCY: usize = 3;
+
+/// Process-wide in-memory cache of LuaTools per-AppID availability so Store
+/// page enrichment and the Download modal share results without repeating
+/// `check_apis` probes.
+fn availability_cache() -> &'static Mutex<HashMap<u32, (bool, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<u32, (bool, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Checks LuaTools source availability for a batch of AppIDs via the direct
+/// unauthenticated `check_apis` endpoint with bounded concurrency and a
+/// 10-minute in-memory session cache.
+pub async fn check_availability_bulk(app_ids: Vec<u32>) -> HashMap<u32, bool> {
+    let mut unique: Vec<u32> = app_ids.into_iter().filter(|&id| id > 0).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return HashMap::new();
+    }
+
+    let now = Instant::now();
+    let mut results = HashMap::with_capacity(unique.len());
+    let mut to_fetch = Vec::new();
+    if let Ok(guard) = availability_cache().lock() {
+        for app_id in unique {
+            if let Some(&(available, fetched_at)) = guard.get(&app_id) {
+                if now.duration_since(fetched_at) < AVAILABILITY_CACHE_TTL {
+                    results.insert(app_id, available);
+                    continue;
+                }
+            }
+            to_fetch.push(app_id);
+        }
+    } else {
+        to_fetch = unique;
+    }
+
+    if to_fetch.is_empty() {
+        return results;
+    }
+
+    let timeout_secs = if to_fetch.len() == 1 {
+        AVAILABILITY_SINGLE_TIMEOUT_SECONDS
+    } else {
+        AVAILABILITY_BATCH_TIMEOUT_SECONDS
+    };
+    let client = http::shared_client(timeout_secs);
+    let semaphore = Arc::new(Semaphore::new(AVAILABILITY_BATCH_CONCURRENCY));
+    let mut tasks = JoinSet::new();
+
+    for app_id in to_fetch {
+        let client = client.clone();
+        let semaphore = Arc::clone(&semaphore);
+        tasks.spawn(async move {
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return None;
+            };
+            let response = client
+                .get(DIRECT_CHECK_APIS_URL)
+                .header(reqwest::header::USER_AGENT, DIRECT_CHECK_USER_AGENT)
+                .query(&[("appid", app_id)])
+                .timeout(Duration::from_secs(timeout_secs))
+                .send()
+                .await
+                .ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            let statuses: HashMap<String, String> = response.json().await.ok()?;
+            let available = !rank_available_sources(&statuses).is_empty();
+            Some((app_id, available))
+        });
+    }
+
+    let mut fresh = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Some((app_id, available))) = joined {
+            results.insert(app_id, available);
+            fresh.push((app_id, available));
+        }
+    }
+
+    if !fresh.is_empty() {
+        let stamped = Instant::now();
+        if let Ok(mut guard) = availability_cache().lock() {
+            for (app_id, available) in fresh {
+                guard.insert(app_id, (available, stamped));
+            }
+        }
+    }
+
+    results
+}
 
 /// Fetches a raw `.manifest` from the public LuaTools mirror
 /// (`GET https://manifest.luastools.xyz/m/{depot_id}/{manifest_gid}`) without

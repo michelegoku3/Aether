@@ -8,6 +8,7 @@ export interface GameCardModel {
   imageUrl?: string;
   heroImageUrl?: string;
   has_manifest?: boolean;
+  has_luatools_manifest?: boolean;
   has_denuvo?: boolean;
   has_nsfw?: boolean;
   has_delisted?: boolean;
@@ -137,10 +138,16 @@ const GameCardInner = <T extends GameCardModel>({
         </span>
       )}
 
-      {!pinsToFix && !game.installed && !game.installing && game.has_manifest && (
+      {!pinsToFix && !game.installed && !game.installing && (game.has_manifest || game.has_luatools_manifest) && (
         <span
           className={`badge-available ${game.has_denuvo ? 'denuvo' : ''}`}
-          title={game.has_denuvo ? 'Available on Hubcap, Denuvo detected' : 'Available on Hubcap'}
+          title={`${
+            game.has_manifest && game.has_luatools_manifest
+              ? 'Available on Hubcap & LuaTools'
+              : game.has_luatools_manifest
+                ? 'Available on LuaTools'
+                : 'Available on Hubcap'
+          }${game.has_denuvo ? ', Denuvo detected' : ''}`}
         >
           Available
         </span>

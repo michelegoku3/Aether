@@ -239,6 +239,7 @@ fn main() {
             commands::store::get_cached_store_search,
             commands::store::get_trending_store_games,
             commands::store::check_denuvo_bulk,
+            commands::store::check_luatools_availability_bulk,
             commands::store::trigger_hubcap_download,
             commands::store::trigger_depotbox_download,
             commands::store::trigger_luatools_download,
