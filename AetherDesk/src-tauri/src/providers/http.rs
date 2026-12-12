@@ -1,9 +1,229 @@
-use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, USER_AGENT};
+use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const DEFAULT_USER_AGENT: &str = "AetherDesk/1.0";
+/// Cloudflare DNS-over-HTTPS IP literal so resolution never depends on the
+/// system DNS that may be blocked or sinkholed by an ISP.
+const DOH_ENDPOINT: &str = "https://1.1.1.1/dns-query";
+const DOH_TIMEOUT_SECS: u64 = 5;
+const DOH_MIN_TTL_SECS: u64 = 30;
+const DOH_MAX_TTL_SECS: u64 = 300;
+
+#[derive(Debug, Deserialize)]
+struct DohResponse {
+    #[serde(rename = "Status")]
+    status: i32,
+    #[serde(rename = "Answer", default)]
+    answer: Vec<DohAnswer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DohAnswer {
+    #[serde(rename = "type")]
+    record_type: u16,
+    #[serde(rename = "TTL", default)]
+    ttl: u64,
+    #[serde(default)]
+    data: String,
+}
+
+#[derive(Clone)]
+struct CachedDns {
+    ips: Vec<IpAddr>,
+    expires_at: Instant,
+}
+
+/// Returns `true` for hosts that must stay on system DNS / direct literals
+/// (IP literals, loopback, `.local`/`.localhost`, or single-label names).
+pub(crate) fn should_bypass_doh(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".local")
+        || lower.ends_with(".localhost")
+        || !lower.contains('.')
+    {
+        return true;
+    }
+    false
+}
+
+/// Parses a Cloudflare `application/dns-json` response, keeping A (`1`) and
+/// AAAA (`28`) IP records and clamping the cache TTL to `[30s, 300s]`.
+pub(crate) fn parse_doh_json(bytes: &[u8]) -> Option<(Vec<IpAddr>, Duration)> {
+    let parsed: DohResponse = serde_json::from_slice(bytes).ok()?;
+    if parsed.status != 0 {
+        return None;
+    }
+    let mut ips = Vec::new();
+    let mut min_ttl: Option<u64> = None;
+    for entry in parsed.answer {
+        if entry.record_type != 1 && entry.record_type != 28 {
+            continue;
+        }
+        if let Ok(ip) = entry.data.trim().parse::<IpAddr>() {
+            ips.push(ip);
+            let ttl = entry.ttl;
+            min_ttl = Some(match min_ttl {
+                Some(current) => current.min(ttl),
+                None => ttl,
+            });
+        }
+    }
+    if ips.is_empty() {
+        return None;
+    }
+    let clamped = min_ttl
+        .unwrap_or(DOH_MIN_TTL_SECS)
+        .clamp(DOH_MIN_TTL_SECS, DOH_MAX_TTL_SECS);
+    Some((ips, Duration::from_secs(clamped)))
+}
+
+/// System-first DNS resolver that auto-escalates to Cloudflare DoH
+/// (`1.1.1.1/dns-query`) when system DNS fails for an external hostname.
+/// Once DoH succeeds after a system DNS failure, subsequent lookups prefer DoH
+/// for the rest of the session to avoid repeated system-DNS stalls.
+struct AutoDohResolver {
+    doh_client: reqwest::Client,
+    cache: Mutex<HashMap<String, CachedDns>>,
+    system_dns_suspect: AtomicBool,
+}
+
+impl AutoDohResolver {
+    fn new() -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("application/dns-json"));
+        headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
+        // Isolated stock client (no custom dns_resolver) to guarantee zero recursion.
+        let doh_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(DOH_TIMEOUT_SECS))
+            .default_headers(headers)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            doh_client,
+            cache: Mutex::new(HashMap::new()),
+            system_dns_suspect: AtomicBool::new(false),
+        }
+    }
+
+    fn cached_ips(&self, host_lower: &str) -> Option<Vec<IpAddr>> {
+        let now = Instant::now();
+        let guard = self.cache.lock().ok()?;
+        let entry = guard.get(host_lower)?;
+        (entry.expires_at > now).then(|| entry.ips.clone())
+    }
+
+    fn store_cache(&self, host_lower: String, ips: Vec<IpAddr>, ttl: Duration) {
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.insert(
+                host_lower,
+                CachedDns {
+                    ips,
+                    expires_at: Instant::now() + ttl,
+                },
+            );
+        }
+    }
+
+    async fn resolve_via_doh(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let key = host.to_ascii_lowercase();
+        if let Some(ips) = self.cached_ips(&key) {
+            return Some(ips);
+        }
+        let response = self
+            .doh_client
+            .get(DOH_ENDPOINT)
+            .query(&[("name", host), ("type", "A")])
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        let (ips, ttl) = parse_doh_json(&bytes)?;
+        self.store_cache(key, ips.clone(), ttl);
+        Some(ips)
+    }
+
+    async fn resolve_via_system(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("system DNS returned no addresses for {host}"),
+            ));
+        }
+        Ok(addrs)
+    }
+}
+
+fn auto_doh_resolver() -> Arc<AutoDohResolver> {
+    static RESOLVER: OnceLock<Arc<AutoDohResolver>> = OnceLock::new();
+    RESOLVER
+        .get_or_init(|| Arc::new(AutoDohResolver::new()))
+        .clone()
+}
+
+impl Resolve for AutoDohResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let resolver = auto_doh_resolver();
+        Box::pin(async move {
+            if should_bypass_doh(&host) {
+                let addrs = Self::resolve_via_system(&host).await?;
+                let iter: Addrs = Box::new(addrs.into_iter());
+                return Ok(iter);
+            }
+
+            if resolver.system_dns_suspect.load(Ordering::Relaxed) {
+                if let Some(ips) = resolver.resolve_via_doh(&host).await {
+                    let addrs: Vec<SocketAddr> =
+                        ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect();
+                    let iter: Addrs = Box::new(addrs.into_iter());
+                    return Ok(iter);
+                }
+                let addrs = Self::resolve_via_system(&host).await?;
+                let iter: Addrs = Box::new(addrs.into_iter());
+                return Ok(iter);
+            }
+
+            match Self::resolve_via_system(&host).await {
+                Ok(addrs) => {
+                    let iter: Addrs = Box::new(addrs.into_iter());
+                    Ok(iter)
+                }
+                Err(system_err) => {
+                    if let Some(ips) = resolver.resolve_via_doh(&host).await {
+                        resolver.system_dns_suspect.store(true, Ordering::Relaxed);
+                        crate::desk_log_info!(
+                            "http",
+                            "System DNS failed for '{}'; switched session to Cloudflare DoH ({} IP(s))",
+                            host,
+                            ips.len()
+                        );
+                        let addrs: Vec<SocketAddr> =
+                            ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect();
+                        let iter: Addrs = Box::new(addrs.into_iter());
+                        Ok(iter)
+                    } else {
+                        Err(Box::new(system_err) as Box<dyn std::error::Error + Send + Sync>)
+                    }
+                }
+            }
+        })
+    }
+}
 
 /// Shared connection pools keyed by `(timeout, headers)`.
 ///
@@ -68,6 +288,7 @@ pub fn build_client_with_headers(timeout_secs: u64, extra_headers: HeaderMap) ->
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .default_headers(headers)
+        .dns_resolver(auto_doh_resolver())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -110,5 +331,40 @@ mod tests {
         let _ = (first, second);
         let keyed = shared_client_with_headers(7, HeaderMap::new());
         let _ = keyed;
+    }
+
+    #[test]
+    fn doh_bypass_skips_local_and_ip_literals() {
+        assert!(should_bypass_doh(""));
+        assert!(should_bypass_doh("127.0.0.1"));
+        assert!(should_bypass_doh("1.1.1.1"));
+        assert!(should_bypass_doh("localhost"));
+        assert!(should_bypass_doh("printer.local"));
+        assert!(should_bypass_doh("dev.localhost"));
+        assert!(should_bypass_doh("intranet"));
+        assert!(!should_bypass_doh("lua.tools"));
+        assert!(!should_bypass_doh("store.steampowered.com"));
+    }
+
+    #[test]
+    fn parse_doh_json_extracts_a_and_aaaa_and_clamps_ttl() {
+        let body = br#"{
+            "Status": 0,
+            "Answer": [
+                {"type": 5, "TTL": 10, "data": "alias.example.com."},
+                {"type": 1, "TTL": 5, "data": "104.21.1.2"},
+                {"type": 28, "TTL": 900, "data": "2606:4700::1"}
+            ]
+        }"#;
+        let (ips, ttl) = parse_doh_json(body).expect("valid DoH payload");
+        assert_eq!(ips.len(), 2);
+        assert_eq!(ttl, Duration::from_secs(DOH_MIN_TTL_SECS));
+
+        let high_ttl = br#"{"Status":0,"Answer":[{"type":1,"TTL":3600,"data":"1.2.3.4"}]}"#;
+        let (_, ttl) = parse_doh_json(high_ttl).expect("high ttl payload");
+        assert_eq!(ttl, Duration::from_secs(DOH_MAX_TTL_SECS));
+
+        let nxdomain = br#"{"Status":3,"Answer":[]}"#;
+        assert!(parse_doh_json(nxdomain).is_none());
     }
 }

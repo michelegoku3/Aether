@@ -6,6 +6,26 @@ use tokio::task::JoinSet;
 
 const STEAM_APPDETAILS_URL: &str = "https://store.steampowered.com/api/appdetails";
 
+/// Guards against Steam's `appdetails` endpoint returning a redirected parent or
+/// child app payload whose `data.steam_appid` differs from the requested AppID.
+pub(crate) fn validate_appdetails_identity(
+    requested_app_id: u32,
+    data: &Option<serde_json::Value>,
+) -> Result<(), String> {
+    if let Some(returned) = data
+        .as_ref()
+        .and_then(|value| value.get("steam_appid"))
+        .and_then(|id| id.as_u64())
+    {
+        if returned != u64::from(requested_app_id) {
+            return Err(format!(
+                "Steam appdetails returned mismatched steam_appid {returned} for requested {requested_app_id}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Prefix used for appdetails errors caused by Steam's per-IP rate limit
 /// (HTTP 429, ~200 requests/5 min on this endpoint). Callers doing bulk
 /// enrichment match on this prefix to trip a circuit breaker instead of
@@ -78,6 +98,8 @@ pub async fn fetch_app_details_for_country(
         ));
     }
 
+    validate_appdetails_identity(app_id, &envelope.data)?;
+
     Ok(envelope)
 }
 
@@ -126,4 +148,24 @@ where
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_appdetails_identity_accepts_matching_and_missing_ids() {
+        assert!(validate_appdetails_identity(620, &Some(json!({ "steam_appid": 620 }))).is_ok());
+        assert!(validate_appdetails_identity(620, &Some(json!({ "name": "Portal 2" }))).is_ok());
+        assert!(validate_appdetails_identity(620, &None).is_ok());
+    }
+
+    #[test]
+    fn validate_appdetails_identity_rejects_redirected_app_id() {
+        let err = validate_appdetails_identity(3321460, &Some(json!({ "steam_appid": 999999 })))
+            .unwrap_err();
+        assert!(err.contains("mismatched steam_appid"));
+    }
 }

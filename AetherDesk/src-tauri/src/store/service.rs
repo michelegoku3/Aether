@@ -253,6 +253,9 @@ impl StoreService {
 
         unified_list.retain(|game| {
             let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
+            if is_hardware_app(game.id, &meta.kind) {
+                return false;
+            }
             if !show_store_dlcs && store_items::is_dlc_like(&meta) {
                 return false;
             }
@@ -629,8 +632,13 @@ impl StoreService {
             let mut dlc_filtered = 0usize;
             let mut nsfw_filtered = 0usize;
             let mut delisted_filtered = 0usize;
+            let mut hardware_filtered = 0usize;
             unified_list.retain(|game| {
                 let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
+                if is_hardware_app(game.id, &meta.kind) {
+                    hardware_filtered += 1;
+                    return false;
+                }
                 if !show_store_dlcs && store_items::is_dlc_like(&meta) {
                     dlc_filtered += 1;
                     return false;
@@ -645,10 +653,10 @@ impl StoreService {
                 }
                 true
             });
-            if dlc_filtered + nsfw_filtered + delisted_filtered > 0 {
+            if dlc_filtered + nsfw_filtered + delisted_filtered + hardware_filtered > 0 {
                 eprintln!(
-                    "[Store] Filters for '{}': dropped {} DLC + {} NSFW + {} delisted row(s)",
-                    query, dlc_filtered, nsfw_filtered, delisted_filtered
+                    "[Store] Filters for '{}': dropped {} DLC + {} NSFW + {} delisted + {} hardware row(s)",
+                    query, dlc_filtered, nsfw_filtered, delisted_filtered, hardware_filtered
                 );
             }
         }
@@ -720,9 +728,29 @@ fn offline_failure_message(
     }
 }
 
+/// Known Steam hardware SKUs (Steam Deck, Valve Index, Steam Controller,
+/// Steam Link, docks) that are not downloadable games and should never clutter
+/// Store search or front-page results.
+const HARDWARE_APP_IDS: &[u32] = &[
+    353_370,   // Steam Controller
+    353_380,   // Steam Link
+    530_890,   // Steam Controller Wireless Receiver
+    1_059_530, // Valve Index Headset
+    1_059_550, // Valve Index Controllers
+    1_059_570, // Valve Index Base Station
+    1_059_580, // Valve Index VR Kit
+    1_059_790, // Valve Index Headset + Controllers
+    1_675_200, // Steam Deck
+    1_902_490, // Steam Deck Docking Station
+];
+
+pub(crate) fn is_hardware_app(app_id: u32, kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("hardware") || HARDWARE_APP_IDS.contains(&app_id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::offline_failure_message;
+    use super::{is_hardware_app, offline_failure_message};
 
     const BOTH_UNREACHABLE: &str =
         "Steam and Hubcap are unreachable. Check the internet connection and try again.";
@@ -746,5 +774,12 @@ mod tests {
         assert_eq!(offline_failure_message(true, true, false), None);
         assert_eq!(offline_failure_message(false, true, true), None);
         assert_eq!(offline_failure_message(true, false, false), None);
+    }
+
+    #[test]
+    fn hardware_filter_catches_known_skus_and_hardware_kind() {
+        assert!(is_hardware_app(1_675_200, "game"));
+        assert!(is_hardware_app(999_999, "hardware"));
+        assert!(!is_hardware_app(620, "game"));
     }
 }
