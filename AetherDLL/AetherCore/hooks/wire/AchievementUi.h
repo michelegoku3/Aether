@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/SteamTypes.h"
+#include "hooks/wire/AchievementPrefetchPolicy.h"
 #include "hooks/wire/AchievementStatsSchema.h"
 #include "hooks/wire/AchievementUiPolicy.h"
 
@@ -118,7 +119,11 @@ struct State {
     std::deque<std::uint32_t> statsSchemaOrder;
     std::unordered_set<std::uint64_t> refreshing;
     std::vector<HeldReply> held;
-    std::deque<std::vector<std::uint8_t>> outbox;     // complete 147 frames ready to deliver
+    std::deque<std::vector<std::uint8_t>> outbox; // complete 147 frames ready to deliver
+    ac::hooks::wire::prefetch::PrefetchQueue prefetchQueue;
+    std::unordered_set<std::uint32_t> prefetchEmpty; // apps whose CM reply was empty in this session
+    bool prefetchWorkerActive = false;
+    mutable std::mutex prefetchFileMutex;             // serializes achievement_prefetch.txt I/O
     std::atomic<std::uint64_t> calls{0};              // send seen (both methods)
     std::atomic<std::uint64_t> schemasCaptured{0};    // schemas stored
     std::atomic<std::uint64_t> rebuilt{0};            // user replies answered from local state
@@ -157,15 +162,17 @@ bool Enabled();
 // process from the startup stage; the backup tree is the source.
 void RestoreTranscribedSchemas();
 
-// Asks the CM for the achievement catalog of every installed managed app that
-// has no schema file, on a worker, paced.
+// Asks the CM for the achievement catalog of every managed app that has no
+// schema file, on a single paced worker.
 //
 // The client fixes an app's schema before its first stats request of a session
-// and never re-reads the file, so a catalog transcribed from a later page open
-// only helps the next start. With the catalog fetched at startup the file is
-// already there, and a session after a full wipe (cache + backup) still unlocks.
+// and never re-reads the file, so a catalog transcribed from a page opened
+// later arrives after the client's first GetUserStats. Prefetching all managed
+// apps at startup (and again on Lua hot-reload via PrefetchApps) puts the
+// schema on disk before the user opens the game page or launches the game.
 // Apps whose reply lists no achievement are remembered for a week
 // (hooks/wire/AchievementPrefetchPolicy.h), so the question is not repeated.
 void PrefetchMissingSchemas();
+void PrefetchApps(const std::vector<steam::AppId>& appIds, const char* source);
 
 } // namespace ac::achieve

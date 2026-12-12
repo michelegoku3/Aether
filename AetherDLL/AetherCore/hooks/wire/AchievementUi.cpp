@@ -44,10 +44,10 @@ constexpr std::uint64_t kDroppedJobId = 1;
 // it, well before the client's job would time out.
 constexpr auto kHoldTimeout = std::chrono::seconds(8);
 
-// Bounds. A page open asks for one app, so these only have to cover the apps a
-// session actually browses; the oldest entry leaves first.
+// Bounds. A page open asks for one app, while startup/hot-reload prefetch can
+// have many library apps in flight; the oldest entry leaves first.
 constexpr std::size_t kMaxSchemas = 64;
-constexpr std::size_t kMaxPending = 64;
+constexpr std::size_t kMaxPending = 256;
 constexpr std::size_t kMaxStates = 64;
 constexpr std::size_t kMaxStatsSchemas = 64;
 constexpr std::size_t kMaxHeld = 16;
@@ -637,13 +637,29 @@ std::string SteamLanguage() {
     return narrow.empty() ? "english" : narrow;
 }
 
-// The CM listed no achievement for this app: remember it so the next start does
-// not repeat the question. When a schema file exists it is the stronger proof,
-// and no marker is needed.
+// The CM listed no achievement for this app: remember it in memory immediately
+// (so pass 2 never repeats the question) and persist off-thread so Steam's
+// network thread never touches disk.
 void NoteEmptyAnswer(std::uint32_t appId) {
-    prefetch::Markers markers = LoadPrefetchMarkers();
-    markers[appId] = static_cast<std::uint64_t>(std::time(nullptr));
-    SavePrefetchMarkers(markers);
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        S().prefetchEmpty.insert(appId);
+        S().prefetchQueue.MarkResolved(appId);
+    }
+    if (!workers::Submit([appId] {
+            std::lock_guard<std::mutex> fileLock(S().prefetchFileMutex);
+            prefetch::Markers markers = LoadPrefetchMarkers();
+            markers[appId] = static_cast<std::uint64_t>(std::time(nullptr));
+            SavePrefetchMarkers(markers);
+        })) {
+        AC_LOG_DEBUG(kModule, "Prefetch: skipped persisting empty marker for app %u (workers shut down).", appId);
+    }
+}
+
+std::uint64_t MonotonicNowMs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 // Sleeps in slices so the worker stops promptly on shutdown.
@@ -682,34 +698,6 @@ bool SendPrefetch(std::uint32_t appId, const std::string& language) {
 }
 
 void PrefetchOnWorker(std::atomic<bool>& stop) {
-    const std::string statsDir = StatsDir();
-    if (statsDir.empty() || g_state.steamInstallPath.empty())
-        return;
-    const std::string steamApps = g_state.steamInstallPath + "\\steamapps";
-    const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
-    const prefetch::Markers markers = LoadPrefetchMarkers();
-
-    std::vector<std::uint32_t> apps;
-    std::size_t installedWithoutSchema = 0;
-    for (const steam::AppId appId : ac::luadata::LibraryAppIds()) {
-        if (winfile::Exists(StatsSchemaPath(appId)))
-            continue; // Steam's own download, or an earlier transcription
-        // Only installed apps can run in this session; an app installed later
-        // gets its catalog at the next start.
-        if (!winfile::Exists(steamApps + "\\appmanifest_" + std::to_string(appId) + ".acf"))
-            continue;
-        ++installedWithoutSchema;
-        const auto it = markers.find(appId);
-        const bool answerFresh = it != markers.end() && prefetch::IsAnswerFresh(it->second, now);
-        if (prefetch::ShouldAsk(false, answerFresh))
-            apps.push_back(appId);
-    }
-    if (apps.empty()) {
-        AC_LOG_DEBUG(kModule, "Prefetch: nothing to ask (%zu installed app(s) without a schema).",
-                     installedWithoutSchema);
-        return;
-    }
-
     bool ready = false;
     for (int slice = 0; slice < kPrefetchReadySlices && !stop; ++slice) {
         if (ac::hooks::CanSendServiceCall()) {
@@ -719,41 +707,95 @@ void PrefetchOnWorker(std::atomic<bool>& stop) {
         std::this_thread::sleep_for(kPrefetchSlice);
     }
     if (!ready) {
-        AC_LOG_DEBUG(kModule, "Prefetch: send path never became usable; %zu app(s) stay for the next start.",
-                     apps.size());
+        std::size_t abandoned = 0;
+        {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            abandoned = S().prefetchQueue.PendingCount();
+            S().prefetchQueue.AbandonPending();
+            S().prefetchWorkerActive = false;
+        }
+        AC_LOG_INFO(kModule, "Prefetch: send path never became usable within 60 s; released %zu pending app(s).",
+                    abandoned);
         return;
     }
 
     const std::string language = SteamLanguage();
-    std::size_t sent = 0;
-    for (int pass = 0; pass < 2 && !apps.empty() && !stop; ++pass) {
-        if (pass != 0) {
-            if (!WaitPrefetch(stop, kPrefetchRetryGap))
-                return;
-            // Drop what the first pass covered: the retry exists only for
-            // requests the CM ignored while the session was still logging on.
-            std::erase_if(apps, [](std::uint32_t id) { return winfile::Exists(StatsSchemaPath(id)); });
-            if (apps.empty())
+    const std::uint64_t retryGapMs =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(kPrefetchRetryGap).count());
+    std::size_t sentPass1 = 0;
+    std::size_t sentPass2 = 0;
+    std::size_t resolvedBeforeRetry = 0;
+
+    while (!stop) {
+        std::uint32_t appId = 0;
+        std::uint8_t attempt = 0;
+        std::uint64_t waitMs = 0;
+        bool hasDue = false;
+        {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            hasDue = S().prefetchQueue.NextDue(MonotonicNowMs(), appId, attempt, waitMs);
+            if (!hasDue && waitMs == 0) {
+                S().prefetchWorkerActive = false;
                 break;
+            }
         }
-        for (std::size_t i = 0; i < apps.size(); ++i) {
-            if (stop)
-                return;
-            if (!SendPrefetch(apps[i], language))
-                continue;
-            ++sent;
-            if (i + 1 < apps.size() && !WaitPrefetch(stop, kPrefetchSpacing))
-                return;
+        if (!hasDue) {
+            const auto slice = std::chrono::milliseconds(
+                std::min<std::uint64_t>(waitMs, static_cast<std::uint64_t>(kPrefetchSlice.count())));
+            if (!WaitPrefetch(stop, slice))
+                break;
+            continue;
         }
+
+        // Drop apps that resolved while waiting (schema landed from pass 1 or a
+        // page open, or CM already answered empty).
+        bool alreadyResolved = winfile::Exists(StatsSchemaPath(appId));
+        if (!alreadyResolved) {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            alreadyResolved = S().schemas.contains(appId) || S().prefetchEmpty.contains(appId);
+        }
+        if (alreadyResolved) {
+            {
+                std::lock_guard<std::mutex> lock(S().mutex);
+                S().prefetchQueue.MarkResolved(appId);
+            }
+            ++resolvedBeforeRetry;
+            AC_LOG_DEBUG(kModule, "Prefetch: app %u already resolved before pass %u/%u; skipping.", appId,
+                         static_cast<unsigned>(attempt + 1), static_cast<unsigned>(prefetch::kMaxPrefetchPasses));
+            continue;
+        }
+
+        if (SendPrefetch(appId, language)) {
+            if (attempt == 0)
+                ++sentPass1;
+            else
+                ++sentPass2;
+            S().prefetchRequests.fetch_add(1, std::memory_order_relaxed);
+            AC_LOG_DEBUG(kModule, "Prefetch: requested catalog for app %u (pass %u/%u, lang=%s).", appId,
+                         static_cast<unsigned>(attempt + 1), static_cast<unsigned>(prefetch::kMaxPrefetchPasses),
+                         language.c_str());
+        } else {
+            AC_LOG_DEBUG(kModule, "Prefetch: send failed for app %u (pass %u/%u).", appId,
+                         static_cast<unsigned>(attempt + 1), static_cast<unsigned>(prefetch::kMaxPrefetchPasses));
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            S().prefetchQueue.ScheduleRetry(appId, attempt, MonotonicNowMs(), retryGapMs);
+        }
+
+        if (!WaitPrefetch(stop, kPrefetchSpacing))
+            break;
     }
-    if (sent == 0) {
-        AC_LOG_DEBUG(kModule, "Prefetch: no request went out (%zu app(s) without a schema).", apps.size());
-        return;
+
+    if (stop) {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        S().prefetchWorkerActive = false;
     }
-    S().prefetchRequests.fetch_add(sent, std::memory_order_relaxed);
-    ac::status::Write();
-    AC_LOG_INFO(kModule, "Prefetch: asked the CM for %zu catalog(s) (%zu installed app(s) had no schema file).", sent,
-                installedWithoutSchema);
+    if (sentPass1 + sentPass2 != 0)
+        ac::status::Write();
+    AC_LOG_INFO(kModule, "Prefetch: worker finished (pass1=%zu, pass2=%zu, resolved_before_retry=%zu).", sentPass1,
+                sentPass2, resolvedBeforeRetry);
 }
 
 } // namespace
@@ -800,13 +842,84 @@ void RestoreTranscribedSchemas() {
         ac::status::Write();
 }
 
-void PrefetchMissingSchemas() {
-    if (!Enabled())
+void PrefetchApps(const std::vector<steam::AppId>& appIds, const char* source) {
+    if (!Enabled() || StatsDir().empty() || g_state.steamInstallPath.empty() || appIds.empty())
+        return;
+    const char* tag = (source && *source) ? source : "manual";
+
+    prefetch::Markers markers;
+    {
+        std::lock_guard<std::mutex> fileLock(S().prefetchFileMutex);
+        markers = LoadPrefetchMarkers();
+    }
+    const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+
+    std::vector<steam::AppId> candidates;
+    candidates.reserve(appIds.size());
+    std::size_t onDisk = 0;
+    std::size_t emptyCached = 0;
+    for (const steam::AppId appId : appIds) {
+        if (appId == 0)
+            continue;
+        if (winfile::Exists(StatsSchemaPath(appId))) {
+            ++onDisk;
+            continue; // Steam's own download, or an earlier transcription
+        }
+        const auto it = markers.find(appId);
+        const bool answerFresh = it != markers.end() && prefetch::IsAnswerFresh(it->second, now);
+        if (!prefetch::ShouldAsk(false, answerFresh)) {
+            ++emptyCached;
+            continue;
+        }
+        candidates.push_back(appId);
+    }
+
+    std::size_t enqueued = 0;
+    std::size_t dedup = 0;
+    bool startWorker = false;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        for (const steam::AppId appId : candidates) {
+            if (S().schemas.contains(appId)) {
+                ++onDisk;
+                continue;
+            }
+            if (S().prefetchEmpty.contains(appId)) {
+                ++emptyCached;
+                continue;
+            }
+            if (S().prefetchQueue.Enqueue(appId))
+                ++enqueued;
+            else
+                ++dedup;
+        }
+        if (enqueued != 0 && !S().prefetchWorkerActive) {
+            S().prefetchWorkerActive = true;
+            startWorker = true;
+        }
+    }
+
+    if (enqueued == 0) {
+        AC_LOG_DEBUG(kModule, "Prefetch (%s): nothing to ask (total=%zu, on_disk=%zu, empty_cached=%zu, dedup=%zu).",
+                     tag, appIds.size(), onDisk, emptyCached, dedup);
+        return;
+    }
+
+    AC_LOG_INFO(kModule,
+                "Prefetch (%s): queued %zu app(s) without a schema (total=%zu, on_disk=%zu, empty_cached=%zu, "
+                "dedup=%zu, worker=%s).",
+                tag, enqueued, appIds.size(), onDisk, emptyCached, dedup, startWorker ? "starting" : "already-running");
+
+    if (!startWorker)
         return;
     if (!workers::StartWorker("achievement_prefetch", [](std::atomic<bool>& stop) { PrefetchOnWorker(stop); })) {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        S().prefetchWorkerActive = false;
         AC_LOG_DEBUG(kModule, "Prefetch: worker refused (registry stopped).");
     }
 }
+
+void PrefetchMissingSchemas() { PrefetchApps(ac::luadata::LibraryAppIds(), "startup"); }
 
 bool OnSendSchema(std::uint64_t jobId, const std::uint8_t* body, std::uint32_t len) {
     if (!Enabled())
@@ -864,8 +977,10 @@ std::int32_t OnRecvSchema(std::uint64_t jobId, const std::uint8_t* body, std::ui
         // For a prefetch request, an empty list is an answer worth remembering:
         // the app has no achievement, and asking again at every start would be
         // noise. The marker expires in a week (an update can add some).
-        if (pending.prefetch)
+        if (pending.prefetch) {
             NoteEmptyAnswer(pending.appId);
+            AC_LOG_INFO(kModule, "Prefetch: app %u has no achievements on CM (cached for 7 days).", pending.appId);
+        }
         SetReason("schema-empty");
         return kNoChange;
     }
@@ -910,13 +1025,22 @@ std::int32_t OnRecvSchema(std::uint64_t jobId, const std::uint8_t* body, std::ui
     // few dozen KB and this runs on a Steam network thread.
     CapturedSchema publish = schema;
     StoreSchema(pending.appId, std::move(schema));
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        S().prefetchQueue.MarkResolved(pending.appId);
+    }
     workers::Submit([appId = pending.appId, publish = std::move(publish)]() mutable {
         PublishSchemaFile(appId, std::move(publish));
     });
     S().schemasCaptured.fetch_add(1, std::memory_order_relaxed);
     ac::status::Write();
-    AC_LOG_DEBUG(kModule, "App %u: captured %zu achievement(s), schema v%d hash %08X.", pending.appId, count, version,
-                 hash);
+    if (pending.prefetch) {
+        AC_LOG_INFO(kModule, "Prefetch: received catalog for app %u (%zu achievement(s), schema v%d).", pending.appId,
+                    count, version);
+    } else {
+        AC_LOG_DEBUG(kModule, "App %u: captured %zu achievement(s), schema v%d hash %08X.", pending.appId, count,
+                     version, hash);
+    }
     // Replies waiting on this schema can now be answered.
     FlushHeld(pending.appId);
     // The schema reply is never rewritten: the client renders names, icons and
