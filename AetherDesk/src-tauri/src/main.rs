@@ -10,6 +10,7 @@ mod application;
 mod commands;
 mod core;
 mod crack;
+mod dlc;
 mod external_tools;
 mod game_info;
 mod local;
