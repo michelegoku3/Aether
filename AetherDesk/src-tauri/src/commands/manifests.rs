@@ -22,6 +22,8 @@ pub struct GameManifestSyncReport {
     pub missing: usize,
     pub generated: usize,
     pub installed: usize,
+    /// Pins restored into `depotcache` from local backup or secondary cache.
+    pub restored: usize,
     pub skipped: bool,
     /// `InstalledDepots` entries restored to the manifest actually on disk.
     /// Steam computes its download/update delta from that GID, so a stale one
@@ -151,6 +153,7 @@ pub async fn sync_hubcap_game_manifest(
             Some(&cancel),
         )
         .await?;
+        report.restored = resolution.restored;
         report.missing = resolution.generated.len() + resolution.missing.len();
         if !resolution.is_complete() {
             return Err(
@@ -160,9 +163,10 @@ pub async fn sync_hubcap_game_manifest(
         if resolution.generated.is_empty() {
             crate::desk_log_debug!(
                 "hubcap",
-                "Explicit game manifest repair already local app_id={} pins={} elapsed_ms={}",
+                "Explicit game manifest repair local-only app_id={} pins={} restored={} elapsed_ms={}",
                 app_id,
                 report.pins,
+                report.restored,
                 started.elapsed().as_millis()
             );
             return Ok(report);

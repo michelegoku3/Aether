@@ -388,3 +388,63 @@ describe('Achievements manager entrypoint', () => {
     await screen.findByText('Test Unlock');
   });
 });
+
+describe('Repair manifests flow', () => {
+  const repairButton = () => screen.getByRole('button', { name: 'Repair manifests' });
+
+  beforeEach(() => {
+    queryGameStateMock.mockResolvedValue(false);
+  });
+
+  it('reports local backup restores instead of saying nothing was repaired', async () => {
+    mockInvokeCommands({
+      sync_hubcap_game_manifest: {
+        appId: 100,
+        pins: 2,
+        missing: 0,
+        generated: 0,
+        installed: 0,
+        restored: 2,
+        skipped: false,
+        acfRepaired: 0,
+      },
+    });
+    const onStatus = renderModal(game(100), [game(100)]);
+    const user = userEvent.setup();
+
+    await user.click(repairButton());
+
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'Restored 2 of 2 pinned manifest(s) from local backup into depotcache.',
+        'success'
+      )
+    );
+  });
+
+  it('reports already in depotcache when neither restored nor generated', async () => {
+    mockInvokeCommands({
+      sync_hubcap_game_manifest: {
+        appId: 100,
+        pins: 2,
+        missing: 0,
+        generated: 0,
+        installed: 0,
+        restored: 0,
+        skipped: false,
+        acfRepaired: 0,
+      },
+    });
+    const onStatus = renderModal(game(100), [game(100)]);
+    const user = userEvent.setup();
+
+    await user.click(repairButton());
+
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'All 2 pinned manifest(s) are already in depotcache; nothing to repair.',
+        'success'
+      )
+    );
+  });
+});

@@ -266,11 +266,13 @@ const AutoBuildsTab = ({ appId, onClose }: AutoBuildsTabProps) => {
             </span>
             <button
               type="button"
-              className="panel-btn acquisition-cancel-btn"
+              className="acquisition-cancel-btn"
+              title="Cancel"
+              aria-label="Cancel"
               disabled={!acquisition.canCancel}
               onClick={() => void acquisition.cancel()}
             >
-              Cancel
+              &times;
             </button>
           </div>
         </div>

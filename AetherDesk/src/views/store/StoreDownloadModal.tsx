@@ -83,6 +83,32 @@ export function StoreDownloadModal({
             </div>
           </div>
 
+          {isDownloading && (
+            <div className="version-progress" role="status" aria-live="polite">
+              <div className="version-progress-bar">
+                <div
+                  className="version-progress-fill"
+                  style={{ width: `${Math.max(5, Math.min(100, acquisitionState?.progress ?? 10))}%` }}
+                />
+              </div>
+              <div className="acquisition-progress-footer">
+                <span className="version-progress-label">{acquisitionState?.message || 'Preparing download...'}</span>
+                {onCancel && (
+                  <button
+                    type="button"
+                    className="acquisition-cancel-btn"
+                    title="Cancel download"
+                    aria-label="Cancel download"
+                    disabled={!canCancel}
+                    onClick={onCancel}
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <button onClick={onDownloadLatest} className="big-action-btn" disabled={isDownloading}>
             <div className="action-icon">⚡</div>
             <div className="action-info">
@@ -104,30 +130,6 @@ export function StoreDownloadModal({
               </span>
             </div>
           </button>
-
-          {isDownloading && (
-            <div className="version-progress" role="status" aria-live="polite">
-              <div className="version-progress-bar">
-                <div
-                  className="version-progress-fill"
-                  style={{ width: `${Math.max(5, Math.min(100, acquisitionState?.progress ?? 10))}%` }}
-                />
-              </div>
-              <div className="acquisition-progress-footer">
-                <span className="version-progress-label">{acquisitionState?.message || 'Preparing download...'}</span>
-                {onCancel && (
-                  <button
-                    type="button"
-                    className="panel-btn acquisition-cancel-btn"
-                    disabled={!canCancel}
-                    onClick={onCancel}
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

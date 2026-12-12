@@ -38,6 +38,7 @@ interface GameManifestSyncReport {
   missing: number;
   generated: number;
   installed: number;
+  restored?: number;
   skipped: boolean;
   /**
    * `InstalledDepots` entries restored to the manifest actually on disk.
@@ -88,14 +89,27 @@ const summarizeManifestRepair = (
       type: report.acfRepaired > 0 ? 'success' : 'info',
     };
   }
+  const restored = report.restored ?? 0;
   if (report.generated === 0) {
+    if (restored > 0) {
+      return {
+        text: `${acfNote}Restored ${restored} of ${report.pins} pinned manifest(s) from local backup into depotcache.`,
+        type: 'success',
+      };
+    }
     return {
-      text: `${acfNote}All ${report.pins} pinned manifest(s) are available locally; nothing to download.`,
+      text: `${acfNote}All ${report.pins} pinned manifest(s) are already in depotcache; nothing to repair.`,
+      type: 'success',
+    };
+  }
+  if (restored > 0) {
+    return {
+      text: `${acfNote}Restored ${restored} from local backup and repaired ${report.generated} of ${report.pins} pinned manifest(s) (${report.installed} installed into depotcache).`,
       type: 'success',
     };
   }
   return {
-    text: `${acfNote}Repaired ${report.generated} of ${report.pins} pinned manifest(s) via Hubcap and installed ${report.installed} into depotcache.`,
+    text: `${acfNote}Repaired ${report.generated} of ${report.pins} pinned manifest(s) and installed ${report.installed} into depotcache.`,
     type: 'success',
   };
 };

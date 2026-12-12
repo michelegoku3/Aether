@@ -63,4 +63,33 @@ describe('StoreDownloadModal', () => {
 
     expect(view.onClose).toHaveBeenCalledOnce();
   });
+
+  it('places the progress bar between sources and actions with a clickable X cancel button', async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    const view = render(
+      <StoreDownloadModal
+        game={game}
+        source="hubcap"
+        isDownloading={true}
+        canCancel={true}
+        onCancel={onCancel}
+        onSourceChange={vi.fn()}
+        onDownloadLatest={vi.fn()}
+        onDownloadSpecific={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const bodyChildren = Array.from(view.container.querySelector('.modal-body')!.children);
+    const sourceIndex = bodyChildren.findIndex((el) => el.classList.contains('source-box'));
+    const progressIndex = bodyChildren.findIndex((el) => el.classList.contains('version-progress'));
+    const actionIndex = bodyChildren.findIndex((el) => el.classList.contains('big-action-btn'));
+    expect(sourceIndex).toBeGreaterThanOrEqual(0);
+    expect(progressIndex).toBeGreaterThan(sourceIndex);
+    expect(actionIndex).toBeGreaterThan(progressIndex);
+
+    await user.click(screen.getByRole('button', { name: 'Cancel download' }));
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
 });

@@ -305,12 +305,9 @@ pub struct ManifestRequest {
     pub generation: Generation,
 }
 
-/// What [`resolve`] hands back to the caller: the only two things a pipeline
-/// needs to continue — the bytes it still has to commit and the pins it could
-/// not satisfy anywhere. The local-restore tallies (`already_local`,
-/// `restored`) are diagnostics, not decisions: they stay inside
-/// [`restore_local_blocking`], which already logs them, so no caller can read
-/// (and none can mistakenly branch on) a stale copy.
+/// What [`resolve`] hands back to the caller: the bytes it still has to commit,
+/// the pins it could not satisfy anywhere, and how many pins were restored
+/// into `depotcache` from backup or secondary cache during the local pass.
 #[derive(Debug, Clone, Default)]
 pub struct ManifestResolution {
     /// Provider-generated manifest files, ready for the caller's commit
@@ -320,6 +317,9 @@ pub struct ManifestResolution {
     /// Pins that are still unavailable anywhere. Empty means every requested
     /// pin is satisfied.
     pub missing: Vec<DepotManifestPin>,
+    /// Pins copied into primary `depotcache` from Aether's backup or Steam's
+    /// secondary `config\depotcache` during the local restore pass.
+    pub restored: usize,
 }
 
 impl ManifestResolution {
@@ -430,6 +430,7 @@ pub async fn resolve_cancellable(
     let mut resolution = ManifestResolution {
         generated: Vec::new(),
         missing: outcome.missing,
+        restored: outcome.restored,
     };
     if resolution.is_complete() || matches!(generation, Generation::LocalOnly) {
         return Ok(resolution);

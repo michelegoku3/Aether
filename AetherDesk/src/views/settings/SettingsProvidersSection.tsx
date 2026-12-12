@@ -138,9 +138,9 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
           </label>
         </div>
         {showDepotBoxSource && (
-          <>
+          <div className="settings-sub-options">
             <div className="settings-provider-head">
-              <p className="settings-desc">Enter your depotbox.lol API key to download depot packages via DepotBox.</p>
+              <p className="settings-desc">DepotBox API Key</p>
               {depotboxKey.trim() !== '' && <span className="settings-provider-badge">30/day</span>}
             </div>
             <div className="settings-input-wrap">
@@ -163,7 +163,7 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
                 {showDepotBoxKey ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
               </button>
             </div>
-          </>
+          </div>
         )}
       </div>
 
