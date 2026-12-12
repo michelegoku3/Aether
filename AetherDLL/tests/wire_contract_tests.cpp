@@ -3,12 +3,14 @@
 #include "core/AetherCoreState.h"
 #include "core/Logger.h"
 #include "core/Settings.h"
+#include "core/Workers.h"
 #include "hooks/wire/BackupIo.h"
 #include "hooks/wire/ManifestBridgePolicy.h"
 #include "hooks/wire/ManifestRestore.h"
 #include "network/HubcapQuota.h"
 #include "network/ManifestFetch.h"
 #include "network/MrcCache.h"
+#include "network/MrcFetch.h"
 #include "network/RuntimeHttp.h"
 #include "utils/RemoteInject.h"
 #include "utils/WinFile.h"
@@ -171,6 +173,45 @@ void MrcCacheRetryEscalation() {
     // Cache must invalidate it and escalate to the manifest fallback.
     CHECK(cache.OnSend(kGid, t0 + 2s) == SendDecision::EscalateFallback);
     CHECK(!cache.TryServe(kGid, t0 + 2s).has_value());
+}
+
+void MrcFetchAsyncRoundtrip() {
+    Fixture f;
+    static std::atomic<int> s_calls{0};
+    static std::atomic<int> s_escalations{0};
+    s_calls.store(0);
+    s_escalations.store(0);
+    ac::mrcfetch::ResetForTest();
+    ac::mrcfetch::SetFetcherForTest([](std::uint64_t gid) -> std::optional<std::uint64_t> {
+        s_calls.fetch_add(1);
+        return gid == 1122334455667788ull ? std::optional<std::uint64_t>{555666777ull} : std::nullopt;
+    });
+    ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
+
+    ac::mrcfetch::RequestOrEscalate(4000, 4000, 1122334455667788ull);
+    std::optional<std::uint64_t> served;
+    for (int i = 0; i < 100 && !served.has_value(); ++i) {
+        std::this_thread::sleep_for(10ms);
+        served = ac::mrcfetch::TryServe(1122334455667788ull);
+    }
+    CHECK(served == 555666777ull);
+    CHECK(s_calls.load() == 1);
+    CHECK(s_escalations.load() == 0);
+
+    // Retry while still not local invalidates the served MRC and escalates.
+    ac::mrcfetch::RequestOrEscalate(4000, 4000, 1122334455667788ull);
+    CHECK(!ac::mrcfetch::TryServe(1122334455667788ull).has_value());
+    CHECK(s_escalations.load() == 1);
+
+    // A miss on ManifestDeX escalates to manifest fallback on the worker.
+    ac::mrcfetch::RequestOrEscalate(4000, 4000, 9999999999999999ull);
+    for (int i = 0; i < 100 && s_escalations.load() < 2; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(s_escalations.load() == 2);
+
+    ac::workers::Shutdown();
+    ac::mrcfetch::ResetForTest();
 }
 
 void BridgeCorrelatesJobs() {
@@ -569,6 +610,7 @@ int main(int argc, char** argv) {
         {"mrc_parse", MrcParseValidation},
         {"mrc_cache_lifecycle", MrcCacheLifecycle},
         {"mrc_cache_retry_escalation", MrcCacheRetryEscalation},
+        {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
     };
     try {
         if (argc == 1) { // run-all mode (ctest registers each case separately)

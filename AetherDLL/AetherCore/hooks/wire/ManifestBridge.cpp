@@ -8,6 +8,7 @@
 #include "core/Logger.h"
 #include "hooks/wire/ManifestBridgePolicy.h"
 #include "network/ManifestFetch.h"
+#include "network/MrcFetch.h"
 #include "scripting/LuaData.h"
 
 #include "steam_messages.pb.h"
@@ -45,7 +46,11 @@ std::int32_t HandleSend(const WireFrame& frame) {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_requests.Record(hdr.jobid_source(), request);
     }
-    manifestfetch::EnsureManifestAvailable(request.appId, request.depotId, request.gid);
+    if (manifestfetch::HasLocalManifest(request.gid, request.depotId)) {
+        mrcfetch::Invalidate(request.gid);
+    } else {
+        mrcfetch::RequestOrEscalate(request.appId, request.depotId, request.gid);
+    }
     AC_LOG_INFO(kModule, "Manifest request code: app=%u depot=%u gid=%llu job=%llu.", request.appId, request.depotId,
                 static_cast<unsigned long long>(request.gid), static_cast<unsigned long long>(hdr.jobid_source()));
     return kNoChange; // the request itself is never rewritten
@@ -64,12 +69,16 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     if (!pending)
         return kNoChange;
 
-    // No wait: this runs on Steam's network thread. A miss leaves Steam's own
-    // reply in place; the background fetch started at send time finishes and
-    // Steam's retry gets the code.
+    // No wait: this runs on Steam's network thread. A local manifest always
+    // wins with code 0; otherwise a cached ManifestDeX MRC is served directly.
+    // On a miss, Steam's own reply stays in place while the background fetch
+    // completes for Steam's retry.
     const bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
-    if (manifestbridge::Decide(true, local, std::nullopt) != manifestbridge::BridgeAction::SatisfyLocal)
+    const std::optional<std::uint64_t> remoteMrc = local ? std::nullopt : mrcfetch::TryServe(pending->gid);
+    const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc);
+    if (action == manifestbridge::BridgeAction::PassThrough)
         return kNoChange;
+    const std::uint64_t codeToSend = (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) ? *remoteMrc : 0ull;
     CMsgProtoBufHeader hdr;
     if (!hdr.ParseFromArray(frame.header, static_cast<int>(frame.headerLen)))
         return kNoChange;
@@ -80,15 +89,21 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     *outHeaderLen = static_cast<std::int32_t>(headerSize);
 
     CContentServerDirectory_GetManifestRequestCode_Response resp;
-    resp.set_manifest_request_code(0);
+    resp.set_manifest_request_code(codeToSend);
     const std::uint32_t bodySize = static_cast<std::uint32_t>(resp.ByteSizeLong());
     if (bodySize > outCap || !resp.SerializeToArray(out, static_cast<int>(outCap))) {
         *outHeaderLen = kNoChange; // abort the header edit too
         return kNoChange;
     }
-    AC_LOG_INFO(kModule, "Manifest request code 0 for job %llu: depot=%u gid=%llu is local.",
-                static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-                static_cast<unsigned long long>(pending->gid));
+    if (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) {
+        AC_LOG_INFO(kModule, "Manifest request code (ManifestDeX) for job %llu: depot=%u gid=%llu.",
+                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                    static_cast<unsigned long long>(pending->gid));
+    } else {
+        AC_LOG_INFO(kModule, "Manifest request code 0 for job %llu: depot=%u gid=%llu is local.",
+                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                    static_cast<unsigned long long>(pending->gid));
+    }
     return static_cast<std::int32_t>(bodySize);
 }
 
