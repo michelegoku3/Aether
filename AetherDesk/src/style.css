@@ -4756,11 +4756,14 @@ body {
 }
 
 .ach-badge {
+  display: inline-flex;
+  align-items: center;
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  padding: 5px 12px;
+  line-height: 1;
+  padding: 6px 12px;
   border-radius: 999px;
   white-space: nowrap;
 }
@@ -4801,9 +4804,18 @@ body {
   color: var(--color-muted);
 }
 
+.ach-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .ach-toggle input {
   width: 18px;
   height: 18px;
+  margin: 0;
+  display: block;
   accent-color: var(--color-cyan);
   cursor: pointer;
 }
@@ -5088,10 +5100,13 @@ body {
 /* ADD DLCs modal */
 .dlc-modal {
   width: min(740px, 90vw);
-  height: min(700px, 90vh);
   max-height: 90vh;
   display: flex;
   flex-direction: column;
+}
+
+.dlc-modal--lua {
+  height: min(700px, 90vh);
 }
 
 .dlc-modal-body {
@@ -5269,7 +5284,8 @@ body {
 }
 
 .dlc-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 172px 24px;
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
@@ -5289,11 +5305,19 @@ body {
   background: rgba(var(--color-cyan-rgb), 0.06);
 }
 
+.dlc-row-badges {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .dlc-row-check {
-  flex: 0 0 auto;
+  justify-self: center;
   width: 16px;
   height: 16px;
-  margin-left: 4px;
+  margin: 0;
+  display: block;
   accent-color: var(--color-cyan);
   cursor: pointer;
 }
@@ -5343,9 +5367,20 @@ body {
 }
 
 .dlc-kind-pill,
-.dlc-status-pill,
+.dlc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .dlc-probe-pill {
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 4px;
   font-size: 11px;
   font-weight: 600;
@@ -5513,7 +5548,7 @@ body {
 }
 
 .dlc-unlocker-card-content {
-  text-align: center;
+  text-align: left;
   align-self: center;
 }
 

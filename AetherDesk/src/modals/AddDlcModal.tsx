@@ -195,7 +195,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
         onClose={onClose}
         closeDisabled={isBusy}
         closeOnEscape={!showDepotSourceModal}
-        containerClassName="dlc-modal"
+        containerClassName={`dlc-modal${state.phase === 'ready' && state.tab === 'lua' ? ' dlc-modal--lua' : ''}`}
         bodyClassName="dlc-modal-body"
       >
         {state.phase === 'loading' && (
@@ -327,13 +327,15 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                             <div className="dlc-row-title">{dlc.name}</div>
                             <div className="dlc-row-sub">
                               <span>App ID {dlc.appId}</span>
-                              <span className={`dlc-kind-pill dlc-kind-pill--${dlc.kind}`}>
-                                {dlc.kind === 'depot' ? 'Depot' : 'Base'}
-                              </span>
-                              <span className={`dlc-status-pill dlc-status-pill--${dlc.status}`}>
-                                {statusLabel(dlc.status)}
-                              </span>
                             </div>
+                          </div>
+                          <div className="dlc-row-badges">
+                            <span className={`dlc-kind-pill dlc-kind-pill--${dlc.kind}`}>
+                              {dlc.kind === 'depot' ? 'Depot' : 'Base'}
+                            </span>
+                            <span className={`dlc-status-pill dlc-status-pill--${dlc.status}`}>
+                              {statusLabel(dlc.status)}
+                            </span>
                           </div>
                           <input
                             type="checkbox"
@@ -399,7 +401,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                     </strong>
                   </div>
                   <div className="dlc-unlocker-stat">
-                    <span className="dlc-unlocker-label">Original Backups (_o.dll)</span>
+                    <span className="dlc-unlocker-label">Original Backups</span>
                     <strong className="dlc-unlocker-value">{state.catalog.unlockerStatus.backupCount}</strong>
                   </div>
                 </div>
