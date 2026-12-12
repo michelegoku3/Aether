@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 
+use crate::application::acquisition::CancelToken;
 use crate::manifest::package::ManifestPackageFile;
 use crate::manifest::pins::DepotManifestPin;
 use crate::providers::hubcap::HubcapClient;
@@ -280,6 +281,9 @@ pub enum Generation {
     /// caller turns them into its own "configure a key" guidance. No provider
     /// traffic at all.
     LocalOnly,
+    /// Local restore first, then try the unauthenticated public LuaTools
+    /// manifest mirror (`manifest.luastools.xyz`), without requiring a Hubcap key.
+    PublicMirrorOnly,
     /// Validate the key — but only when generation is actually required —
     /// then generate. Used by flows that read the key straight from settings.
     SettingsKey(String),
@@ -392,6 +396,22 @@ pub(crate) fn clear_generation_failure(pin: &DepotManifestPin) {
 /// pins still absent — authenticated provider generation. See the module docs
 /// for the fixed lookup order.
 pub async fn resolve(request: ManifestRequest) -> Result<ManifestResolution, String> {
+    resolve_cancellable(request, None).await
+}
+
+/// Cancellable variant of [`resolve`] used by the acquisition state machine.
+///
+/// Lookup order when network is allowed:
+/// 1. Local caches & Aether backup (`depotcache`, `config/depotcache`, `backup/<id>/lua`)
+/// 2. Public unauthenticated LuaTools mirror (`manifest.luastools.xyz/m/<depot>/<gid>`)
+/// 3. Authenticated Hubcap generation (only if a key was supplied and pins remain missing)
+pub async fn resolve_cancellable(
+    request: ManifestRequest,
+    cancel: Option<&CancelToken>,
+) -> Result<ManifestResolution, String> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
     let ManifestRequest {
         steam_path,
         app_id,
@@ -411,12 +431,30 @@ pub async fn resolve(request: ManifestRequest) -> Result<ManifestResolution, Str
         generated: Vec::new(),
         missing: outcome.missing,
     };
+    if resolution.is_complete() || matches!(generation, Generation::LocalOnly) {
+        return Ok(resolution);
+    }
+
+    if let Some(token) = cancel {
+        token.check()?;
+    }
+
+    // Free unauthenticated tier: try the public LuaTools mirror before
+    // consuming Hubcap quota or requiring a Hubcap key.
+    let (mirror_files, after_mirror) =
+        fetch_public_mirror_manifests(std::mem::take(&mut resolution.missing), cancel).await?;
+    resolution.generated.extend(mirror_files);
+    resolution.missing = after_mirror;
     if resolution.is_complete() {
         return Ok(resolution);
     }
 
+    if let Some(token) = cancel {
+        token.check()?;
+    }
+
     match generation {
-        Generation::LocalOnly => Ok(resolution),
+        Generation::LocalOnly | Generation::PublicMirrorOnly => Ok(resolution),
         Generation::SettingsKey(api_key) => {
             let client = HubcapClient::new(&api_key);
             if !client.validate_api_key().await? {
@@ -425,20 +463,66 @@ pub async fn resolve(request: ManifestRequest) -> Result<ManifestResolution, Str
                 );
             }
             let (generated, failed) =
-                generate_missing_manifests(client, std::mem::take(&mut resolution.missing)).await;
-            resolution.generated = generated;
+                generate_missing_manifests(client, std::mem::take(&mut resolution.missing), cancel)
+                    .await?;
+            resolution.generated.extend(generated);
             resolution.missing = failed;
             Ok(resolution)
         }
         Generation::PreValidatedKey(api_key) => {
             let client = HubcapClient::new(&api_key);
             let (generated, failed) =
-                generate_missing_manifests(client, std::mem::take(&mut resolution.missing)).await;
-            resolution.generated = generated;
+                generate_missing_manifests(client, std::mem::take(&mut resolution.missing), cancel)
+                    .await?;
+            resolution.generated.extend(generated);
             resolution.missing = failed;
             Ok(resolution)
         }
     }
+}
+
+async fn fetch_public_mirror_manifests(
+    missing: Vec<DepotManifestPin>,
+    cancel: Option<&CancelToken>,
+) -> Result<(Vec<ManifestPackageFile>, Vec<DepotManifestPin>), String> {
+    let mut fetched = Vec::new();
+    let mut still_missing = Vec::new();
+    for pin in missing {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
+        let Ok(gid) = pin.manifest_id.parse::<u64>() else {
+            still_missing.push(pin);
+            continue;
+        };
+        match crate::providers::luatools::fetch_public_manifest(pin.depot_id, gid).await {
+            Ok(Some(bytes)) => {
+                crate::desk_log_info!(
+                    "manifest",
+                    "Resolved manifest from public LuaTools mirror depot_id={} manifest_id={} bytes={}",
+                    pin.depot_id,
+                    pin.manifest_id,
+                    bytes.len()
+                );
+                fetched.push(ManifestPackageFile {
+                    file_name: manifest_file_name(&pin),
+                    bytes,
+                });
+            }
+            Ok(None) => still_missing.push(pin),
+            Err(error) => {
+                crate::desk_log_debug!(
+                    "manifest",
+                    "Public LuaTools mirror miss depot_id={} manifest_id={}: {}",
+                    pin.depot_id,
+                    pin.manifest_id,
+                    error
+                );
+                still_missing.push(pin);
+            }
+        }
+    }
+    Ok((fetched, still_missing))
 }
 
 /// Generates missing pins through Hubcap. Strictly serial by design: the
@@ -458,7 +542,8 @@ pub async fn resolve(request: ManifestRequest) -> Result<ManifestResolution, Str
 async fn generate_missing_manifests(
     client: HubcapClient,
     missing: Vec<DepotManifestPin>,
-) -> (Vec<ManifestPackageFile>, Vec<DepotManifestPin>) {
+    cancel: Option<&CancelToken>,
+) -> Result<(Vec<ManifestPackageFile>, Vec<DepotManifestPin>), String> {
     let started = Instant::now();
     let total = missing.len();
     crate::desk_log_info!(
@@ -469,6 +554,9 @@ async fn generate_missing_manifests(
     let mut files = Vec::new();
     let mut failed = Vec::new();
     for pin in missing {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
         if let Some(streak) = quarantine_streak(&pin) {
             crate::desk_log_warn!(
                 "manifest",
@@ -512,7 +600,7 @@ async fn generate_missing_manifests(
         failed.len(),
         started.elapsed().as_millis()
     );
-    (files, failed)
+    Ok((files, failed))
 }
 
 /// One serialized generation request with structured start/complete logging.
@@ -571,4 +659,32 @@ pub fn verify_available(
         }
     }
     report
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use crate::application::acquisition::cancel::{cancel_pair, is_cancelled_error};
+
+    #[tokio::test]
+    async fn resolve_cancellable_aborts_immediately_when_pre_cancelled() {
+        let (handle, token) = cancel_pair();
+        handle.cancel();
+
+        let err = resolve_cancellable(
+            ManifestRequest {
+                steam_path: "C:\\nonexistent".to_string(),
+                app_id: 730,
+                pins: vec![DepotManifestPin {
+                    depot_id: 731,
+                    manifest_id: "12345".to_string(),
+                }],
+                generation: Generation::PublicMirrorOnly,
+            },
+            Some(&token),
+        )
+        .await
+        .expect_err("cancelled request must fail immediately");
+        assert!(is_cancelled_error(&err));
+    }
 }

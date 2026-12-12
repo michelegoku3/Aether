@@ -69,6 +69,20 @@ impl LuaManifestPins {
         self.lua_path.exists()
     }
 
+    pub fn preview_build_pins(
+        content: &str,
+        pins: &[DepotManifestPin],
+    ) -> Result<(String, ApplyBuildResult), String> {
+        editor::apply_build_pins(content, pins)
+    }
+
+    pub fn preview_updates_enabled(
+        content: &str,
+        enabled: bool,
+    ) -> Result<(Option<String>, usize), String> {
+        editor::set_updates_enabled(content, enabled)
+    }
+
     pub fn apply_build_pins(&self, pins: &[DepotManifestPin]) -> Result<ApplyBuildResult, String> {
         let content = self.read_lua()?;
         let current_count = parser::parse_pins(&content).len();
@@ -190,5 +204,36 @@ impl LuaManifestPins {
             expected.as_bytes(),
             content.as_bytes(),
         )
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_updates_enabled_comments_pins_without_disk_writes() {
+        let lua = "addappid(100)\nsetManifestid(101, \"1001\")\nsetManifestid(102, \"2002\")\n";
+        let (next, changed) =
+            LuaManifestPins::preview_updates_enabled(lua, true).expect("preview succeeds");
+        assert_eq!(changed, 2);
+        let next = next.expect("modified content");
+        assert!(next.contains("--setManifestid(101, \"1001\")"));
+        assert!(next.contains("--setManifestid(102, \"2002\")"));
+        assert_eq!(LuaManifestPins::rows_from_content(&next).len(), 2);
+    }
+
+    #[test]
+    fn preview_build_pins_rewrites_matching_depots_in_memory() {
+        let lua = "addappid(100)\nsetManifestid(101, \"1001\")\nsetManifestid(102, \"2002\")\n";
+        let pins = vec![DepotManifestPin {
+            depot_id: 101,
+            manifest_id: "9999".to_string(),
+        }];
+        let (next, result) =
+            LuaManifestPins::preview_build_pins(lua, &pins).expect("preview build pins");
+        assert_eq!(result.applied_pins, 1);
+        assert!(next.contains("setManifestid(101, \"9999\")"));
+        assert!(next.contains("setManifestid(102, \"2002\")"));
     }
 }
