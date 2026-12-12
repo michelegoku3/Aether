@@ -249,15 +249,20 @@ everything.
   every `backup\<appid>` folder of a managed app whose cache entry is missing.
   `Backup: put the transcribed achievement schema for app <id> back into Steam's
   stats cache.` is the log line.
-- **At startup (catalog prefetch).** A catalog that only arrives from a page open
-  is too late for the session it arrives in: the client fixes an app's schema
-  before its first stats request and never re-reads the file, so after a full
-  wipe (cache and backup) the page's transcription would only help the next
-  Steam start. `AchievementUi::PrefetchMissingSchemas` runs once per process and
+- **At startup and on Lua hot-reload (catalog prefetch).** A catalog that only
+  arrives from a page open is too late for the session it arrives in: the client
+  fixes an app's schema before its first stats request and never re-reads the
+  file, so after a full wipe (cache and backup) or when installing a new app
+  mid-session the page's transcription would arrive after the first
+  `Player.GetUserStats#1`. `AchievementUi::PrefetchMissingSchemas` (at boot) and
+  `AchievementUi::PrefetchApps` (on `DirWatch` `.lua` hot-reload) feed a single
+  paced `PrefetchQueue` worker (`hooks/wire/AchievementPrefetchPolicy.h`) that
   asks the CM itself — `Player.GetGameAchievements#1`, the same call the page
-  makes, composed with `SendClientServiceCall` — for every installed managed app
-  that has no schema file, paced at 150 ms and waiting for a captured service
-  call first. The header a composed call borrows decides whether the CM answers:
+  makes, composed with `SendClientServiceCall` — for every managed app in
+  `LibraryAppIds()` that has no schema file, paced at 150 ms and waiting for a
+  captured service call first. Newly hot-reloaded apps jump ahead of waiting
+  pass-2 retries so a freshly added game never stalls behind an earlier retry
+  timer. The header a composed call borrows decides whether the CM answers:
   one echoed from an unauthenticated frame (`steamid` 0, such as heartbeats
   or local WebUI traffic) is dropped, so `FrameOrigin` only accepts frames
   with a non-zero `steamid`, keeps both the CNet `hConnection` handle (for

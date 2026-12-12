@@ -316,10 +316,11 @@ void StartSafetyNetsStage() {
 
     // 10a-2. Catalog prefetch: the client fixes an app's schema before its first
     //        stats request of the session, so a catalog transcribed from a page
-    //        opened later only helps the next start. Ask the CM now for every
-    //        installed app that has no schema file, so a session that starts
-    //        after a full wipe still gets the overlay and the unlocks.
-    //        Depends on: lua library + appmanifests + aethercore dir.
+    //        opened later arrives after the first GetUserStats. Ask the CM now
+    //        for every managed app in the library that has no schema file (and
+    //        again from DirWatch on Lua hot-reload), so a freshly installed or
+    //        wiped app still gets the overlay and unlocks on first launch.
+    //        Depends on: lua library + aethercore dir.
     ac::achieve::PrefetchMissingSchemas();
 
     // 10b. Manifest restore: recopies missing backup .manifests into
