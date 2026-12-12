@@ -51,10 +51,14 @@ impl DlcUnlockerKind {
         }
     }
 
-    fn github_latest_url(self) -> &'static str {
+    fn github_latest_url(self) -> Option<&'static str> {
         match self {
-            Self::SmokeApi => "https://api.github.com/repos/acidicoala/SmokeAPI/releases/latest",
-            Self::CreamApi => "https://api.github.com/repos/acidicoala/CreamAPI/releases/latest",
+            Self::SmokeApi => {
+                Some("https://api.github.com/repos/acidicoala/SmokeAPI/releases/latest")
+            }
+            // CreamAPI is closed-source and not hosted on GitHub releases; it
+            // is loaded from the local cache folder if the user provides it.
+            Self::CreamApi => None,
         }
     }
 }
@@ -114,10 +118,27 @@ fn cache_dir_for(kind: DlcUnlockerKind) -> PathBuf {
 }
 
 fn cached_dll_paths(cache_dir: &Path) -> (PathBuf, PathBuf) {
-    (
-        cache_dir.join("unlocker32.dll"),
-        cache_dir.join("unlocker64.dll"),
-    )
+    let d32 = [
+        "unlocker32.dll",
+        "steam_api.dll",
+        "cream_api32.dll",
+        "smoke_api32.dll",
+    ]
+    .iter()
+    .map(|name| cache_dir.join(name))
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| cache_dir.join("unlocker32.dll"));
+    let d64 = [
+        "unlocker64.dll",
+        "steam_api64.dll",
+        "cream_api64.dll",
+        "smoke_api64.dll",
+    ]
+    .iter()
+    .map(|name| cache_dir.join(name))
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| cache_dir.join("unlocker64.dll"));
+    (d32, d64)
 }
 
 fn is_cache_ready(cache_dir: &Path) -> bool {
@@ -381,9 +402,18 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
         return Ok(cache_dir);
     }
 
+    let Some(release_url) = kind.github_latest_url() else {
+        return Err(format!(
+            "{} cannot be auto-downloaded from GitHub. Use SmokeAPI instead, or place {}'s steam_api.dll / steam_api64.dll in {}.",
+            kind.display_name(),
+            kind.display_name(),
+            cache_dir.display()
+        ));
+    };
+
     let client = http::shared_client(GITHUB_TIMEOUT_SECS);
     let release: GitHubRelease = client
-        .get(kind.github_latest_url())
+        .get(release_url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
