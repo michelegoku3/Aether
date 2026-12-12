@@ -252,6 +252,8 @@ fn main() {
             commands::achievements::get_game_achievements,
             commands::achievements::save_game_achievements,
             commands::achievements::dismiss_achievements_save_warning,
+            commands::external_tools::get_external_tool_status,
+            commands::external_tools::install_external_tool,
             commands::steamless::pick_and_run_steamless,
             commands::online::get_online_status,
             commands::online::get_online_preferences,

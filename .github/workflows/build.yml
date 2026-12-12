@@ -142,7 +142,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
           Copy-Item "$root/src-tauri/target/release/AetherDesk.exe" "$staging/AetherDesk.exe"
-          Copy-Item -Recurse "$root/src-tauri/ExternalTools" "$staging/ExternalTools"
 
           # Plug-and-play defaults seed: copy everything under defaults/ into AetherData/config/
           New-Item -ItemType Directory -Force -Path "$staging/AetherData/config" | Out-Null

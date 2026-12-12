@@ -8,5 +8,8 @@
 //! tool only, it lives in that tool's module.
 
 pub mod bundle;
+pub mod catalog;
 pub mod constants;
 pub mod fs;
+pub mod installer;
+pub mod manifest;

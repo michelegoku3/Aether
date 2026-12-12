@@ -1,5 +1,6 @@
 //! Conservative portable uninstall: explicit files, never a recursive parent wipe.
 
+use crate::external_tools::manifest::{read_manifest, TOOL_MANIFEST_FILE};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
@@ -8,109 +9,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-// Only byte-identical bundled files are owned. Modified/unknown files stay put.
-const BUNDLED_FILES: &[(&str, &str)] = &[
-    (
-        "ExternalTools/Steamless/Plugins/ExamplePlugin.dll",
-        "c6dce0ce7d432fbb8cea249e4dcd1394adc8c2adc819012c745b709c68e585a9",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/SharpDisasm.dll",
-        "6d3ce990cdf58da228697d25416d16d15994135c5f66571fe1e00e9c975bc2cf",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.API.dll",
-        "d6acc4b0cc768213a46ffad0a6bf6070a6b13f79a22e0588f0ab50c950f9248c",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant10.x86.dll",
-        "c890dcda2e79970e5a5541ee6340e503e829982f1613c36119be7f754c32065d",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant20.x86.dll",
-        "3cca1fb90b1aa3e1703565a095b665acfc8073b889ff44ef97d17f4221fe707f",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant21.x86.dll",
-        "2f92eeaf47accd0f87bbe7fb7cf85fcd3c00830f464dfdbd4f661449bbc92b21",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x64.dll",
-        "81f1d36540fc8756b155b3e58b34f54da4f9bc1f974988cf91d0b17ffc1d14d8",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x86.dll",
-        "fe2102b096d44aa956788d067856225254ee4e43c133c939e3cd5c0a6cc37399",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x64.dll",
-        "790f1974f97258058cb57c20787e8a2fcb5c16cca0911719b698580d74e38918",
-    ),
-    (
-        "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x86.dll",
-        "fc7e1ac80a7d2c0121e083d218b7369c4d217eccaf395cd1c0292d000f19446b",
-    ),
-    (
-        "ExternalTools/Steamless/Steamless.CLI.exe",
-        "70cd54354865ede605ec0fbfadf15f5302aa85a777394f28b0de6acfd243e795",
-    ),
-    (
-        "ExternalTools/Steamless/Steamless.CLI.exe.config",
-        "27bc6422c238e69933f5a986518e3a0077c748bd9420c98530403b8f5b2dcacb",
-    ),
-    (
-        "ExternalTools/Steamless/Steamless.exe",
-        "7d8858454e2065fac487ef23a5cc5f1b7e7c54656ca949c7931c8a17079afb2f",
-    ),
-    (
-        "ExternalTools/Steamless/Steamless.exe.config",
-        "27bc6422c238e69933f5a986518e3a0077c748bd9420c98530403b8f5b2dcacb",
-    ),
-    (
-        "ExternalTools/UCOnline2/VERSION",
-        "2139da5fac112157c6b025f44e7e83e90eee345c852ccb3a76fd2a2f3ecdeb45",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/EOS_custom.dll",
-        "306029beb4d6d2ccb9270fed23f4b6de5ad6a7a1c7420d814a66e21e82777389",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/coherence_universal.dll",
-        "8a034257c909581f4b328604ffe43b115adb6bc172dba5d8e23e4aec01f22115",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/overlay_proxy.dll",
-        "629de6c450063a68ceb2cb3675876b6c625265af1be98ed14a74d969aa661d81",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/photon_universal.dll",
-        "9ff8dc4d2d4380aa76f9f0072f46c9524bafb8603f698cae5dcb72afdcbd2e8a",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/playfab_universal.dll",
-        "7ddcb49329bc30e328edb9bb5ebff9f7ad6872c83b9c1927a78887e60e3507af",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/r5.dll",
-        "80318e3f6a24f0682c62f31ef864dd761eb6acf5a43771d84aef2f2a0004d42e",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/raft_mp.dll",
-        "ad5e883870a292c293a0e10342d44055ca3c80a44d646c234903dc8dd2c0fc56",
-    ),
-    (
-        "ExternalTools/UCOnline2/plugins/unity_auth_bypass.dll",
-        "f48b05d09fd419c6a094810faff7b97f17db387c351b1c7a9ccbbb02fb32d81b",
-    ),
-    (
-        "ExternalTools/UCOnline2/x64/steam_api64.dll",
-        "f0739db59a06ec6af6dc411328a986256a9b33101a6092b05650bf57e1ae281f",
-    ),
-    (
-        "ExternalTools/UCOnline2/x86/steam_api.dll",
-        "6b03755e2b33c1e994206a8ed60c10a0aea0546c49e63425562ef0dba330e9df",
-    ),
-];
+/// Managed tool subdirectories under `ExternalTools/`.
+const MANAGED_TOOL_DIRS: &[&str] = &["ExternalTools/Steamless", "ExternalTools/UCOnline2"];
 
 pub(crate) fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
@@ -230,15 +130,46 @@ fn remove_verified_file(path: &Path, expected: &str) -> Result<(), String> {
     unreachable!("the final removal attempt returns")
 }
 
-fn remove_owned_files(root: &Path, delete_user_data: bool, exe_hash: &str) -> Result<(), String> {
+/// Collects owned files from each on-demand external tool's `.aether-manifest.json`.
+///
+/// Only byte-identical files recorded by AetherDesk at install time are owned;
+/// modified or unknown files remain untouched.
+fn collect_installed_tool_files(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files = Vec::new();
-    for &(relative, expected) in BUNDLED_FILES {
-        let path = root.join(relative);
-        check_no_links(&path)?;
-        if path.try_exists().map_err(|e| e.to_string())? && hash_file(&path)? == expected {
-            files.push((path, expected.to_string()));
-        }
+    let tools_root = root.join("ExternalTools");
+    check_no_links(&tools_root)?;
+    if !tools_root.try_exists().map_err(|e| e.to_string())? {
+        return Ok(files);
     }
+
+    for &relative_dir in MANAGED_TOOL_DIRS {
+        let tool_dir = root.join(relative_dir);
+        check_no_links(&tool_dir)?;
+        if !tool_dir.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
+        let manifest_path = tool_dir.join(TOOL_MANIFEST_FILE);
+        check_no_links(&manifest_path)?;
+        let Some(manifest) = read_manifest(&tool_dir)? else {
+            continue;
+        };
+        for entry in manifest.files {
+            let path = tool_dir.join(&entry.path);
+            for ancestor in path.ancestors().take_while(|p| *p != tool_dir) {
+                check_no_links(ancestor)?;
+            }
+            if path.try_exists().map_err(|e| e.to_string())? && hash_file(&path)? == entry.sha256 {
+                files.push((path, entry.sha256));
+            }
+        }
+        files.push((manifest_path.clone(), hash_file(&manifest_path)?));
+    }
+
+    Ok(files)
+}
+
+fn remove_owned_files(root: &Path, delete_user_data: bool, exe_hash: &str) -> Result<(), String> {
+    let mut files = collect_installed_tool_files(root)?;
     // Check the full opted-in data tree before any removal. Kept data is never moved.
     let data = root.join("AetherData");
     check_no_links(&data)?;
@@ -284,6 +215,7 @@ pub(super) fn uninstall(root: &Path, delete_user_data: bool) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_tools::manifest::{build_manifest_for_dir, write_manifest};
     use tempfile::TempDir;
 
     fn installation() -> (TempDir, PathBuf, String) {
@@ -324,8 +256,14 @@ mod tests {
     #[test]
     fn modified_tool_is_not_owned_and_is_kept() {
         let (_temp, root, hash) = installation();
-        let version = root.join("ExternalTools/UCOnline2/VERSION");
-        fs::create_dir_all(version.parent().unwrap()).unwrap();
+        let tool_dir = root.join("ExternalTools/UCOnline2");
+        fs::create_dir_all(&tool_dir).unwrap();
+        let version = tool_dir.join("VERSION");
+        fs::write(&version, b"v1.19.8\n").unwrap();
+        let manifest = build_manifest_for_dir("uco2", "v1.19.8", &tool_dir).unwrap();
+        write_manifest(&tool_dir, &manifest).unwrap();
+
+        // User modifies VERSION after install: uninstall must leave it intact.
         fs::write(&version, b"unrelated modified file").unwrap();
         remove_owned_files(&root, false, &hash).unwrap();
         assert_eq!(fs::read(version).unwrap(), b"unrelated modified file");
@@ -342,16 +280,16 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_bundle_is_removed_and_empty_install_directory_is_removed() {
+    fn unchanged_manifest_tool_is_removed_and_empty_install_directory_is_removed() {
         let (_temp, root, hash) = installation();
         fs::remove_file(root.join("sentinel.txt")).unwrap();
-        let version = root.join("ExternalTools/UCOnline2/VERSION");
-        fs::create_dir_all(version.parent().unwrap()).unwrap();
-        fs::write(
-            &version,
-            include_bytes!("../../ExternalTools/UCOnline2/VERSION"),
-        )
-        .unwrap();
+        let tool_dir = root.join("ExternalTools/UCOnline2");
+        fs::create_dir_all(tool_dir.join("x64")).unwrap();
+        fs::write(tool_dir.join("VERSION"), b"v1.19.8\n").unwrap();
+        fs::write(tool_dir.join("x64/steam_api64.dll"), b"dll-bytes").unwrap();
+        let manifest = build_manifest_for_dir("uco2", "v1.19.8", &tool_dir).unwrap();
+        write_manifest(&tool_dir, &manifest).unwrap();
+
         remove_owned_files(&root, true, &hash).unwrap();
         assert!(!root.exists());
     }
@@ -377,134 +315,5 @@ mod tests {
         assert!(remove_owned_files(&root, true, &hash).is_err());
         assert!(root.join("AetherDesk.exe").is_file());
         assert_eq!(fs::read(outside.join("sentinel.txt")).unwrap(), b"outside");
-    }
-
-    #[test]
-    fn bundle_manifest_matches_the_packaged_files() {
-        let files: &[(&str, &[u8])] = &[
-            (
-                "ExternalTools/Steamless/Plugins/ExamplePlugin.dll",
-                include_bytes!("../../ExternalTools/Steamless/Plugins/ExamplePlugin.dll"),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/SharpDisasm.dll",
-                include_bytes!("../../ExternalTools/Steamless/Plugins/SharpDisasm.dll"),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.API.dll",
-                include_bytes!("../../ExternalTools/Steamless/Plugins/Steamless.API.dll"),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant10.x86.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant10.x86.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant20.x86.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant20.x86.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant21.x86.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant21.x86.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x64.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x64.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x86.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant30.x86.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x64.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x64.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x86.dll",
-                include_bytes!(
-                    "../../ExternalTools/Steamless/Plugins/Steamless.Unpacker.Variant31.x86.dll"
-                ),
-            ),
-            (
-                "ExternalTools/Steamless/Steamless.CLI.exe",
-                include_bytes!("../../ExternalTools/Steamless/Steamless.CLI.exe"),
-            ),
-            (
-                "ExternalTools/Steamless/Steamless.CLI.exe.config",
-                include_bytes!("../../ExternalTools/Steamless/Steamless.CLI.exe.config"),
-            ),
-            (
-                "ExternalTools/Steamless/Steamless.exe",
-                include_bytes!("../../ExternalTools/Steamless/Steamless.exe"),
-            ),
-            (
-                "ExternalTools/Steamless/Steamless.exe.config",
-                include_bytes!("../../ExternalTools/Steamless/Steamless.exe.config"),
-            ),
-            (
-                "ExternalTools/UCOnline2/VERSION",
-                include_bytes!("../../ExternalTools/UCOnline2/VERSION"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/EOS_custom.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/EOS_custom.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/coherence_universal.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/coherence_universal.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/overlay_proxy.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/overlay_proxy.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/photon_universal.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/photon_universal.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/playfab_universal.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/playfab_universal.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/r5.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/r5.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/raft_mp.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/raft_mp.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/plugins/unity_auth_bypass.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/plugins/unity_auth_bypass.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/x64/steam_api64.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/x64/steam_api64.dll"),
-            ),
-            (
-                "ExternalTools/UCOnline2/x86/steam_api.dll",
-                include_bytes!("../../ExternalTools/UCOnline2/x86/steam_api.dll"),
-            ),
-        ];
-        assert_eq!(files.len(), BUNDLED_FILES.len());
-        for (&(name, bytes), &(relative, expected)) in files.iter().zip(BUNDLED_FILES) {
-            assert_eq!(name, relative);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(bytes)),
-                expected,
-                "{relative}"
-            );
-        }
     }
 }

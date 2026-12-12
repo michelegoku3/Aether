@@ -6,6 +6,8 @@ import { AddDlcNoticeModal } from '../modals/FeatureNoticeModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
 import { SavedCrackModal } from '../modals/SavedCrackModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
+import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
+import type { ExternalToolStatus } from '../types/externalTools';
 import { SearchSuggest, moveSuggestIndex } from '../ui/SearchSuggest';
 import { filterAndSortGames } from '../util/search';
 import { toErrorMessage } from '../util/errors';
@@ -46,6 +48,7 @@ export const HomeView = memo(function HomeView() {
   // Saved-crack reuse prompt (backup/<appId>/crack already populated).
   const [savedCrackTarget, setSavedCrackTarget] = useState<CrackTargetGame | null>(null);
   const [showFindCrack, setShowFindCrack] = useState(false);
+  const [steamlessInstallStatus, setSteamlessInstallStatus] = useState<ExternalToolStatus | null>(null);
   const [showAddDlcNotice, setShowAddDlcNotice] = useState(false);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,23 +161,13 @@ export const HomeView = memo(function HomeView() {
     }
   };
 
-  const runSteamless = async () => {
-    if (!liveGame) {
-      setStatus({ text: 'Select a Lua game first.', type: 'error' });
-      return;
-    }
-
-    if (!liveGame.installed || !liveGame.gamePath) {
-      setStatus({ text: 'Steamless requires the selected game to be installed locally.', type: 'error' });
-      return;
-    }
-
+  const executeSteamless = async (gameId: number) => {
     setIsSteamlessRunning(true);
     setStatus({ text: 'Select the game executable to run Steamless...', type: 'info' });
 
     try {
       const result: SteamlessRunResult = await invoke('pick_and_run_steamless', {
-        appId: liveGame.id,
+        appId: gameId,
       });
 
       if (result.cancelled) {
@@ -191,6 +184,33 @@ export const HomeView = memo(function HomeView() {
     } finally {
       setIsSteamlessRunning(false);
     }
+  };
+
+  const runSteamless = async () => {
+    if (!liveGame) {
+      setStatus({ text: 'Select a Lua game first.', type: 'error' });
+      return;
+    }
+
+    if (!liveGame.installed || !liveGame.gamePath) {
+      setStatus({ text: 'Steamless requires the selected game to be installed locally.', type: 'error' });
+      return;
+    }
+
+    try {
+      const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
+        toolId: 'steamless',
+      });
+      if (toolStatus.state !== 'ready') {
+        setSteamlessInstallStatus(toolStatus);
+        return;
+      }
+    } catch (err: unknown) {
+      setStatus({ text: `Failed to check Steamless status: ${toErrorMessage(err)}`, type: 'error' });
+      return;
+    }
+
+    await executeSteamless(liveGame.id);
   };
 
   return (
@@ -347,6 +367,14 @@ export const HomeView = memo(function HomeView() {
       )}
 
       {crackTarget && <CrackModal game={crackTarget} onClose={() => setCrackTarget(null)} />}
+
+      {steamlessInstallStatus && (
+        <ExternalToolInstallModal
+          status={steamlessInstallStatus}
+          onInstalled={() => setSteamlessInstallStatus(null)}
+          onCancel={() => setSteamlessInstallStatus(null)}
+        />
+      )}
     </div>
   );
 });

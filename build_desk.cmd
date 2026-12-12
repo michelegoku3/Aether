@@ -67,7 +67,6 @@ set "ROOT=%~dp0"
 set "DESK_DIR=%ROOT%AetherDesk"
 set "PORTABLE_DIR=%DESK_DIR%\build\portable\AetherDesk"
 set "RELEASE_EXE=%DESK_DIR%\src-tauri\target\release\AetherDesk.exe"
-set "EXTERNAL_TOOLS=%DESK_DIR%\src-tauri\ExternalTools"
 set "DEFAULTS_DIR=%DESK_DIR%\src-tauri\assets\defaults"
 set "DATA_CONFIG=%PORTABLE_DIR%\AetherData\config"
 set "TAURI_CONF=%DESK_DIR%\src-tauri\tauri.conf.json"
@@ -244,7 +243,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "if(Test-Path $s){Remove-Item -Recurse -Force $s};" ^
   "New-Item -ItemType Directory -Force -Path $s | Out-Null;" ^
   "Copy-Item '%RELEASE_EXE%' (Join-Path $s 'AetherDesk.exe');" ^
-  "Copy-Item -Recurse '%EXTERNAL_TOOLS%' (Join-Path $s 'ExternalTools');" ^
   "New-Item -ItemType Directory -Force -Path '%DATA_CONFIG%' | Out-Null;" ^
   "Copy-Item -Recurse -Force (Join-Path '%DEFAULTS_DIR%' '*') '%DATA_CONFIG%';" ^
   "$v=(Get-Content '%TAURI_CONF%' -Raw | ConvertFrom-Json).version;" ^

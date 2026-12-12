@@ -9,6 +9,8 @@ import { emptyRequest } from '../types/online';
 import { OnlineDetectionSection } from './online/OnlineDetectionSection';
 import { OnlineConfigSection } from './online/OnlineConfigSection';
 import { CleanupModal } from './CleanupModal';
+import { ExternalToolInstallModal } from './ExternalToolInstallModal';
+import type { ExternalToolStatus } from '../types/externalTools';
 
 // Re-export all online domain types for backwards compatibility with any callers
 export * from '../types/online';
@@ -32,6 +34,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
   const [cleanupConfirm, setCleanupConfirm] = useState<string | null>(null);
   const [cleanupWarning, setCleanupWarning] = useState<string | null>(null);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [uco2InstallStatus, setUco2InstallStatus] = useState<ExternalToolStatus | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -64,10 +67,13 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
     refresh();
   }, [refresh]);
 
-  useModalDismiss(onClose, busy || cleanupConfirm !== null || cleanupWarning !== null);
-  const handleOverlayClick = useOverlayDismiss(onClose, busy || cleanupConfirm !== null || cleanupWarning !== null);
+  useModalDismiss(onClose, busy || cleanupConfirm !== null || cleanupWarning !== null || uco2InstallStatus !== null);
+  const handleOverlayClick = useOverlayDismiss(
+    onClose,
+    busy || cleanupConfirm !== null || cleanupWarning !== null || uco2InstallStatus !== null
+  );
 
-  const handleEnable = async () => {
+  const executeEnable = async () => {
     setBusy(true);
     setMessage({ text: 'Enabling...', kind: 'info' });
     try {
@@ -87,6 +93,22 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleEnable = async () => {
+    try {
+      const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
+        toolId: 'uco2',
+      });
+      if (toolStatus.state !== 'ready') {
+        setUco2InstallStatus(toolStatus);
+        return;
+      }
+    } catch (err) {
+      setMessage({ text: `Failed to check UCOnline2 status: ${toErrorMessage(err)}`, kind: 'error' });
+      return;
+    }
+    await executeEnable();
   };
 
   const runDisable = async (confirmCleanup: boolean) => {
@@ -240,6 +262,16 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
           title="UCOnline2 files removed"
           text={cleanupWarning}
           onClose={() => setCleanupWarning(null)}
+        />
+      )}
+      {uco2InstallStatus && (
+        <ExternalToolInstallModal
+          status={uco2InstallStatus}
+          onInstalled={() => {
+            setUco2InstallStatus(null);
+            void refresh();
+          }}
+          onCancel={() => setUco2InstallStatus(null)}
         />
       )}
     </>

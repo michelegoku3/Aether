@@ -16,6 +16,10 @@ pub async fn pick_and_run_steamless(
     let game = resolve_installed_game(&app, app_id)?;
     let game_root = PathBuf::from(&game.game_path);
 
+    // Enforce tool presence and exact version before opening the file picker
+    // so an outdated or missing bundle is rejected immediately.
+    let tool = SteamlessToolLocator::new().locate()?;
+
     let selected_file = app
         .dialog()
         .file()
@@ -43,7 +47,6 @@ pub async fn pick_and_run_steamless(
         exe_path.display(),
         game.name
     );
-    let tool = SteamlessToolLocator::new(app.clone()).locate()?;
 
     let mutation = crate::core::game_mutations::acquire(
         std::path::Path::new(&steam_root),

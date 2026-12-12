@@ -6,7 +6,8 @@
 
 use crate::core::paths::LocalAppPaths;
 use crate::core::presence_config::{aethercore_toml_paths, update_mode_in_toml, PresenceMode};
-use crate::external_tools::bundle::ToolBundleLocator;
+use crate::external_tools::bundle::locate_spec;
+use crate::external_tools::catalog::{spec_for, ExternalToolId};
 use crate::online::bundle::Uco2Bundle;
 use crate::online::engine::OnlineEngine;
 use crate::online::foreign::ForeignOnlineReport;
@@ -15,8 +16,6 @@ use crate::online::state::OnlineStateStore;
 use crate::online::types::{OnlineActionResult, OnlineEnableRequest, OnlinePlan, OnlineStatus};
 use crate::util::game_resolver::resolve_installed_game;
 use std::path::{Path, PathBuf};
-
-const UCO2_RESOURCE_DIR: &str = "ExternalTools/UCOnline2";
 
 /// UCOnline2 state file path (single source: `STATE_FILE`).
 fn state_path() -> PathBuf {
@@ -113,7 +112,7 @@ pub async fn plan_online(app: tauri::AppHandle, app_id: u32) -> Result<OnlinePla
     let game = resolve_installed_game(&app, app_id)?;
     let game_root = PathBuf::from(&game.game_path);
 
-    let bundle = locate_bundle(&app);
+    let bundle = locate_bundle();
     let state_path = state_path();
 
     // Detection walks the game folder (heavy synchronous I/O):
@@ -194,7 +193,7 @@ pub async fn enable_online(
         return Err(foreign.refuse_uco2());
     }
 
-    let bundle = locate_bundle(&app)?;
+    let bundle = locate_bundle()?;
     let backup_root = LocalAppPaths::backup_root();
 
     crate::desk_log_info!(
@@ -369,20 +368,10 @@ pub async fn clean_online_conflicts(
     })
 }
 
-/// Locates the UCOnline2 bundle (installed or vendored).
-///
-/// Returns a short, user-facing error when the bundle is missing.
-fn locate_bundle(app: &tauri::AppHandle) -> Result<Uco2Bundle, String> {
-    let locator = ToolBundleLocator::new(
-        app.clone(),
-        UCO2_RESOURCE_DIR,
-        LocalAppPaths::uco2_dir(),
-        Uco2Bundle::is_valid_dir,
-    );
-    match locator.locate() {
-        Ok(bundle) => Uco2Bundle::open(bundle.dir),
-        Err(_) => Err("UCOnline2 bundle not found.".to_string()),
-    }
+/// Locates the UCOnline2 bundle on disk with strict version enforcement.
+fn locate_bundle() -> Result<Uco2Bundle, String> {
+    let bundle = locate_spec(spec_for(ExternalToolId::Uco2))?;
+    Uco2Bundle::open(bundle.dir)
 }
 
 /// True when a running process has the same file name as `exe`.

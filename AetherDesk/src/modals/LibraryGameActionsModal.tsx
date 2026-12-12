@@ -8,7 +8,9 @@ import { AchievementsModal } from './AchievementsModal';
 import { OnlinePanel, type OnlineStatus } from './OnlinePanel';
 import { OnlineChoiceModal, type AppPresenceMode } from './OnlineChoiceModal';
 import { CleanupModal } from './CleanupModal';
+import { ExternalToolInstallModal } from './ExternalToolInstallModal';
 import { resolveEffectivePresenceMode } from './onlineChoiceState';
+import type { ExternalToolStatus } from '../types/externalTools';
 import type { OnlineActionResult, PresenceToggleArgs } from '../types/online';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
@@ -211,6 +213,7 @@ export const LibraryGameActionsModal = ({
   // Installed games get the ownership warning before their Lua is deleted;
   // Lua-only games (nothing on disk to break) remove immediately.
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
+  const [uco2InstallStatus, setUco2InstallStatus] = useState<ExternalToolStatus | null>(null);
   const disabled = isProcessing || isBusy || onlineBusy || cleanBusy;
   // An open child popup (online choice / UCO2 panel / cleanup / remove
   // confirm) disables THIS popup's dismiss: ESC and outside clicks close only
@@ -222,7 +225,8 @@ export const LibraryGameActionsModal = ({
     showAchievements ||
     cleanConfirm !== null ||
     cleanWarning !== null ||
-    showRemoveConfirm;
+    showRemoveConfirm ||
+    uco2InstallStatus !== null;
 
   const refreshUpdateState = async () => {
     try {
@@ -408,7 +412,7 @@ export const LibraryGameActionsModal = ({
     }
   };
 
-  const handleOpenUco2Panel = async () => {
+  const openUco2PanelDirect = async () => {
     // UCO2 requires None: Show Online on wire 480 breaks invites.
     if (currentPresenceMode !== 'none') {
       setOnlineBusy(true);
@@ -427,6 +431,27 @@ export const LibraryGameActionsModal = ({
     }
     setShowOnlineChoice(false);
     setShowOnlinePanel(true);
+  };
+
+  const handleOpenUco2Panel = async () => {
+    // When UCO2 is not yet active on this game, enforce tool install/update
+    // before mutating presence mode or opening the panel. Games that already
+    // have UCO2 active can still open the panel so Disable works offline.
+    if (!uco2Online && !uco2FilesPresent) {
+      try {
+        const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
+          toolId: 'uco2',
+        });
+        if (toolStatus.state !== 'ready') {
+          setUco2InstallStatus(toolStatus);
+          return;
+        }
+      } catch (err: unknown) {
+        onStatus(`Failed to check UCOnline2 status: ${toErrorMessage(err)}`, 'error');
+        return;
+      }
+    }
+    await openUco2PanelDirect();
   };
 
   // Closing the UCO2 panel does NOT close the chain: we return to the online
@@ -593,7 +618,7 @@ export const LibraryGameActionsModal = ({
           uco2Enabled={uco2Online}
           ofmePresent={ofmePresent}
           uco2FilesPresent={uco2FilesPresent}
-          busy={onlineBusy || cleanBusy || cleanConfirm !== null || cleanWarning !== null}
+          busy={onlineBusy || cleanBusy || cleanConfirm !== null || cleanWarning !== null || uco2InstallStatus !== null}
           onSelectMode={handleSelectPresenceMode}
           onOpenUco2Panel={handleOpenUco2Panel}
           onClean={() => void runClean(false)}
@@ -631,6 +656,13 @@ export const LibraryGameActionsModal = ({
           busy={isBusy}
           onConfirm={() => void performRemove()}
           onClose={() => setShowRemoveConfirm(false)}
+        />
+      )}
+      {uco2InstallStatus && (
+        <ExternalToolInstallModal
+          status={uco2InstallStatus}
+          onInstalled={() => setUco2InstallStatus(null)}
+          onCancel={() => setUco2InstallStatus(null)}
         />
       )}
     </div>

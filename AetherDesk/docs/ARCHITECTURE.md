@@ -44,7 +44,7 @@ invariants
 | `local/` | Local import pipeline: archives or folders routed into `stplug-in`, `depotcache` and the game folder. |
 | `crack/` | Crack apply engine: archive extraction, destination mapping, backup, inventory, recovery. |
 | `steamless/` | Steamless runner: tool location, execution, output validation. |
-| `external_tools/` | Discovery and integrity checks for the tools bundled under `src-tauri/ExternalTools/`. |
+| `external_tools/` | On-demand catalog, SHA-256 downloader/extractor, manifest tracking, and strict version checks for `ExternalTools/` (Steamless, UCOnline2). |
 | `updater/` | AetherDesk and AetherDLL updates from GitHub: version check, install, uninstall, restore. |
 | `game_info/` | Per-game info and SteamDB links (cache, service, model). |
 | `achievements/` | Binary KV1 schema/stats readers and three-target transactional achievement editor. |
@@ -298,7 +298,7 @@ rewrites it on exit and while an update runs.
 | A modal or view | `src/modals/` or `src/views/` + a section in `style.css` + a Vitest test next to it. |
 | A field shown in the Library | `steam/` (source of truth) → `commands/library.rs` → `src/types/` and the hook. |
 | A process-lifetime cache | the cache module's `clear_*` + `core/cache_reset.rs` + an inline test. |
-| A bundled external tool | `external_tools/` discovery + `src-tauri/ExternalTools/` + `Licenses/CREDITS.md`. |
+| An on-demand external tool | `external_tools/catalog.rs` (pinned version + URL + SHA-256) + `external_tools/installer.rs` + `ExternalToolInstallModal` + `Licenses/CREDITS.md`. |
 
 ## Verification
 

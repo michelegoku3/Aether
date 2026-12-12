@@ -101,6 +101,15 @@ describe('OnlinePanel enable warnings', () => {
           return disabledStatus;
         case 'get_online_preferences':
           return null;
+        case 'get_external_tool_status':
+          return {
+            toolId: 'uco2',
+            displayName: 'UCOnline2',
+            state: 'ready',
+            installedVersion: 'v1.19.8',
+            requiredVersion: 'v1.19.8',
+            downloadSizeBytes: 1_042_103,
+          };
         case 'enable_online':
           return {
             success: true,
