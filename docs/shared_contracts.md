@@ -152,14 +152,25 @@ Twins: `AetherDesk/src-tauri/src/providers/hubcap_generation.rs` ↔
   overwriting the file in both halves.
 - **reserve → request → release-on-failure**: a failed attempt returns the
   reserved unit (no transient error burns quota).
-- The DLL reserves game generations only (workshop is Desk-only).
+- The DLL resolves `ContentServerDirectory.GetManifestRequestCode#1` in
+  local-first → ManifestDeX MRC → Hubcap game-manifest order
+  (`AetherDLL/AetherCore/network/MrcFetch.cpp`, `ManifestBridge.cpp`): a local
+  manifest in `depotcache` or backup answers with code `0`; otherwise a valid
+  cached ManifestDeX MRC is returned directly (240 s TTL, 60 s negative
+  cooldown, immediate escalation if Steam retries the same GID without saving
+  the manifest). The DLL reserves game generations only (workshop is Desk-only).
 - Game generation endpoint: `GET /generate/manifest?depot_id=&manifest_id=`;
   the response must be identity-validated (depot+gid in the protobuf) before
   install.
 - Workshop repair targets are direct children of `WorkshopItemsInstalled` with
   a positive decimal manifest. The explicit repair also targets
-  `WorkshopItemDetails`-only subscriptions with a positive `manifest`; the
+  `WorkshopItemDetails`-only subscriptions with a positive `manifest` and early
+  subscriptions discovered in `userdata/*/ugc/<appid>_subscriptions.vdf` (whose
+  `hcontent_file` is resolved through `GetPublishedFileDetails`); the
   background monitor never spends Hubcap quota on those subscriptions.
+  Before spending Hubcap quota or requiring a Hubcap API key, Workshop sync
+  checks the public LuaTools mirror (`manifest.luastools.xyz/m/<depot>/<gid>`)
+  and validates the payload identity against `(depot_id, manifest_gid)`.
   Per-branch `manifest_history` indices are not items, and an entry without a
   positive `manifest` is not a subscription target even when it has a
   `latest_manifest`.
