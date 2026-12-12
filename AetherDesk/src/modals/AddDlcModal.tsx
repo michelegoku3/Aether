@@ -367,14 +367,16 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                   >
                     Disable
                   </button>
-                  <button
-                    type="button"
-                    className="dlc-btn dlc-btn-danger dlc-footer-btn"
-                    disabled={isBusy || selectedGroups.removableIds.length === 0}
-                    onClick={() => void removeLuaDlcs(selectedGroups.removableIds).catch(() => {})}
-                  >
-                    Remove
-                  </button>
+                  {state.catalog.isDlcOnlyLua && (
+                    <button
+                      type="button"
+                      className="dlc-btn dlc-btn-danger dlc-footer-btn"
+                      disabled={isBusy || selectedGroups.removableIds.length === 0}
+                      onClick={() => void removeLuaDlcs(selectedGroups.removableIds).catch(() => {})}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
               </>
             )}
