@@ -1,10 +1,20 @@
+import { isPermissionErrorMessage, isRunningElevated, relaunchAsAdmin } from '../util/elevation';
+import { toErrorMessage } from '../util/errors';
+
 export type ToastType = 'info' | 'success' | 'warning' | 'error';
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
 
 export interface ToastOptions {
   /** Replaces an existing toast with the same key in place (even while exiting). */
   replaceKey?: string;
   /** Auto-dismiss delay in milliseconds. Defaults to a per-type duration. */
   duration?: number;
+  /** Optional inline action button rendered inside the toast. */
+  action?: ToastAction;
 }
 
 export interface ToastItem {
@@ -13,6 +23,7 @@ export interface ToastItem {
   type: ToastType;
   state: 'visible' | 'exiting';
   replaceKey?: string;
+  action?: ToastAction;
   /** Increments when an identical or keyed toast is refreshed in place. */
   bump: number;
 }
@@ -45,12 +56,13 @@ let visibilityBound = false;
 const isDocumentHidden = (): boolean => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
 const emit = () => {
-  snapshot = entries.map(({ id, text, type, state, replaceKey, bump }) => ({
+  snapshot = entries.map(({ id, text, type, state, replaceKey, action, bump }) => ({
     id,
     text,
     type,
     state,
     replaceKey,
+    action,
     bump,
   }));
   for (const listener of listeners) {
@@ -145,6 +157,7 @@ const show = (rawText: string, type: ToastType, options?: ToastOptions): string 
   ensureVisibilityListener();
   const duration = options?.duration ?? DEFAULT_TOAST_DURATIONS[type];
   const replaceKey = options?.replaceKey;
+  const action = options?.action;
 
   // Replace-by-key revives even an exiting toast so fast transitions never
   // leave a stale notification behind or double-stack.
@@ -155,6 +168,7 @@ const show = (rawText: string, type: ToastType, options?: ToastOptions): string 
       existing.text = text;
       existing.type = type;
       existing.state = 'visible';
+      existing.action = action;
       existing.remainingMs = duration;
       existing.bump += 1;
       armAutoTimer(existing);
@@ -165,6 +179,7 @@ const show = (rawText: string, type: ToastType, options?: ToastOptions): string 
     // Deduplicate identical visible toasts (e.g. rapid repeated clicks).
     const duplicate = entries.find((entry) => entry.state === 'visible' && entry.type === type && entry.text === text);
     if (duplicate) {
+      duplicate.action = action;
       duplicate.remainingMs = duration;
       duplicate.bump += 1;
       armAutoTimer(duplicate);
@@ -179,6 +194,7 @@ const show = (rawText: string, type: ToastType, options?: ToastOptions): string 
     type,
     state: 'visible',
     replaceKey,
+    action,
     bump: 0,
     remainingMs: duration,
     startedAt: null,
@@ -234,12 +250,32 @@ export const subscribeToasts = (listener: () => void): (() => void) => {
 
 export const getToastsSnapshot = (): ToastItem[] => snapshot;
 
+const PERMISSION_TOAST_DURATION_MS = 10_000;
+
+const showError = (text: string, options?: ToastOptions): string => {
+  if (!options?.action && !isRunningElevated() && isPermissionErrorMessage(text)) {
+    return show(text, 'error', {
+      ...options,
+      duration: options?.duration ?? PERMISSION_TOAST_DURATION_MS,
+      action: {
+        label: 'Restart as Admin',
+        onClick: () => {
+          void relaunchAsAdmin().catch((error) => {
+            show(toErrorMessage(error), 'warning');
+          });
+        },
+      },
+    });
+  }
+  return show(text, 'error', options);
+};
+
 export const toast = {
   show,
   info: (text: string, options?: ToastOptions) => show(text, 'info', options),
   success: (text: string, options?: ToastOptions) => show(text, 'success', options),
   warning: (text: string, options?: ToastOptions) => show(text, 'warning', options),
-  error: (text: string, options?: ToastOptions) => show(text, 'error', options),
+  error: showError,
   dismiss,
   clear,
 };

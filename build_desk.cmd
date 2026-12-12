@@ -34,13 +34,6 @@ REM
 REM  Notes:
 REM    - Tests run BEFORE the release build: when they fail no minutes are
 REM      spent compiling an exe that would never ship.
-REM    - `cargo test` compiles and runs the same exe as the app, which on Windows
-REM      embeds the requireAdministrator manifest: without precautions every run
-REM      would pop a UAC prompt (or fail in a non-interactive context such as a
-REM      CI). Step 4 therefore sets AETHERDESK_NO_ADMIN_MANIFEST=1 ONLY inside
-REM      the child process (build.rs produces an asInvoker exe); step 6
-REM      explicitly clears the variable, so the published exe stays elevated
-REM      exactly as it is shipped.
 REM    - Step 3 builds the frontend first because `cargo test` compiles
 REM      `generate_context!`, which requires dist\ to exist. Only the gates that
 REM      do not touch dist\ then run in parallel with the Rust chain; the
@@ -175,7 +168,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$p=New-Object System.Diagnostics.Process; $p.StartInfo=$psi; $null=$p.Start(); $stdout=$p.StandardOutput.ReadToEndAsync(); $stderr=$p.StandardError.ReadToEndAsync();" ^
   "Set-Location '%DESK_DIR%\src-tauri';" ^
   "$testTemp=Join-Path $env:LOCALAPPDATA 'Temp\AetherDesk-tests'; New-Item -ItemType Directory -Force -Path $testTemp | Out-Null; $env:TEMP=$testTemp; $env:TMP=$testTemp;" ^
-  "$env:AETHERDESK_NO_ADMIN_MANIFEST='1';" ^
   "& cmd.exe /d /s /c 'cargo fmt --all 2>&1 && cargo fmt --all -- --check 2>&1 && cargo clippy --locked --all-targets --color always -- -D warnings 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; $clippy=$LASTEXITCODE;" ^
   "$tests=0;" ^
   "if ('%SKIP_TESTS%' -eq '1') { Write-Host 'Rust tests skipped.' } else { & cmd.exe /d /s /c 'cargo test --locked --color always 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; $tests=$LASTEXITCODE }" ^
@@ -224,9 +216,6 @@ echo [5/7] Cargo audit skipped.
 :after_cargo_audit
 
 REM --- Step 6: compile the binary ---------------------------------------
-REM The release build must NOT inherit AETHERDESK_NO_ADMIN_MANIFEST: the
-REM published exe embeds the requireAdministrator manifest.
-set "AETHERDESK_NO_ADMIN_MANIFEST="
 echo.
 echo [6/7] Compiling AetherDesk (npm run tauri build)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^

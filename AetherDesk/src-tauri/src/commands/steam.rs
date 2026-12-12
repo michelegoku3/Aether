@@ -59,6 +59,12 @@ pub async fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
                 "lifecycle",
                 "restart_steam: Steam family still present after shutdown budget; refusing to spawn a second client"
             );
+            if !crate::core::elevation::is_elevated() {
+                return Err(
+                    "Steam did not close in time. Close Steam manually, or restart AetherDesk as Administrator if Steam is running elevated."
+                        .to_string(),
+                );
+            }
             return Err("Steam did not close in time. Close Steam and try again.".to_string());
         }
         match outcome {

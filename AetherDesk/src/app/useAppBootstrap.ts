@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
+import { initElevationStatus } from '../util/elevation';
 
 interface Params {
   loadDeskVersion: () => Promise<void>;
@@ -19,6 +20,7 @@ export function useAppBootstrap(params: Params) {
       // The library warm-up is NOT here: it used to rescan the whole library
       // before the provider's own scan. It now runs once after that scan.
       const deskVersionPromise = params.loadDeskVersion();
+      void initElevationStatus();
       // The Steam-path warning only needs the settings file and is the only
       // route to fixing a missing path: it must not queue behind the network
       // update checks, which can sit on a slow or silent connection. The catch

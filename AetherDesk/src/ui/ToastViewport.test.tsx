@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invokeMock } from '../test/tauriMocks';
 import { ToastViewport } from './ToastViewport';
 import { TOAST_EXIT_MS, toast } from './toastStore';
 
@@ -60,5 +61,29 @@ describe('ToastViewport', () => {
       vi.advanceTimersByTime(1_500 + TOAST_EXIT_MS);
     });
     expect(screen.queryByText('Hover me')).not.toBeInTheDocument();
+  });
+
+  it('offers Restart as Admin on permission-denied error toasts and invokes relaunch_as_admin', () => {
+    invokeMock.mockResolvedValueOnce(undefined);
+    render(<ToastViewport />);
+
+    act(() => {
+      toast.error('Access denied while writing to Steam folder (os error 5)');
+    });
+
+    const action = screen.getByRole('button', { name: 'Restart as Admin' });
+    fireEvent.click(action);
+
+    expect(invokeMock).toHaveBeenCalledWith('relaunch_as_admin');
+  });
+
+  it('does not offer Restart as Admin when UAC was cancelled by the user', () => {
+    render(<ToastViewport />);
+
+    act(() => {
+      toast.error('Administrator permission was cancelled.');
+    });
+
+    expect(screen.queryByRole('button', { name: 'Restart as Admin' })).not.toBeInTheDocument();
   });
 });

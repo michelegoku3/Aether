@@ -15,15 +15,18 @@
 //      (main install + any extra libraries registered in libraryfolders.vdf),
 //      excluded by absolute path as a second layer.
 //
-// AetherDesk runs elevated because its core workflows write into protected
-// Steam and game folders. Defender exclusions therefore run in a hidden child
-// PowerShell without requesting a second elevation.
+// AetherDesk runs unelevated by default. Adding Windows Defender exclusions
+// (`Add-MpPreference`) strictly requires administrator privileges, so
+// `apply_antivirus_exclusion` runs PowerShell directly when already elevated
+// and requests on-demand UAC elevation (`runas`) otherwise.
+use crate::core::elevation::{self, ElevationError};
 use crate::core::paths::LocalAppPaths;
 use crate::core::settings::SettingsManager;
 use crate::steam::library::SteamLibraryScanner;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// Whether the antivirus-exclusion prompt has already been handled by the user.
 #[tauri::command]
@@ -110,8 +113,9 @@ fn collect_exclusion_paths(app: &tauri::AppHandle) -> Vec<PathBuf> {
 const APP_PROCESS_EXCLUSIONS: [&str; 3] = ["AetherDesk.exe", "aether_updater.exe", "steam.exe"];
 
 /// Try to add the relevant exclusions to Windows Defender via a hidden
-/// PowerShell child. AetherDesk is already elevated, so no second UAC boundary
-/// or visible elevated console is necessary.
+/// PowerShell child. When AetherDesk is already elevated, PowerShell runs
+/// directly; when unelevated, a single UAC prompt (`runas`) is requested for
+/// the PowerShell call.
 ///
 /// The exclusions are two kinds:
 ///   - *Process* exclusions (`AetherDesk.exe`, `aether_updater.exe`, `steam.exe`):
@@ -150,11 +154,56 @@ pub fn apply_antivirus_exclusion(app: tauri::AppHandle) -> Result<String, String
     let script = script.join("; ");
     crate::desk_log_info!(
         "antivirus",
-        "Applying Windows Defender exclusions for {} folders and {} processes",
+        "Applying Windows Defender exclusions for {} folders and {} processes (elevated={})",
         folders.len(),
-        APP_PROCESS_EXCLUSIONS.len()
+        APP_PROCESS_EXCLUSIONS.len(),
+        elevation::is_elevated()
     );
 
+    let outcome = if elevation::is_elevated() {
+        run_direct_powershell(&script)
+    } else {
+        run_elevated_powershell(&script)
+    };
+
+    match outcome {
+        Ok(()) => {
+            acknowledge_antivirus_exclusion(app)?;
+            crate::desk_log_info!(
+                "antivirus",
+                "Successfully applied Windows Defender exclusions"
+            );
+            Ok("Windows Defender exclusions added.".to_string())
+        }
+        Err(PowerShellOutcome::Cancelled) => {
+            crate::desk_log_info!(
+                "antivirus",
+                "Windows Defender exclusion cancelled at UAC prompt"
+            );
+            Err("Administrator permission was cancelled. You can try again or add the exclusions manually in Windows Security.".to_string())
+        }
+        Err(PowerShellOutcome::LaunchFailed(msg)) => Err(msg),
+        Err(PowerShellOutcome::Refused(stderr)) => {
+            crate::desk_log_error!(
+                "antivirus",
+                "Failed to apply Windows Defender exclusions via PowerShell: {}",
+                first_log_line(&stderr)
+            );
+            Err(format!(
+                "Windows Defender refused the exclusion ({}). You can add the folders manually in Windows Security.",
+                refusal_summary(&stderr)
+            ))
+        }
+    }
+}
+
+enum PowerShellOutcome {
+    Cancelled,
+    LaunchFailed(String),
+    Refused(String),
+}
+
+fn run_direct_powershell(script: &str) -> Result<(), PowerShellOutcome> {
     let mut command = Command::new("powershell.exe");
     command.args([
         "-NoProfile",
@@ -163,32 +212,77 @@ pub fn apply_antivirus_exclusion(app: tauri::AppHandle) -> Result<String, String
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        &script,
+        script,
     ]);
     hide_window(&mut command);
 
-    let output = command
-        .output()
-        .map_err(|error| format!("Failed to launch PowerShell: {}", error))?;
+    let output = command.output().map_err(|error| {
+        PowerShellOutcome::LaunchFailed(format!("Failed to launch PowerShell: {error}"))
+    })?;
 
     if output.status.success() {
-        acknowledge_antivirus_exclusion(app)?;
-        crate::desk_log_info!(
-            "antivirus",
-            "Successfully applied Windows Defender exclusions"
-        );
-        Ok("Windows Defender exclusions added.".to_string())
+        Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        crate::desk_log_error!(
-            "antivirus",
-            "Failed to apply Windows Defender exclusions via PowerShell: {}",
-            first_log_line(&stderr)
-        );
-        Err(format!(
-            "Windows Defender refused the exclusion ({}). You can add the folders manually in Windows Security.",
-            refusal_summary(&stderr)
+        Err(PowerShellOutcome::Refused(stderr))
+    }
+}
+
+/// Runs the exclusion script via an on-demand elevated PowerShell child.
+///
+/// `ShellExecuteExW` cannot capture stdout/stderr pipes directly, so the
+/// wrapped script writes any terminating error to a unique temp file that is
+/// always removed before returning.
+fn run_elevated_powershell(script: &str) -> Result<(), PowerShellOutcome> {
+    const ELEVATED_PS_TIMEOUT: Duration = Duration::from_secs(60);
+
+    let nonce: u64 = rand::random();
+    let pid = std::process::id();
+    let temp_dir = std::env::temp_dir();
+    let script_path = temp_dir.join(format!("aether_defender_{pid}_{nonce:016x}.ps1"));
+    let err_path = temp_dir.join(format!("aether_defender_{pid}_{nonce:016x}.err"));
+
+    let escaped_err = err_path.to_string_lossy().replace('\'', "''");
+    let wrapped = format!(
+        "try {{\r\n{script}\r\n}} catch {{\r\n  $_.Exception.Message | Out-File -LiteralPath '{escaped_err}' -Encoding UTF8\r\n  exit 1\r\n}}\r\n"
+    );
+
+    std::fs::write(&script_path, wrapped.as_bytes()).map_err(|error| {
+        PowerShellOutcome::LaunchFailed(format!(
+            "Failed to stage PowerShell exclusion script: {error}"
         ))
+    })?;
+
+    let args = format!(
+        "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"",
+        script_path.display()
+    );
+    let result = elevation::run_elevated(
+        Path::new("powershell.exe"),
+        &args,
+        None,
+        true,
+        Some(ELEVATED_PS_TIMEOUT),
+    );
+
+    let stderr = std::fs::read_to_string(&err_path)
+        .unwrap_or_default()
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_string();
+    let _ = std::fs::remove_file(&script_path);
+    let _ = std::fs::remove_file(&err_path);
+
+    match result {
+        Ok(0) => Ok(()),
+        Ok(_) => Err(PowerShellOutcome::Refused(stderr)),
+        Err(ElevationError::Cancelled) => Err(PowerShellOutcome::Cancelled),
+        Err(ElevationError::TimedOut(_)) => Err(PowerShellOutcome::LaunchFailed(
+            "Windows Defender exclusion timed out.".to_string(),
+        )),
+        Err(ElevationError::Failed(msg)) => Err(PowerShellOutcome::LaunchFailed(format!(
+            "Failed to launch elevated PowerShell: {msg}"
+        ))),
     }
 }
 

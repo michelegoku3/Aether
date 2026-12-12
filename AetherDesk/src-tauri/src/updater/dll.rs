@@ -309,6 +309,16 @@ impl DllInstaller {
 }
 
 fn format_file_operation_error(action: &str, path: &Path, error: &std::io::Error) -> String {
+    if crate::core::elevation::is_permission_denied_io_error(error)
+        && !crate::core::elevation::is_elevated()
+    {
+        return format!(
+            "Access denied while trying to {} {}. Close Steam if it is running, or restart AetherDesk as Administrator if the folder is protected. Details: {}",
+            action,
+            path.display(),
+            error
+        );
+    }
     format!(
         "Failed to {} {}. If Steam is running, close Steam completely and try again. Details: {}",
         action,

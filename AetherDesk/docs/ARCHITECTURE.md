@@ -305,7 +305,7 @@ rewrites it on exit and while an update runs.
 | Target | Full gate | Quick loop |
 |---|---|---|
 | Frontend | `build_desk.cmd` or `cd AetherDesk && npm run verify` | `npm run typecheck`, `npx vitest run <file>` |
-| Rust backend | `cd AetherDesk/src-tauri && cargo test` (set `AETHERDESK_NO_ADMIN_MANIFEST=1` outside an elevated shell) | `cargo clippy --all-targets` |
+| Rust backend | `cd AetherDesk/src-tauri && cargo test` | `cargo clippy --all-targets` |
 
 A change that touches a rule in `docs/shared_contracts.md` must update both
 implementations, that page and the contract tests in the same commit.

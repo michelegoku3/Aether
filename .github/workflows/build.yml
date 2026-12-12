@@ -80,8 +80,6 @@ jobs:
 
       - name: Rust lint (clippy, warnings are errors)
         working-directory: AetherDesk/src-tauri
-        env:
-          AETHERDESK_NO_ADMIN_MANIFEST: "1"
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Install cargo-audit / cargo-machete
@@ -103,8 +101,6 @@ jobs:
 
       - name: Rust tests
         working-directory: AetherDesk/src-tauri
-        env:
-          AETHERDESK_NO_ADMIN_MANIFEST: "1"
         run: cargo test --locked
 
       - name: Sync App Version

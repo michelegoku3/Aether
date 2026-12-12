@@ -4955,6 +4955,28 @@ body {
   color: var(--text-strong);
 }
 
+.toast-action {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--color-danger-rgb), 0.45);
+  background: rgba(var(--color-danger-rgb), 0.16);
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.toast-action:hover {
+  background: rgba(var(--color-danger-rgb), 0.28);
+  border-color: rgba(var(--color-danger-rgb), 0.65);
+}
+
 .toast-close {
   flex: 0 0 auto;
   width: 24px;

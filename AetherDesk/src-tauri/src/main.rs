@@ -36,6 +36,15 @@ fn main() {
     if let Some(code) = try_run_uninstall_desk() {
         std::process::exit(code);
     }
+    // When relaunched with UAC (`relaunch_as_admin`), wait for the unelevated
+    // parent process to exit so `tauri_plugin_single_instance` does not bounce
+    // the new elevated instance back to the dying one.
+    if let Some(parent_pid) = crate::core::elevation::parse_wait_pid_arg(std::env::args()) {
+        crate::core::elevation::wait_for_parent_pid(
+            parent_pid,
+            crate::core::elevation::RELAUNCH_WAIT_TIMEOUT,
+        );
+    }
 
     tauri::Builder::default()
         // One Desk per session: every mutation lock in `core::game_mutations`
@@ -298,6 +307,8 @@ fn main() {
             commands::aether_dll::reset_aether_steam_path,
             commands::aether_dll::probe_aether_steam_residuals,
             commands::aether_desk::get_desk_version,
+            commands::aether_desk::is_running_elevated,
+            commands::aether_desk::relaunch_as_admin,
             commands::aether_desk::check_aether_desk_update,
             commands::aether_desk::install_aether_desk_update,
             commands::aether_desk::restore_stable_desk,

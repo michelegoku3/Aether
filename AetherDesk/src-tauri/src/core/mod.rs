@@ -5,6 +5,7 @@ pub use error::DeskError;
 pub mod backup;
 pub mod cache_reset;
 pub mod custom_css;
+pub mod elevation;
 pub mod hubcap_update_monitor;
 pub mod library_banner_config;
 pub mod library_events;

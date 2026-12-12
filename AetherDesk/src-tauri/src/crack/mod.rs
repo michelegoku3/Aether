@@ -60,12 +60,42 @@ pub(crate) fn launch_patch_installer(source: &Path, game_root: &Path) -> Result<
     }
     #[cfg(target_os = "windows")]
     {
-        let mut child = std::process::Command::new(source)
+        match std::process::Command::new(source)
             .current_dir(game_root)
             .spawn()
-            .map_err(|e| format!("failed to launch {}: {e}", source.display()))?;
-        let status = poll_child_exit(&mut child, PATCH_INSTALLER_BUDGET)?;
-        installer_exit_result(status)
+        {
+            Ok(mut child) => {
+                let status = poll_child_exit(&mut child, PATCH_INSTALLER_BUDGET)?;
+                installer_exit_result(status)
+            }
+            Err(error) if crate::core::elevation::is_elevation_required_io_error(&error) => {
+                crate::desk_log_info!(
+                    "crack",
+                    "Patch installer {} requires elevation; requesting UAC",
+                    source.display()
+                );
+                match crate::core::elevation::run_elevated(
+                    source,
+                    "",
+                    Some(game_root),
+                    false,
+                    Some(PATCH_INSTALLER_BUDGET),
+                ) {
+                    Ok(0) => Ok(()),
+                    Ok(code) => Err(format!("patch installer exited with code {code}")),
+                    Err(crate::core::elevation::ElevationError::Cancelled) => {
+                        Err("patch installer elevation was cancelled by the user".to_string())
+                    }
+                    Err(crate::core::elevation::ElevationError::TimedOut(budget)) => {
+                        Err(format!("patch installer did not exit within {budget:?}"))
+                    }
+                    Err(crate::core::elevation::ElevationError::Failed(msg)) => {
+                        Err(format!("failed to launch {}: {msg}", source.display()))
+                    }
+                }
+            }
+            Err(error) => Err(format!("failed to launch {}: {error}", source.display())),
+        }
     }
 }
 

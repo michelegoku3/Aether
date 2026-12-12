@@ -149,9 +149,8 @@ Copy-Item -Force "$test\install\AetherDesk.exe" "$env:TEMP\aether_upd.exe"
 "exit code: $LASTEXITCODE"
 ```
 
-Both the app and its copy carry the `requireAdministrator` manifest, so
-PowerShell asks for elevation before the swap runs, exactly as the real update
-does.
+Both the app and its copy run as `asInvoker`, so the swap runs without a UAC
+prompt in any user-writable install folder.
 
 Check the result:
 

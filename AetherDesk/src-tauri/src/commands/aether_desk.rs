@@ -82,6 +82,49 @@ pub fn get_desk_version(app: tauri::AppHandle) -> Result<String, String> {
     Ok(app.package_info().version.to_string())
 }
 
+/// Returns `true` when AetherDesk is currently running with an elevated
+/// (Administrator) Windows token.
+#[tauri::command]
+pub fn is_running_elevated() -> Result<bool, String> {
+    Ok(crate::core::elevation::is_elevated())
+}
+
+/// Relaunches AetherDesk with administrator privileges via UAC (`runas`).
+///
+/// The new elevated instance receives `--wait-pid <current_pid>` so it waits
+/// for this unelevated process to release the single-instance lock before
+/// opening its window. If the user declines the UAC prompt, the current
+/// unelevated instance stays open and an error is returned.
+#[tauri::command]
+pub fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    if crate::core::elevation::is_elevated() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Failed to locate AetherDesk executable: {error}"))?;
+    let pid = std::process::id();
+    crate::desk_log_info!(
+        "lifecycle",
+        "Requesting elevated relaunch of {} (parent pid={})",
+        exe.display(),
+        pid
+    );
+    match crate::core::elevation::spawn_elevated_relaunch(&exe, pid) {
+        Ok(()) => {
+            app.exit(0);
+            Ok(())
+        }
+        Err(crate::core::elevation::ElevationError::Cancelled) => {
+            crate::desk_log_info!("lifecycle", "Elevated relaunch cancelled by user");
+            Err("Administrator elevation was cancelled.".to_string())
+        }
+        Err(error) => {
+            crate::desk_log_error!("lifecycle", "Elevated relaunch failed: {}", error);
+            Err(format!("Failed to restart as Administrator: {error}"))
+        }
+    }
+}
+
 /// Result of probing the `tdesk-*` test channel.
 ///
 /// `Some(info)` = a test build is published and it is the answer; `None` = fall

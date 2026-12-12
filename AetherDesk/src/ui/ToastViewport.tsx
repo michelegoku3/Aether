@@ -60,6 +60,18 @@ export const ToastViewport = () => {
             <ToastIcon type={item.type} />
           </span>
           <span className="toast-message">{item.text}</span>
+          {item.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                item.action?.onClick();
+                toast.dismiss(item.id);
+              }}
+            >
+              {item.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="toast-close"

@@ -108,22 +108,14 @@ instead of checking.
   (crates used only via macros) are declared in
   `[package.metadata.cargo-machete] ignored = ["..."]`.
 
-### Running Rust tests without elevation
+### Elevation and tests
 
-The shipped exe requires administrator (Steam-folder writes), and that manifest
-is embedded in every build artifact — including the `cargo test` harness, which
-then fails with `ERROR_ELEVATION_REQUIRED` (os error 740) outside an elevated
-shell. `src-tauri/build.rs` reads `AETHERDESK_NO_ADMIN_MANIFEST=1` to embed an
-`asInvoker` manifest instead; `build_desk.cmd` (step 4) and CI set it for tests only.
-Release builds never set it, so the published exe is unchanged. Run locally with:
-
-```powershell
-cd AetherDesk/src-tauri
-$env:AETHERDESK_NO_ADMIN_MANIFEST='1'; cargo test --locked
-```
-
-If a test genuinely needs privileges, mark it `#[ignore]` with a reason instead
-of forcing elevation on the whole suite.
+AetherDesk ships as `asInvoker` (unelevated) and requests UAC elevation only
+on demand (Windows Defender exclusions, elevated third-party patch installers,
+or an explicit Restart as Administrator action when a protected folder or
+process refuses access). `cargo test` runs directly in a normal shell. If a
+test genuinely needs privileges, mark it `#[ignore]` with a reason instead of
+forcing elevation on the whole suite.
 
 ### Defender-sensitive tests (os error 225)
 
