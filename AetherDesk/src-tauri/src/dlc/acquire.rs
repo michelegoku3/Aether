@@ -1,0 +1,548 @@
+//! Atomic Lua DLC mutations (entitlement add, LuaTools single-DLC generate,
+//! base-bundle DLC extraction, reversible toggle, and clean removal).
+//!
+//! All network calls run *before* acquiring `core::game_mutations::acquire`.
+//! Disk writes re-read `<base_app_id>.lua` under the per-AppID lock, back up
+//! the prior file, and write atomically while preserving the owned-base-game
+//! DLC-only invariant.
+
+use crate::core::backup::GameBackup;
+use crate::core::game_mutations;
+use crate::dlc::catalog::local_manifest_exists;
+use crate::dlc::lua_doc::{
+    extract_dlc_entries_from_bundle, inspect_dlc_lua, merge_dlc_entries, remove_dlc_entries,
+    set_dlc_enabled, DlcLuaEntry,
+};
+use crate::manifest::identity::verify_manifest_bytes;
+use crate::manifest::package::{ManifestPackage, ManifestPackageFile};
+use crate::manifest::pins::DepotManifestPin;
+use crate::manifest::resolver::manifest_file_name;
+use crate::providers::depotbox::DepotBoxClient;
+use crate::providers::hubcap::HubcapClient;
+use crate::providers::luatools::{fetch_public_manifest, LuaToolsClient};
+use crate::providers::ryuu::RyuuClient;
+use crate::steam::compat::SteamCompat;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DlcApplyMode {
+    Entitlement,
+    LuaToolsSingle,
+    BundleExtract,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DlcBundleSource {
+    Hubcap,
+    Ryuu,
+    LuaTools,
+    DepotBox,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlcApplyOutcome {
+    pub added_dlcs: usize,
+    pub added_depots: usize,
+    pub staged_manifests: usize,
+    pub missing_keys_dlcs: Vec<u32>,
+    pub is_dlc_only_lua: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlcMutationOutcome {
+    pub changed_lines: usize,
+    pub deleted_empty_file: bool,
+    pub message: String,
+}
+
+fn write_file_atomic(target: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let tmp = target.with_extension("lua.tmp");
+    fs::write(&tmp, content.as_bytes())
+        .map_err(|e| format!("Failed to write temp Lua {}: {e}", tmp.display()))?;
+    if let Err(rename_err) = fs::rename(&tmp, target) {
+        // Windows `fs::rename` can fail if target exists; fall back to direct
+        // overwrite and remove temp file.
+        if let Err(write_err) = fs::write(target, content.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Failed to commit Lua {} ({rename_err}; fallback: {write_err})",
+                target.display()
+            ));
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+fn parse_manifest_filename(file_name: &str) -> Option<(u32, String)> {
+    let base = Path::new(file_name).file_name()?.to_str()?;
+    let stem = base.strip_suffix(".manifest")?;
+    let (depot_str, gid) = stem.split_once('_')?;
+    let depot_id = depot_str.parse::<u32>().ok()?;
+    if gid.is_empty() || !gid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((depot_id, gid.to_string()))
+}
+
+fn stage_manifest_bytes(
+    steam_root: &Path,
+    backup: Option<&GameBackup>,
+    depot_id: u32,
+    gid: &str,
+    bytes: &[u8],
+) -> Result<bool, String> {
+    let pin = DepotManifestPin {
+        depot_id,
+        manifest_id: gid.to_string(),
+    };
+    let gid_num = gid
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid manifest GID '{gid}' for depot {depot_id}"))?;
+    verify_manifest_bytes(bytes, depot_id, gid_num)
+        .map_err(|e| format!("Manifest verification failed for {depot_id}_{gid}: {e}"))?;
+
+    let depotcache = steam_root.join("depotcache");
+    fs::create_dir_all(&depotcache)
+        .map_err(|e| format!("Failed to create depotcache {}: {e}", depotcache.display()))?;
+    let file_name = manifest_file_name(&pin);
+    let dest = depotcache.join(&file_name);
+    if !dest.is_file() {
+        fs::write(&dest, bytes)
+            .map_err(|e| format!("Failed to write manifest {}: {e}", dest.display()))?;
+        if let Some(bk) = backup {
+            bk.backup_manifest_bytes(&file_name, bytes);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Commits entitlement-only DLCs (`addappid(<dlc_id>)`) atomically under the
+/// per-AppID mutation lock.
+pub async fn apply_entitlement_dlcs(
+    steam_root: &Path,
+    base_app_id: u32,
+    dlcs: &[(u32, Option<String>)],
+) -> Result<DlcApplyOutcome, String> {
+    let entries: Vec<DlcLuaEntry> = dlcs
+        .iter()
+        .filter(|(id, _)| *id > 0 && *id != base_app_id)
+        .map(|(id, name)| DlcLuaEntry {
+            dlc_id: *id,
+            name: name.clone(),
+            depots: Vec::new(),
+        })
+        .collect();
+    if entries.is_empty() {
+        return Err("Select at least one DLC to add.".into());
+    }
+    commit_dlc_entries(steam_root, base_app_id, entries, Vec::new(), false).await
+}
+
+/// Stages verified manifests for `entries` (optionally attempting public mirror
+/// completion *before* taking the mutation lock), strips unverified pins, and
+/// merges `entries` atomically into `<base_app_id>.lua`.
+pub async fn commit_dlc_entries(
+    steam_root: &Path,
+    base_app_id: u32,
+    mut entries: Vec<DlcLuaEntry>,
+    package_manifests: Vec<ManifestPackageFile>,
+    try_public_mirror: bool,
+) -> Result<DlcApplyOutcome, String> {
+    let allowed_depots: HashSet<u32> = entries
+        .iter()
+        .flat_map(|e| e.depots.iter().map(|d| d.depot_id))
+        .filter(|&d| d > 0 && d != base_app_id)
+        .collect();
+
+    // Index manifests shipped in the provider package.
+    let mut bundled_bytes: HashMap<(u32, String), Vec<u8>> = HashMap::new();
+    for file in package_manifests {
+        if let Some((depot_id, gid)) = parse_manifest_filename(&file.file_name) {
+            if allowed_depots.contains(&depot_id) {
+                bundled_bytes.insert((depot_id, gid), file.bytes);
+            }
+        }
+    }
+
+    // Attempt public-mirror completion outside the mutation lock for any depot
+    // pin that is neither on disk nor inside the bundle.
+    if try_public_mirror {
+        for entry in &entries {
+            for depot in &entry.depots {
+                let Some(ref gid) = depot.manifest_gid else {
+                    continue;
+                };
+                if local_manifest_exists(steam_root, depot.depot_id, gid)
+                    || bundled_bytes.contains_key(&(depot.depot_id, gid.clone()))
+                {
+                    continue;
+                }
+                if let Ok(gid_num) = gid.parse::<u64>() {
+                    if let Ok(Some(bytes)) = fetch_public_manifest(depot.depot_id, gid_num).await {
+                        bundled_bytes.insert((depot.depot_id, gid.clone()), bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    let _guard = game_mutations::acquire(steam_root, base_app_id, "dlc_apply").await?;
+    let backup = GameBackup::for_app(base_app_id).ok();
+
+    let mut staged_manifests = 0usize;
+    for ((depot_id, gid), bytes) in &bundled_bytes {
+        if let Ok(written) =
+            stage_manifest_bytes(steam_root, backup.as_ref(), *depot_id, gid, bytes)
+        {
+            if written {
+                staged_manifests += 1;
+            }
+        }
+    }
+
+    // Enforce invariant: never write `setManifestid` unless the manifest file
+    // actually exists in `depotcache/`.
+    let mut added_depots = 0usize;
+    let mut missing_keys_dlcs = Vec::new();
+    for entry in &mut entries {
+        let had_depots = !entry.depots.is_empty();
+        let mut any_key = false;
+        for depot in &mut entry.depots {
+            if depot.decryption_key.is_some() {
+                any_key = true;
+                added_depots += 1;
+            }
+            if let Some(ref gid) = depot.manifest_gid {
+                if !local_manifest_exists(steam_root, depot.depot_id, gid) {
+                    depot.manifest_gid = None;
+                }
+            }
+        }
+        if had_depots && !any_key {
+            missing_keys_dlcs.push(entry.dlc_id);
+        }
+    }
+
+    let compat = SteamCompat::new(&steam_root.to_string_lossy());
+    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
+    let existing = fs::read_to_string(&lua_path).unwrap_or_default();
+    if !existing.is_empty() {
+        if let Some(ref bk) = backup {
+            let _ = bk.store_history_version(base_app_id, existing.as_bytes());
+        }
+    }
+
+    let prior_state = inspect_dlc_lua(&existing, base_app_id);
+    let is_dlc_only = prior_state.is_dlc_only;
+    let merged = merge_dlc_entries(&existing, base_app_id, is_dlc_only, &entries);
+
+    write_file_atomic(&lua_path, &merged)?;
+    if let Some(ref bk) = backup {
+        let _ = bk.store_history_version(base_app_id, merged.as_bytes());
+    }
+
+    let added_dlcs = entries.len();
+    let message = if staged_manifests > 0 {
+        format!(
+            "Added {added_dlcs} DLC(s) ({added_depots} depot key(s), {staged_manifests} manifest(s) staged)."
+        )
+    } else if added_depots > 0 {
+        format!("Added {added_dlcs} DLC(s) ({added_depots} depot key(s)).")
+    } else {
+        format!("Added {added_dlcs} entitlement DLC(s) to {base_app_id}.lua.")
+    };
+
+    Ok(DlcApplyOutcome {
+        added_dlcs,
+        added_depots,
+        staged_manifests,
+        missing_keys_dlcs,
+        is_dlc_only_lua: is_dlc_only,
+        message,
+    })
+}
+
+/// Comments or uncomments one DLC (and its exclusive depots) in `<base_app_id>.lua`.
+pub async fn toggle_dlc_in_lua(
+    steam_root: &Path,
+    base_app_id: u32,
+    dlc_id: u32,
+    exclusive_depots: &[u32],
+    enabled: bool,
+) -> Result<DlcMutationOutcome, String> {
+    let _guard = game_mutations::acquire(steam_root, base_app_id, "dlc_toggle").await?;
+    let compat = SteamCompat::new(&steam_root.to_string_lossy());
+    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
+    let existing = fs::read_to_string(&lua_path)
+        .map_err(|_| format!("No Lua file found for App ID {base_app_id}."))?;
+
+    if let Ok(bk) = GameBackup::for_app(base_app_id) {
+        let _ = bk.store_history_version(base_app_id, existing.as_bytes());
+    }
+
+    let (updated, changed_lines) =
+        set_dlc_enabled(&existing, base_app_id, dlc_id, exclusive_depots, enabled);
+    if changed_lines == 0 {
+        return Ok(DlcMutationOutcome {
+            changed_lines: 0,
+            deleted_empty_file: false,
+            message: format!("DLC {dlc_id} was already in the requested state."),
+        });
+    }
+
+    write_file_atomic(&lua_path, &updated)?;
+    let verb = if enabled { "Enabled" } else { "Disabled" };
+    Ok(DlcMutationOutcome {
+        changed_lines,
+        deleted_empty_file: false,
+        message: format!("{verb} DLC {dlc_id} in {base_app_id}.lua."),
+    })
+}
+
+/// Removes one DLC (and its exclusive depots) from `<base_app_id>.lua`.
+/// If the file was DLC-only (owned base game) and becomes empty, deletes the
+/// file cleanly so no phantom entry remains in Library.
+pub async fn remove_dlc_from_lua(
+    steam_root: &Path,
+    base_app_id: u32,
+    dlc_id: u32,
+    exclusive_depots: &[u32],
+) -> Result<DlcMutationOutcome, String> {
+    let _guard = game_mutations::acquire(steam_root, base_app_id, "dlc_remove").await?;
+    let compat = SteamCompat::new(&steam_root.to_string_lossy());
+    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
+    let existing = fs::read_to_string(&lua_path)
+        .map_err(|_| format!("No Lua file found for App ID {base_app_id}."))?;
+
+    if let Ok(bk) = GameBackup::for_app(base_app_id) {
+        let _ = bk.store_history_version(base_app_id, existing.as_bytes());
+    }
+
+    let res = remove_dlc_entries(&existing, base_app_id, dlc_id, exclusive_depots);
+    if res.removed_lines == 0 {
+        return Ok(DlcMutationOutcome {
+            changed_lines: 0,
+            deleted_empty_file: false,
+            message: format!("DLC {dlc_id} was not present in {base_app_id}.lua."),
+        });
+    }
+
+    if res.is_empty_dlc_only {
+        fs::remove_file(&lua_path)
+            .map_err(|e| format!("Failed to delete empty DLC-only Lua: {e}"))?;
+        return Ok(DlcMutationOutcome {
+            changed_lines: res.removed_lines,
+            deleted_empty_file: true,
+            message: format!(
+                "Removed DLC {dlc_id} and cleaned up empty DLC-only file {base_app_id}.lua."
+            ),
+        });
+    }
+
+    write_file_atomic(&lua_path, &res.content)?;
+    Ok(DlcMutationOutcome {
+        changed_lines: res.removed_lines,
+        deleted_empty_file: false,
+        message: format!("Removed DLC {dlc_id} from {base_app_id}.lua."),
+    })
+}
+
+/// Downloads individual DLC packages via LuaTools `/api/dlc/generate` and
+/// merges them into `<base_app_id>.lua`.
+pub async fn acquire_dlcs_via_luatools_single(
+    steam_root: &Path,
+    base_app_id: u32,
+    base_name: &str,
+    dlc_ids: &[u32],
+    dlc_depot_map: &HashMap<u32, Vec<u32>>,
+    dlc_names: &HashMap<u32, String>,
+) -> Result<DlcApplyOutcome, String> {
+    if dlc_ids.is_empty() {
+        return Err("Select at least one DLC to download.".into());
+    }
+    let client = LuaToolsClient::new();
+    let mut all_entries: Vec<DlcLuaEntry> = Vec::new();
+    let mut all_manifests: Vec<ManifestPackageFile> = Vec::new();
+
+    for &dlc_id in dlc_ids {
+        if dlc_id == 0 || dlc_id == base_app_id {
+            continue;
+        }
+        let package = client
+            .download_dlc_package(dlc_id, base_app_id, Some(base_name))
+            .await?;
+        let extracted = extract_dlc_entries_from_bundle(
+            &package.lua_content,
+            base_app_id,
+            &[dlc_id],
+            dlc_depot_map,
+            dlc_names,
+        );
+        all_entries.extend(extracted);
+        all_manifests.extend(package.manifest_files);
+    }
+
+    commit_dlc_entries(steam_root, base_app_id, all_entries, all_manifests, true).await
+}
+
+/// Downloads the base game package from a configured provider in memory,
+/// extracts ONLY the selected DLCs and their depots, and merges them into
+/// `<base_app_id>.lua` without injecting `addappid(<base_app_id>)` on owned
+/// games.
+#[allow(clippy::too_many_arguments)]
+pub async fn acquire_dlcs_via_bundle(
+    steam_root: &Path,
+    base_app_id: u32,
+    base_name: &str,
+    source: DlcBundleSource,
+    api_key: Option<&str>,
+    dlc_ids: &[u32],
+    dlc_depot_map: &HashMap<u32, Vec<u32>>,
+    dlc_names: &HashMap<u32, String>,
+) -> Result<DlcApplyOutcome, String> {
+    if dlc_ids.is_empty() {
+        return Err("Select at least one DLC to extract.".into());
+    }
+
+    let package: ManifestPackage = match source {
+        DlcBundleSource::Hubcap => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "Hubcap API key is required in Settings.".to_string())?;
+            let hubcap = HubcapClient::new(key);
+            hubcap.download_lua_package(base_app_id).await?
+        }
+        DlcBundleSource::Ryuu => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "Ryuu API key is required in Settings.".to_string())?;
+            RyuuClient::new(key.to_string())
+                .download_lua_package(base_app_id)
+                .await?
+        }
+        DlcBundleSource::DepotBox => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "DepotBox API key is required in Settings.".to_string())?;
+            let client = DepotBoxClient::new(key);
+            let job = client.start_job(base_app_id).await?;
+            client
+                .wait_for_package_cancellable(&job, None, |_| {})
+                .await?
+        }
+        DlcBundleSource::LuaTools => {
+            let client = LuaToolsClient::new();
+            let sources = client.available_sources(base_app_id).await?;
+            let chosen = sources.first().ok_or_else(|| {
+                format!("No LuaTools sources available for App ID {base_app_id}.")
+            })?;
+            client
+                .download_lua_package_from(base_app_id, chosen, Some(base_name))
+                .await?
+        }
+    };
+
+    let entries = extract_dlc_entries_from_bundle(
+        &package.lua_content,
+        base_app_id,
+        dlc_ids,
+        dlc_depot_map,
+        dlc_names,
+    );
+
+    commit_dlc_entries(
+        steam_root,
+        base_app_id,
+        entries,
+        package.manifest_files,
+        true,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dlc::lua_doc::DlcDepotLuaEntry;
+    use tempfile::tempdir;
+
+    const KEY_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[tokio::test]
+    async fn entitlement_add_toggle_remove_preserves_owned_dlc_only_and_cleans_up_empty() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        fs::create_dir_all(steam_root.join("config").join("stplug-in")).unwrap();
+
+        let add = apply_entitlement_dlcs(steam_root, 1000, &[(2001, Some("Pack A".into()))])
+            .await
+            .expect("add entitlement");
+        assert!(add.is_dlc_only_lua);
+        assert_eq!(add.added_dlcs, 1);
+
+        let lua_path = steam_root.join("config").join("stplug-in").join("1000.lua");
+        let content = fs::read_to_string(&lua_path).unwrap();
+        assert!(!content.contains("addappid(1000)"));
+        assert!(content.contains("addappid(2001) -- Pack A"));
+
+        let disabled = toggle_dlc_in_lua(steam_root, 1000, 2001, &[], false)
+            .await
+            .expect("disable");
+        assert_eq!(disabled.changed_lines, 1);
+        assert!(fs::read_to_string(&lua_path)
+            .unwrap()
+            .contains("-- addappid(2001)"));
+
+        let removed = remove_dlc_from_lua(steam_root, 1000, 2001, &[])
+            .await
+            .expect("remove");
+        assert!(removed.deleted_empty_file);
+        assert!(!lua_path.exists());
+    }
+
+    #[tokio::test]
+    async fn commit_strips_unverified_manifest_pin_when_manifest_missing_on_disk() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        fs::create_dir_all(steam_root.join("config").join("stplug-in")).unwrap();
+
+        let entry = DlcLuaEntry {
+            dlc_id: 2001,
+            name: Some("Big DLC".into()),
+            depots: vec![DlcDepotLuaEntry {
+                depot_id: 2002,
+                decryption_key: Some(KEY_A.into()),
+                manifest_gid: Some("999999999".into()),
+                manifest_size: Some(1234),
+            }],
+        };
+
+        let outcome = commit_dlc_entries(steam_root, 1000, vec![entry], Vec::new(), false)
+            .await
+            .expect("commit");
+        assert_eq!(outcome.added_depots, 1);
+        assert_eq!(outcome.staged_manifests, 0);
+
+        let lua_path = steam_root.join("config").join("stplug-in").join("1000.lua");
+        let content = fs::read_to_string(&lua_path).unwrap();
+        assert!(content.contains(&format!("addappid(2002, 1, \"{KEY_A}\")")));
+        assert!(!content.contains("setManifestid(2002"));
+    }
+}
