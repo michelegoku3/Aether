@@ -77,8 +77,9 @@ enum class BridgeAction {
     SatisfyRemoteMrc, // valid remote MRC cached: answer OK with that MRC
 };
 
-inline BridgeAction Decide(bool hadRequest, bool localManifest, std::optional<std::uint64_t> remoteMrc) {
-    if (!hadRequest)
+inline BridgeAction Decide(bool hadRequest, bool localManifest, std::optional<std::uint64_t> remoteMrc,
+                           bool valveAlreadyAuthorized = false) {
+    if (!hadRequest || valveAlreadyAuthorized)
         return BridgeAction::PassThrough;
     if (localManifest)
         return BridgeAction::SatisfyLocal;

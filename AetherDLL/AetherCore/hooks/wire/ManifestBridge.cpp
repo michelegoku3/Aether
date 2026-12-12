@@ -19,6 +19,7 @@ namespace {
 
 constexpr const char* kModule = "Wire.Manifest";
 constexpr std::int32_t kNoChange = -1;
+constexpr std::uint32_t kSteamworksCommonRedistAppId = 228980u;
 constexpr auto kMrcRecvWait = std::chrono::milliseconds(1500);
 
 std::mutex s_mutex;
@@ -31,6 +32,11 @@ std::int32_t HandleSend(const WireFrame& frame) {
     if (!req.ParseFromArray(frame.body, static_cast<int>(frame.bodyLen)))
         return kNoChange;
     if (!req.has_depot_id() || !req.has_manifest_id())
+        return kNoChange;
+
+    // Never intercept Steamworks Common Redistributables even if a .lua lists
+    // its shared depots: Valve always authorizes those natively.
+    if (req.has_app_id() && req.app_id() == kSteamworksCommonRedistAppId)
         return kNoChange;
 
     // Only depots a .lua configures: a genuinely owned depot keeps Steam's own
@@ -71,6 +77,20 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     if (!pending)
         return kNoChange;
 
+    CMsgProtoBufHeader hdr;
+    if (!hdr.ParseFromArray(frame.header, static_cast<int>(frame.headerLen)))
+        return kNoChange;
+
+    // Never clobber an already-authorized Valve reply (for example on owned/free
+    // apps or shared redistributable depots whose IDs also appear in a .lua).
+    CContentServerDirectory_GetManifestRequestCode_Response incomingResp;
+    const bool valveAlreadyAuthorized =
+        hdr.has_eresult() && hdr.eresult() == static_cast<std::int32_t>(constants::kEResultOk) &&
+        incomingResp.ParseFromArray(frame.body, static_cast<int>(frame.bodyLen)) &&
+        incomingResp.has_manifest_request_code() && incomingResp.manifest_request_code() != 0;
+    if (valveAlreadyAuthorized)
+        return kNoChange;
+
     // Local manifest always wins with code 0 (no wait). Otherwise, if a
     // ManifestDeX lookup is in flight for this GID, wait briefly (bounded by
     // kMrcRecvWait, waking immediately on completion) so Steam gets the MRC on
@@ -79,13 +99,10 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     const bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
     const std::optional<std::uint64_t> remoteMrc =
         local ? std::nullopt : mrcfetch::TryServeWithWait(pending->gid, kMrcRecvWait);
-    const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc);
+    const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc, valveAlreadyAuthorized);
     if (action == manifestbridge::BridgeAction::PassThrough)
         return kNoChange;
     const std::uint64_t codeToSend = (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) ? *remoteMrc : 0ull;
-    CMsgProtoBufHeader hdr;
-    if (!hdr.ParseFromArray(frame.header, static_cast<int>(frame.headerLen)))
-        return kNoChange;
     hdr.set_eresult(static_cast<std::int32_t>(constants::kEResultOk));
     const std::uint32_t headerSize = static_cast<std::uint32_t>(hdr.ByteSizeLong());
     if (headerSize > outHeaderCap || !hdr.SerializeToArray(outHeader, static_cast<int>(outHeaderCap)))

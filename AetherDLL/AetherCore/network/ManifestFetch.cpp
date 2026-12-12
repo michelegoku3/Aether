@@ -82,14 +82,19 @@ std::optional<std::filesystem::path> FindLocalManifest(std::uint64_t gid, std::u
     namespace fs = std::filesystem;
     const std::string filename = std::to_string(depotId) + "_" + std::to_string(gid) + ".manifest";
     const fs::path steamRoot = winfile::ToPath(g_state.steamInstallPath);
-    const std::vector<fs::path> directCandidates = {
-        steamRoot / "depotcache" / filename,
-        steamRoot / "config" / "depotcache" / filename,
-    };
+    fs::path primaryCandidate = steamRoot / "depotcache" / filename;
+    if (publisher::IsUsableManifestFile(primaryCandidate))
+        return primaryCandidate;
 
-    for (const fs::path& candidate : directCandidates) {
-        if (publisher::IsUsableManifestFile(candidate))
-            return candidate;
+    // Third-party tools sometimes leave manifests in Steam\config\depotcache.
+    // Publish any valid manifest into Steam\depotcache before claiming a local
+    // hit so Steam's downloader can actually read it without an HTTP round-trip.
+    const fs::path secondaryCandidate = steamRoot / "config" / "depotcache" / filename;
+    if (publisher::IsUsableManifestFile(secondaryCandidate)) {
+        if (const auto published = publisher::Publish(secondaryCandidate, steamRoot, filename)) {
+            AC_LOG_INFO(kModule, "Published manifest %s from config\\depotcache into depotcache.", filename.c_str());
+            return published;
+        }
     }
 
     // Memo: positive hit (re-verified), negative hit inside the TTL = skip.

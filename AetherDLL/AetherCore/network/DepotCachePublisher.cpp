@@ -1,12 +1,16 @@
 #include "pch.h"
 #include "network/DepotCachePublisher.h"
 
+#include <cstdint>
+#include <fstream>
+
 #include "core/Logger.h"
 
 namespace ac::manifestfetch::publisher {
 namespace {
 
 constexpr const char* kModule = "ManifestFetch";
+constexpr std::uint32_t kSteamManifestMagic = 0x71F617D0u;
 
 } // namespace
 
@@ -16,7 +20,19 @@ bool IsUsableManifestFile(const std::filesystem::path& path) {
     if (!fs::is_regular_file(path, ec) || ec)
         return false;
     const auto size = fs::file_size(path, ec);
-    return !ec && size > 0;
+    if (ec || size < 8)
+        return false;
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    unsigned char header[4] = {};
+    if (!in.read(reinterpret_cast<char*>(header), sizeof(header)))
+        return false;
+    const std::uint32_t magic = static_cast<std::uint32_t>(header[0]) | (static_cast<std::uint32_t>(header[1]) << 8) |
+                                (static_cast<std::uint32_t>(header[2]) << 16) |
+                                (static_cast<std::uint32_t>(header[3]) << 24);
+    return magic == kSteamManifestMagic;
 }
 
 std::optional<std::filesystem::path> Publish(const std::filesystem::path& source,

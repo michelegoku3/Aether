@@ -7,6 +7,7 @@
 #include "hooks/wire/BackupIo.h"
 #include "hooks/wire/ManifestBridgePolicy.h"
 #include "hooks/wire/ManifestRestore.h"
+#include "network/DepotCachePublisher.h"
 #include "network/HubcapQuota.h"
 #include "network/ManifestFetch.h"
 #include "network/MrcCache.h"
@@ -110,6 +111,32 @@ void BridgeDecidesFromRequestAndLocalManifest() {
     CHECK(Decide(true, false, std::nullopt) == BridgeAction::PassThrough);
     CHECK(Decide(false, true, 123456789ull) == BridgeAction::PassThrough);
     CHECK(Decide(false, false, 123456789ull) == BridgeAction::PassThrough);
+    // An already-authorized Valve response must never be clobbered.
+    CHECK(Decide(true, true, std::nullopt, true) == BridgeAction::PassThrough);
+    CHECK(Decide(true, false, 123456789ull, true) == BridgeAction::PassThrough);
+}
+
+void DepotCachePublisherValidatesMagicAndPublishes() {
+    namespace publisher = ac::manifestfetch::publisher;
+    Fixture fx;
+    const fs::path secondaryDir = fx.steam / "config" / "depotcache";
+    fs::create_directories(secondaryDir);
+
+    const std::string filename = "228982_6413394087650432851.manifest";
+    const fs::path badPath = secondaryDir / "bad.manifest";
+    fx.Write(badPath, "not-a-valid-steam-manifest");
+    CHECK(!publisher::IsUsableManifestFile(badPath));
+
+    // Valid Steam manifest header magic (0x71F617D0 LE) + 4-byte length.
+    const std::string validBytes("\xD0\x17\xF6\x71\x00\x00\x00\x00", 8);
+    const fs::path secondaryPath = secondaryDir / filename;
+    fx.Write(secondaryPath, validBytes);
+    CHECK(publisher::IsUsableManifestFile(secondaryPath));
+
+    const auto published = publisher::Publish(secondaryPath, fx.steam, filename);
+    CHECK(published.has_value());
+    CHECK(*published == fx.depotcache / filename);
+    CHECK(publisher::IsUsableManifestFile(*published));
 }
 
 void MrcParseValidation() {
@@ -348,7 +375,7 @@ void QuotaCorrupt() {
 // depotcache, and served from the memo afterwards.
 void ManifestIndexBackupHit() {
     Fixture f;
-    const std::string payload = "INDEXED-MANIFEST";
+    const std::string payload("\xD0\x17\xF6\x71\x00\x00\x00\x00INDEXED-MANIFEST", 24);
     const fs::path appLua = f.deskData / "backup" / "9" / "lua";
     std::error_code ec;
     fs::create_directories(appLua, ec);
@@ -601,6 +628,7 @@ int main(int argc, char** argv) {
         {"unicode_paths", UnicodePaths},
         {"remote_inject", RemoteInject},
         {"bridge_decide", BridgeDecidesFromRequestAndLocalManifest},
+        {"depotcache_publisher", DepotCachePublisherValidatesMagicAndPublishes},
         {"bridge_correlate", BridgeCorrelatesJobs},
         {"bridge_bounded", BridgeJobTableIsBounded},
         {"mrc_parse", MrcParseValidation},
