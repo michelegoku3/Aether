@@ -246,6 +246,8 @@ fn main() {
             commands::store::prepare_depotbox_specific_version_download,
             commands::store::prepare_luatools_specific_version_download,
             commands::store::prepare_ryuu_specific_version_download,
+            commands::acquisition::get_acquisition_state,
+            commands::acquisition::cancel_acquisition,
             commands::workshop::generate_hubcap_workshop_manifest,
             commands::workshop::sync_hubcap_workshop_manifests,
             commands::manifests::sync_hubcap_game_manifest,

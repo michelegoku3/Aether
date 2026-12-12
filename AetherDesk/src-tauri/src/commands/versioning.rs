@@ -64,16 +64,19 @@ pub async fn apply_game_version(
     app_id: u32,
     build_id: u64,
 ) -> Result<ApplyVersionReport, String> {
-    // Steam path resolved by the backend (settings → normalization →
-    // filesystem validation): the client does not pass it and cannot pass
-    // one different from the configured value.
+    use crate::application::acquisition::{global_registry, AcquisitionKind, AcquisitionPhase};
+
     let steam_path = command_steam_path(&app)?;
     validate_app_build(app_id, build_id)?;
-    let plan = crate::core::game_mutations::MutationPlan::prepare(
-        std::path::Path::new(&steam_path),
+
+    let mut job = global_registry().start(
         app_id,
-        "apply-version",
+        AcquisitionKind::VersionAuto,
+        None,
+        format!("Starting build {build_id} switch..."),
+        Some(app.clone()),
     )?;
+    let cancel = job.cancel_token();
     let started = Instant::now();
     crate::desk_log_info!(
         "versioning",
@@ -83,195 +86,196 @@ pub async fn apply_game_version(
         steam_path
     );
 
-    // The build lookup is the only slow phase: report it to the UI so the
-    // user never stares at a silent spinner.
-    let _ = app.emit(
-        PROGRESS_EVENT,
-        VersionProgressEvent {
-            app_id,
-            build_id,
-            step: 5,
-            message: "Resolving build manifests...".to_string(),
-        },
-    );
-
-    // Read the complete Lua depot set before resolving remote data. A build's
-    // details contain only depots changed by that patch; the service needs the
-    // full desired set to reconstruct every depot's state at the target build.
-    let lua = LuaManifestPins::new(steam_path.clone(), app_id);
-    let depot_ids = lua.depot_ids_from_file().map_err(|err| {
-        if !lua.path_exists() {
-            crate::versioning::error::VersionError::LuaMissing(lua.lua_path().display().to_string())
-                .to_string()
-        } else {
-            crate::versioning::error::VersionError::Lua(err).to_string()
-        }
-    })?;
-    crate::desk_log_info!(
-        "versioning",
-        "Build snapshot input resolved app_id={} build_id={} depot_count={}",
-        app_id,
-        build_id,
-        depot_ids.len()
-    );
-
-    let service = build_service(&app);
-    let pins = match service
-        .resolve_snapshot_pins(app_id, build_id, &depot_ids)
-        .await
-    {
-        Ok(pins) => {
-            crate::desk_log_info!(
-                "versioning",
-                "Build snapshot pins resolved app_id={} build_id={} pin_count={}",
-                app_id,
-                build_id,
-                pins.len()
-            );
-            pins
-        }
-        Err(err) => {
-            crate::desk_log_error!(
-                "versioning",
-                "Apply of build {} for {} failed during pin resolution: {}",
-                build_id,
-                crate::core::logger::format_appid(app_id),
-                err
-            );
-            return Err(err.into());
-        }
-    };
-
-    // Exact local lookup is deliberately first. Backup hits are restored into
-    // Steam/depotcache without spending Hubcap quota; only the remaining pins
-    // enter the authenticated generation scheduler.
-    let local_resolution =
-        crate::manifest::resolver::resolve(crate::manifest::resolver::ManifestRequest {
-            steam_path: steam_path.clone(),
-            app_id,
-            pins: pins.clone(),
-            generation: crate::manifest::resolver::Generation::LocalOnly,
-        })
-        .await?;
-    crate::desk_log_info!(
-        "versioning",
-        "Local manifest preparation complete app_id={} build_id={} pins={} missing={}",
-        app_id,
-        build_id,
-        pins.len(),
-        local_resolution.missing.len()
-    );
-
-    let generated_manifests = if local_resolution.missing.is_empty() {
-        crate::desk_log_info!(
-            "versioning",
-            "No Hubcap generation required; all pinned manifests are local"
-        );
-        Vec::new()
-    } else {
-        let hubcap_key = crate::core::settings::load_settings(&app).hubcap_api_key;
-        crate::desk_log_info!(
-            "versioning",
-            "Missing manifest recovery required count={} hubcap_key_configured={}",
-            local_resolution.missing.len(),
-            !hubcap_key.trim().is_empty()
-        );
-        if hubcap_key.trim().is_empty() {
-            let missing =
-                crate::manifest::resolver::missing_labels(&local_resolution.missing).join(", ");
-            return Err(format!(
-                "This version needs manifest(s) that are not stored locally: {missing}. Configure and validate a Hubcap API key before switching versions; no unauthenticated request-code fallback is used."
-            ));
-        }
+    let result = async {
+        job.transition_with_progress(
+            AcquisitionPhase::ResolvingSource,
+            5,
+            "Resolving build manifests...",
+        )?;
         let _ = app.emit(
             PROGRESS_EVENT,
             VersionProgressEvent {
                 app_id,
                 build_id,
-                step: 20,
-                message: format!(
-                    "Generating {} missing manifest(s) with Hubcap...",
-                    local_resolution.missing.len()
-                ),
+                step: 5,
+                message: "Resolving build manifests...".to_string(),
             },
         );
-        let recovered =
-            crate::manifest::resolver::resolve(crate::manifest::resolver::ManifestRequest {
-                steam_path: steam_path.clone(),
-                app_id,
-                pins: local_resolution.missing,
-                generation: crate::manifest::resolver::Generation::SettingsKey(hubcap_key),
-            })
-            .await?
-            .generated;
+
+        let lua = LuaManifestPins::new(steam_path.clone(), app_id);
+        let depot_ids = lua.depot_ids_from_file().map_err(|err| {
+            if !lua.path_exists() {
+                crate::versioning::error::VersionError::LuaMissing(
+                    lua.lua_path().display().to_string(),
+                )
+                .to_string()
+            } else {
+                crate::versioning::error::VersionError::Lua(err).to_string()
+            }
+        })?;
         crate::desk_log_info!(
             "versioning",
-            "Missing manifest recovery complete generated={}",
-            recovered.len()
+            "Build snapshot input resolved app_id={} build_id={} depot_count={}",
+            app_id,
+            build_id,
+            depot_ids.len()
         );
-        recovered
-    };
 
-    let mutation = plan.commit_for(&app).await?;
-    let pins_for_apply = pins;
-    let generated_for_apply = generated_manifests;
-    let handle = app.clone();
-    let pipeline_result = tauri::async_runtime::spawn_blocking(move || {
-        // Worker owns guard even if the awaiting command is cancelled.
-        let _mutation = mutation;
-        let progress = |step: u8, message: &str| {
-            let _ = handle.emit(
+        cancel.check()?;
+        let service = build_service(&app);
+        let pins = match service
+            .resolve_snapshot_pins(app_id, build_id, &depot_ids)
+            .await
+        {
+            Ok(pins) => {
+                crate::desk_log_info!(
+                    "versioning",
+                    "Build snapshot pins resolved app_id={} build_id={} pin_count={}",
+                    app_id,
+                    build_id,
+                    pins.len()
+                );
+                pins
+            }
+            Err(err) => {
+                crate::desk_log_error!(
+                    "versioning",
+                    "Apply of build {} for {} failed during pin resolution: {}",
+                    build_id,
+                    crate::core::logger::format_appid(app_id),
+                    err
+                );
+                return Err(err.into());
+            }
+        };
+
+        job.transition_with_progress(
+            AcquisitionPhase::CompletingManifests,
+            20,
+            "Checking and fetching missing manifests...",
+        )?;
+        let hubcap_key = crate::core::settings::load_settings(&app)
+            .hubcap_api_key
+            .trim()
+            .to_string();
+        let generation = if hubcap_key.is_empty() {
+            crate::manifest::resolver::Generation::PublicMirrorOnly
+        } else {
+            let _ = app.emit(
                 PROGRESS_EVENT,
                 VersionProgressEvent {
                     app_id,
                     build_id,
-                    step,
-                    message: message.to_string(),
+                    step: 20,
+                    message: "Resolving missing manifests...".to_string(),
                 },
             );
+            crate::manifest::resolver::Generation::SettingsKey(hubcap_key.clone())
         };
-        service.apply_build_sync(
-            app_id,
-            build_id,
-            &steam_path,
-            &pins_for_apply,
-            &generated_for_apply,
-            &progress,
+        let resolution = crate::manifest::resolver::resolve_cancellable(
+            crate::manifest::resolver::ManifestRequest {
+                steam_path: steam_path.clone(),
+                app_id,
+                pins: pins.clone(),
+                generation,
+            },
+            Some(&cancel),
         )
-    })
-    .await
-    .map_err(|e| format!("Version task failed: {e}"))?;
+        .await?;
+        if !resolution.is_complete() {
+            let missing = crate::manifest::resolver::missing_labels(&resolution.missing).join(", ");
+            if hubcap_key.is_empty() {
+                return Err(format!(
+                    "This version needs manifest(s) that are not stored locally: {missing}. Configure and validate a Hubcap API key before switching versions; no unauthenticated request-code fallback is used."
+                ));
+            }
+            return Err(format!(
+                "Could not resolve manifest(s) for build {build_id}: {missing}."
+            ));
+        }
+        let generated_manifests = resolution.generated;
 
-    match pipeline_result {
-        Ok(report) => {
-            crate::desk_log_info!(
-                "versioning",
-                "Apply complete app_id={} build_id={} applied_pins={} manifests_found={} manifests_missing={} elapsed_ms={}",
+        job.transition(
+            AcquisitionPhase::PreparingCommit,
+            "Preparing atomic Steam commit...",
+        )?;
+        let plan = crate::core::game_mutations::MutationPlan::prepare(
+            std::path::Path::new(&steam_path),
+            app_id,
+            "apply-version",
+        )?;
+
+        job.transition(
+            AcquisitionPhase::Committing,
+            "Installing build manifests and Lua...",
+        )?;
+        let mutation = plan.commit_for(&app).await?;
+        let pins_for_apply = pins;
+        let generated_for_apply = generated_manifests;
+        let handle = app.clone();
+        let pipeline_result = tauri::async_runtime::spawn_blocking(move || {
+            let _mutation = mutation;
+            let progress = |step: u8, message: &str| {
+                let _ = handle.emit(
+                    PROGRESS_EVENT,
+                    VersionProgressEvent {
+                        app_id,
+                        build_id,
+                        step,
+                        message: message.to_string(),
+                    },
+                );
+            };
+            service.apply_build_sync(
                 app_id,
                 build_id,
-                report.applied_pins,
-                report.manifests_found,
-                report.manifests_missing.len(),
-                started.elapsed().as_millis()
-            );
-            crate::core::library_events::notify_lua_changed(
-                &app,
-                crate::core::library_events::LibraryChangeOrigin::Versioning,
-                [app_id],
-            );
-            Ok(report)
-        }
-        Err(err) => {
-            crate::desk_log_error!(
-                "versioning",
-                "Apply of build {} for {} failed: {}",
-                build_id,
-                crate::core::logger::format_appid(app_id),
-                err
-            );
-            Err(err.into())
+                &steam_path,
+                &pins_for_apply,
+                &generated_for_apply,
+                &progress,
+            )
+        })
+        .await
+        .map_err(|e| format!("Version task failed: {e}"))?;
+
+        match pipeline_result {
+            Ok(report) => {
+                job.transition(
+                    AcquisitionPhase::PostCommit,
+                    "Refreshing library state...",
+                )?;
+                crate::desk_log_info!(
+                    "versioning",
+                    "Apply complete app_id={} build_id={} applied_pins={} manifests_found={} manifests_missing={} elapsed_ms={}",
+                    app_id,
+                    build_id,
+                    report.applied_pins,
+                    report.manifests_found,
+                    report.manifests_missing.len(),
+                    started.elapsed().as_millis()
+                );
+                crate::core::library_events::notify_lua_changed(
+                    &app,
+                    crate::core::library_events::LibraryChangeOrigin::Versioning,
+                    [app_id],
+                );
+                Ok(report)
+            }
+            Err(err) => {
+                crate::desk_log_error!(
+                    "versioning",
+                    "Apply of build {} for {} failed: {}",
+                    build_id,
+                    crate::core::logger::format_appid(app_id),
+                    err
+                );
+                Err(err.into())
+            }
         }
     }
+    .await;
+
+    job.finish(result, format!("Build {build_id} applied."))
 }
 
 /// Builds the user bookmarked for this game.

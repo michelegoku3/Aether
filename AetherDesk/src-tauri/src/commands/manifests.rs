@@ -42,6 +42,8 @@ pub async fn sync_hubcap_game_manifest(
     app: tauri::AppHandle,
     app_id: u32,
 ) -> Result<GameManifestSyncReport, String> {
+    use crate::application::acquisition::{global_registry, AcquisitionKind, AcquisitionPhase};
+
     if app_id == 0 {
         return Err("A valid AppID is required".to_string());
     }
@@ -51,153 +53,178 @@ pub async fn sync_hubcap_game_manifest(
         return Err("Manifest repair cannot run because the Steam path is empty".to_string());
     }
 
-    let plan = crate::core::game_mutations::MutationPlan::prepare(
-        std::path::Path::new(&settings.steam_path),
+    let mut job = global_registry().start(
         app_id,
-        "manifest-repair",
+        AcquisitionKind::ManifestRepair,
+        None,
+        "Starting manifest repair...",
+        Some(app.clone()),
     )?;
+    let cancel = job.cancel_token();
     let started = Instant::now();
 
-    // Steam computes the download/update delta from the manifest GID recorded in
-    // `InstalledDepots`. When the ACF names a GID whose content was never
-    // installed, Steam asks the CM for a manifest that exists nowhere, gets
-    // `Access Denied` and reports "No connection" forever — even after every
-    // pinned manifest became local. Repair that first so the button fixes the
-    // real blocker instead of answering "already local".
-    let acf_repaired = match crate::steam::acf::SteamAcfEditor::repair_installed_depots_for_app(
-        &settings.steam_path,
-        app_id,
-    ) {
-        Ok(repairs) => {
-            for repair in &repairs {
-                crate::desk_log_info!(
-                    "hubcap",
-                    "InstalledDepots repair app_id={} depot={} {} -> {} (declared GID has no local manifest)",
-                    app_id,
-                    repair.depot_id,
-                    repair.declared_gid,
-                    repair.restored_gid
-                );
+    let result = async {
+        job.transition(
+            AcquisitionPhase::ResolvingSource,
+            "Inspecting Steam ACF and Lua pins...",
+        )?;
+        // Repair stale InstalledDepots BEFORE preparing the MutationPlan so
+        // the snapshot reflects the post-repair ACF and never self-conflicts.
+        let acf_repaired = match crate::steam::acf::SteamAcfEditor::repair_installed_depots_for_app(
+            &settings.steam_path,
+            app_id,
+        ) {
+            Ok(repairs) => {
+                for repair in &repairs {
+                    crate::desk_log_info!(
+                        "hubcap",
+                        "InstalledDepots repair app_id={} depot={} {} -> {} (declared GID has no local manifest)",
+                        app_id,
+                        repair.depot_id,
+                        repair.declared_gid,
+                        repair.restored_gid
+                    );
+                }
+                repairs.len()
             }
-            repairs.len()
-        }
-        Err(error) => {
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "hubcap",
+                    "InstalledDepots repair skipped app_id={}: {}",
+                    app_id,
+                    error
+                );
+                0
+            }
+        };
+
+        let lua = LuaManifestPins::new(settings.steam_path.clone(), app_id);
+        let content = std::fs::read_to_string(lua.lua_path())
+            .map_err(|error| format!("Could not read Lua for app {app_id}: {error}"))?;
+        if let Some(issue) = LuaManifestPins::first_active_issue(&content) {
             crate::desk_log_warn!(
                 "hubcap",
-                "InstalledDepots repair skipped app_id={}: {}",
+                "Manifest repair skipped app_id={} : malformed setManifestid at Lua line {} ({}); repair it in the version editor",
                 app_id,
-                error
+                issue.line,
+                issue.problem.reason()
             );
-            0
+            return Ok(GameManifestSyncReport {
+                app_id,
+                skipped: true,
+                invalid_pin_line: Some(issue.line),
+                acf_repaired,
+                ..Default::default()
+            });
         }
-    };
+        LuaManifestPins::validate_content(&content)?;
+        let pins: Vec<DepotManifestPin> =
+            pins_from_rows(LuaManifestPins::rows_for_manifest_sync(&content));
 
-    let lua = LuaManifestPins::new(settings.steam_path.clone(), app_id);
-    let content = std::fs::read_to_string(lua.lua_path())
-        .map_err(|error| format!("Could not read Lua for app {app_id}: {error}"))?;
-    // A malformed pin is a user-fixable condition, not a failure to retry: the
-    // repair lane would otherwise burn its whole retry ladder on a file only
-    // the user can fix. Skip with the exact line, and let the editor repair it.
-    if let Some(issue) = LuaManifestPins::first_active_issue(&content) {
-        crate::desk_log_warn!(
-            "hubcap",
-            "Manifest repair skipped app_id={} : malformed setManifestid at Lua line {} ({}); repair it in the version editor",
+        let mut report = GameManifestSyncReport {
             app_id,
-            issue.line,
-            issue.problem.reason()
-        );
-        return Ok(GameManifestSyncReport {
-            app_id,
-            skipped: true,
-            invalid_pin_line: Some(issue.line),
+            pins: pins.len(),
             acf_repaired,
             ..Default::default()
-        });
-    }
-    LuaManifestPins::validate_content(&content)?;
-    let pins: Vec<DepotManifestPin> =
-        pins_from_rows(LuaManifestPins::rows_for_manifest_sync(&content));
+        };
+        if pins.is_empty() {
+            report.skipped = true;
+            return Ok(report);
+        }
 
-    let mut report = GameManifestSyncReport {
-        app_id,
-        pins: pins.len(),
-        acf_repaired,
-        ..Default::default()
-    };
-    if pins.is_empty() {
-        report.skipped = true;
-        return Ok(report);
-    }
-
-    // Shared local-first resolution: backup/secondary-cache hits are restored
-    // into depotcache first; only genuinely absent manifests are generated
-    // through the configured Hubcap key.
-    let generation = if settings.hubcap_api_key.trim().is_empty() {
-        crate::manifest::resolver::Generation::LocalOnly
-    } else {
-        crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
-    };
-    let resolution =
-        crate::manifest::resolver::resolve(crate::manifest::resolver::ManifestRequest {
-            steam_path: settings.steam_path.clone(),
-            app_id,
-            pins: pins.clone(),
-            generation,
-        })
+        job.transition(
+            AcquisitionPhase::CompletingManifests,
+            "Resolving missing manifests...",
+        )?;
+        let generation = if settings.hubcap_api_key.trim().is_empty() {
+            crate::manifest::resolver::Generation::PublicMirrorOnly
+        } else {
+            crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
+        };
+        let resolution = crate::manifest::resolver::resolve_cancellable(
+            crate::manifest::resolver::ManifestRequest {
+                steam_path: settings.steam_path.clone(),
+                app_id,
+                pins: pins.clone(),
+                generation,
+            },
+            Some(&cancel),
+        )
         .await?;
-    report.missing = resolution.generated.len() + resolution.missing.len();
-    if !resolution.is_complete() {
-        return Err(
-            "A valid authenticated Hubcap API key is required for missing manifests".to_string(),
-        );
-    }
-    if resolution.generated.is_empty() {
-        crate::desk_log_debug!(
-            "hubcap",
-            "Explicit game manifest repair already local app_id={} pins={} elapsed_ms={}",
+        report.missing = resolution.generated.len() + resolution.missing.len();
+        if !resolution.is_complete() {
+            return Err(
+                "A valid authenticated Hubcap API key is required for missing manifests".to_string(),
+            );
+        }
+        if resolution.generated.is_empty() {
+            crate::desk_log_debug!(
+                "hubcap",
+                "Explicit game manifest repair already local app_id={} pins={} elapsed_ms={}",
+                app_id,
+                report.pins,
+                started.elapsed().as_millis()
+            );
+            return Ok(report);
+        }
+
+        job.transition(
+            AcquisitionPhase::PreparingCommit,
+            "Preparing atomic manifest commit...",
+        )?;
+        let plan = crate::core::game_mutations::MutationPlan::prepare(
+            std::path::Path::new(&settings.steam_path),
             app_id,
-            report.pins,
+            "manifest-repair",
+        )?;
+
+        job.transition(
+            AcquisitionPhase::Committing,
+            "Installing repaired manifests...",
+        )?;
+        let _mutation = plan.commit_for(&app).await?;
+        report.generated = resolution.generated.len();
+        let expected = resolution.generated.len();
+        let generated = resolution.generated;
+        report.installed =
+            SteamCompat::new(&settings.steam_path).install_manifest_files(&generated)?;
+        if report.installed != expected {
+            return Err(format!(
+                "Manifest completion gate failed for app {app_id}: expected {expected} files, installed {}",
+                report.installed
+            ));
+        }
+
+        let remaining =
+            crate::manifest::resolver::verify_available(&settings.steam_path, app_id, &pins);
+        if !remaining.missing.is_empty() {
+            return Err(format!(
+                "Manifest completion gate failed for app {app_id}: {} manifest(s) remain missing after install",
+                remaining.missing.len()
+            ));
+        }
+
+        job.transition(
+            AcquisitionPhase::PostCommit,
+            "Backing up repaired manifests...",
+        )?;
+        if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
+            let depotcache = PathBuf::from(&settings.steam_path).join("depotcache");
+            let _ = backup.backup_referenced_manifests(&content, &depotcache);
+        }
+        crate::desk_log_info!(
+            "hubcap",
+            "Explicit game manifest repair complete app_id={} generated={} installed={} elapsed_ms={}",
+            app_id,
+            report.generated,
+            report.installed,
             started.elapsed().as_millis()
         );
-        return Ok(report);
+        Ok(report)
     }
+    .await;
 
-    let _mutation = plan.commit_for(&app).await?;
-    report.generated = resolution.generated.len();
-    let expected = resolution.generated.len();
-    let generated = resolution.generated;
-    report.installed = SteamCompat::new(&settings.steam_path).install_manifest_files(&generated)?;
-    if report.installed != expected {
-        return Err(format!(
-            "Manifest completion gate failed for app {app_id}: expected {expected} files, installed {}",
-            report.installed
-        ));
-    }
-
-    // Shared completeness gate: the same "present" definition the resolution
-    // used, so a resolved pin can never fail here.
-    let remaining =
-        crate::manifest::resolver::verify_available(&settings.steam_path, app_id, &pins);
-    if !remaining.missing.is_empty() {
-        return Err(format!(
-            "Manifest completion gate failed for app {app_id}: {} manifest(s) remain missing after install",
-            remaining.missing.len()
-        ));
-    }
-
-    if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
-        let depotcache = PathBuf::from(&settings.steam_path).join("depotcache");
-        let _ = backup.backup_referenced_manifests(&content, &depotcache);
-    }
-    crate::desk_log_info!(
-        "hubcap",
-        "Explicit game manifest repair complete app_id={} generated={} installed={} elapsed_ms={}",
-        app_id,
-        report.generated,
-        report.installed,
-        started.elapsed().as_millis()
-    );
-    Ok(report)
+    job.finish(result, "Manifest repair complete.")
 }
 
 // ============================================================================

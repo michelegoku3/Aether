@@ -34,6 +34,7 @@
 #![allow(clippy::unnecessary_wraps)]
 
 pub mod achievements;
+pub mod acquisition;
 pub mod aether_desk;
 pub mod aether_dll;
 pub mod antivirus;

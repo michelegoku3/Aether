@@ -83,6 +83,7 @@ impl LuaManifestPins {
         editor::set_updates_enabled(content, enabled)
     }
 
+    #[cfg(test)]
     pub fn apply_build_pins(&self, pins: &[DepotManifestPin]) -> Result<ApplyBuildResult, String> {
         let content = self.read_lua()?;
         let current_count = parser::parse_pins(&content).len();

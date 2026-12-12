@@ -425,12 +425,17 @@ pub async fn apply_specific_version_edits(
     app_id: u32,
     edits: Vec<LuaManifestEdit>,
 ) -> Result<Vec<LuaManifestRow>, String> {
+    use crate::application::acquisition::{global_registry, AcquisitionKind, AcquisitionPhase};
+
     let steam_path = command_steam_path(&app)?;
-    let plan = crate::core::game_mutations::MutationPlan::prepare(
-        std::path::Path::new(&steam_path),
+    let mut job = global_registry().start(
         app_id,
-        "specific-edits",
+        AcquisitionKind::VersionManual,
+        None,
+        "Starting version edits...",
+        Some(app.clone()),
     )?;
+    let cancel = job.cancel_token();
     crate::desk_log_info!(
         "library",
         "Applying {} specific version edit(s) for {} in steam_path='{}'",
@@ -439,82 +444,110 @@ pub async fn apply_specific_version_edits(
         steam_path
     );
 
-    let pins_editor = LuaManifestPins::new(steam_path.clone(), app_id);
-    let (next_lua, mut rows) = pins_editor.preview_edits(&edits)?;
-    let pins: Vec<DepotManifestPin> =
-        pins_from_rows(LuaManifestPins::rows_for_manifest_sync(&next_lua));
+    let result = async {
+        job.transition(
+            AcquisitionPhase::ResolvingSource,
+            "Previewing Lua manifest edits...",
+        )?;
+        let pins_editor = LuaManifestPins::new(steam_path.clone(), app_id);
+        let (next_lua, mut rows) = pins_editor.preview_edits(&edits)?;
+        let pins: Vec<DepotManifestPin> =
+            pins_from_rows(LuaManifestPins::rows_for_manifest_sync(&next_lua));
 
-    // Local-first resolution (shared with every other pipeline): backup and
-    // secondary-cache hits are restored into depotcache first; only genuinely
-    // absent manifests are generated through the configured Hubcap key.
-    let settings = load_settings(&app);
-    let generation = if settings.hubcap_api_key.trim().is_empty() {
-        crate::manifest::resolver::Generation::LocalOnly
-    } else {
-        crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
-    };
-    let resolution =
-        crate::manifest::resolver::resolve(crate::manifest::resolver::ManifestRequest {
-            steam_path: steam_path.clone(),
-            app_id,
-            pins: pins.clone(),
-            generation,
-        })
+        // Local-first + public-mirror + Hubcap resolution.
+        job.transition(
+            AcquisitionPhase::CompletingManifests,
+            "Resolving required manifests...",
+        )?;
+        let settings = load_settings(&app);
+        let generation = if settings.hubcap_api_key.trim().is_empty() {
+            crate::manifest::resolver::Generation::PublicMirrorOnly
+        } else {
+            crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
+        };
+        let resolution = crate::manifest::resolver::resolve_cancellable(
+            crate::manifest::resolver::ManifestRequest {
+                steam_path: steam_path.clone(),
+                app_id,
+                pins: pins.clone(),
+                generation,
+            },
+            Some(&cancel),
+        )
         .await?;
-    if !resolution.is_complete() {
-        // Same symptom, two different causes: without a key the resolver
-        // could only look locally (wrong version and missing key look
-        // identical here — say so); with a key, generation itself failed.
-        if settings.hubcap_api_key.trim().is_empty() {
+        if !resolution.is_complete() {
+            if settings.hubcap_api_key.trim().is_empty() {
+                return Err(
+                    "The selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.".to_string(),
+                );
+            }
             return Err(
-                "The selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.".to_string(),
+                "The selected version could not be completed with the Hubcap key (generation failed or unsupported). Check the build/version.".to_string(),
             );
         }
-        return Err(
-            "The selected version could not be completed with the Hubcap key (generation failed or unsupported). Check the build/version.".to_string(),
+        let generated = resolution.generated;
+
+        job.transition(
+            AcquisitionPhase::PreparingCommit,
+            "Preparing atomic Steam commit...",
+        )?;
+        let plan = crate::core::game_mutations::MutationPlan::prepare(
+            std::path::Path::new(&steam_path),
+            app_id,
+            "specific-edits",
+        )?;
+
+        job.transition(
+            AcquisitionPhase::Committing,
+            "Installing manifests and Lua...",
+        )?;
+        let _mutation = plan.commit_for(&app).await?;
+
+        // Publish the Lua and any newly generated exact manifests together. The
+        // old Lua remains untouched if staging/generation fails.
+        SteamCompat::new(&steam_path).install_lua_and_manifest_files(
+            app_id,
+            &next_lua,
+            &generated,
+        )?;
+
+        let remaining = crate::manifest::resolver::verify_available(&steam_path, app_id, &pins);
+        if !remaining.missing.is_empty() {
+            return Err(format!(
+                "Specific version was not committed safely: {} manifest(s) are still missing",
+                remaining.missing.len()
+            ));
+        }
+
+        job.transition(
+            AcquisitionPhase::PostCommit,
+            "Backing up Lua and manifests...",
+        )?;
+        if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
+            let depotcache = std::path::PathBuf::from(&steam_path).join("depotcache");
+            let _ = backup.backup_lua_variant(app_id, &next_lua, &generated);
+            let _ = backup.backup_referenced_manifests(&next_lua, &depotcache);
+        }
+        crate::core::library_events::notify_lua_changed(
+            &app,
+            crate::core::library_events::LibraryChangeOrigin::LibraryAction,
+            [app_id],
         );
+        crate::steam::appinfo::annotate_manifest_rows(
+            std::path::Path::new(&steam_path),
+            app_id,
+            &mut rows,
+        );
+        crate::desk_log_info!(
+            "library",
+            "Successfully applied specific version edits for {}: {} row(s) active, {} manifest(s) generated",
+            crate::core::logger::format_appid(app_id),
+            rows.len(),
+            generated.len()
+        );
+        Ok(rows)
     }
-    let generated = resolution.generated;
+    .await;
 
-    let _mutation = plan.commit_for(&app).await?;
-
-    // Publish the Lua and any newly generated exact manifests together. The
-    // old Lua remains untouched if staging/generation fails.
-    SteamCompat::new(&steam_path).install_lua_and_manifest_files(app_id, &next_lua, &generated)?;
-
-    // Shared completeness gate: the same "present" definition the resolution
-    // used, so a resolved pin can never fail here.
-    let remaining = crate::manifest::resolver::verify_available(&steam_path, app_id, &pins);
-    if !remaining.missing.is_empty() {
-        return Err(format!(
-            "Specific version was not committed safely: {} manifest(s) are still missing",
-            remaining.missing.len()
-        ));
-    }
-
-    if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
-        let depotcache = std::path::PathBuf::from(&steam_path).join("depotcache");
-        // The edited Lua is a variant: it belongs to the history, the
-        // original keeps the pristine source version.
-        let _ = backup.backup_lua_variant(app_id, &next_lua, &generated);
-        let _ = backup.backup_referenced_manifests(&next_lua, &depotcache);
-    }
-    crate::core::library_events::notify_lua_changed(
-        &app,
-        crate::core::library_events::LibraryChangeOrigin::LibraryAction,
-        [app_id],
-    );
-    crate::steam::appinfo::annotate_manifest_rows(
-        std::path::Path::new(&steam_path),
-        app_id,
-        &mut rows,
-    );
-    crate::desk_log_info!(
-        "library",
-        "Successfully applied specific version edits for {}: {} row(s) active, {} manifest(s) generated",
-        crate::core::logger::format_appid(app_id),
-        rows.len(),
-        generated.len()
-    );
-    Ok(rows)
+    job.finish(result, "Manifest edits applied.")
 }

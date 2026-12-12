@@ -36,6 +36,7 @@ impl SteamCompat {
         self.steam_path.join("depotcache")
     }
 
+    #[cfg(test)]
     pub fn read_lua_config(&self, app_id: u32) -> Result<String, String> {
         let path = self
             .validated_root()?

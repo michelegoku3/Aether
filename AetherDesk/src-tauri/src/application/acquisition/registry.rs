@@ -118,9 +118,8 @@ impl AcquisitionRegistry {
     /// Requests cancellation for `app_id`. Returns `true` only if an active job
     /// exists and has not yet crossed the `Committing` point of no return.
     pub fn cancel(&self, app_id: u32) -> bool {
-        let active = match self.active.lock() {
-            Ok(guard) => guard,
-            Err(_) => return false,
+        let Ok(active) = self.active.lock() else {
+            return false;
         };
         let Some(entry) = active.get(&app_id) else {
             return false;
@@ -244,10 +243,6 @@ pub struct AcquisitionJob {
 impl AcquisitionJob {
     pub fn cancel_token(&self) -> CancelToken {
         self.cancel_token.clone()
-    }
-
-    pub fn check_cancelled(&self) -> Result<(), String> {
-        self.cancel_token.check()
     }
 
     /// Transitions the state machine to `next`. For any pre-commit phase, checks
@@ -566,7 +561,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        job.check_cancelled().unwrap();
+        job.cancel_token().check().unwrap();
         job.transition(AcquisitionPhase::DownloadingPackage, "Fetching")
             .unwrap();
         job.update_progress(45, "Halfway");
