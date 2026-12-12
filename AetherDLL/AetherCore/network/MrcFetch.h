@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 
@@ -27,6 +28,12 @@ void RequestOrEscalate(std::uint32_t appId, std::uint32_t depotId, std::uint64_t
 
 // Called from ManifestBridge::HandleRecv. Non-blocking cache lookup.
 std::optional<std::uint64_t> TryServe(std::uint64_t gid);
+
+// Bounded wait variant for ManifestBridge::HandleRecv: if an async ManifestDeX
+// lookup is currently in flight for `gid`, waits up to `maxWait` for it to
+// complete (waking immediately on success or failure) so Steam succeeds on its
+// first attempt instead of surfacing a transient "No internet connection" error.
+std::optional<std::uint64_t> TryServeWithWait(std::uint64_t gid, std::chrono::milliseconds maxWait);
 
 // Clears any cached MRC for `gid` (e.g. once the manifest is found locally).
 void Invalidate(std::uint64_t gid);

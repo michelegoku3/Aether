@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "hooks/wire/ManifestBridge.h"
 
+#include <chrono>
 #include <mutex>
 #include <optional>
 
@@ -18,6 +19,7 @@ namespace {
 
 constexpr const char* kModule = "Wire.Manifest";
 constexpr std::int32_t kNoChange = -1;
+constexpr auto kMrcRecvWait = std::chrono::milliseconds(1500);
 
 std::mutex s_mutex;
 manifestbridge::RequestTable s_requests;
@@ -69,12 +71,14 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     if (!pending)
         return kNoChange;
 
-    // No wait: this runs on Steam's network thread. A local manifest always
-    // wins with code 0; otherwise a cached ManifestDeX MRC is served directly.
-    // On a miss, Steam's own reply stays in place while the background fetch
-    // completes for Steam's retry.
+    // Local manifest always wins with code 0 (no wait). Otherwise, if a
+    // ManifestDeX lookup is in flight for this GID, wait briefly (bounded by
+    // kMrcRecvWait, waking immediately on completion) so Steam gets the MRC on
+    // its first attempt instead of showing a transient "No internet connection"
+    // error when ManifestDeX takes ~600-800 ms.
     const bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
-    const std::optional<std::uint64_t> remoteMrc = local ? std::nullopt : mrcfetch::TryServe(pending->gid);
+    const std::optional<std::uint64_t> remoteMrc =
+        local ? std::nullopt : mrcfetch::TryServeWithWait(pending->gid, kMrcRecvWait);
     const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc);
     if (action == manifestbridge::BridgeAction::PassThrough)
         return kNoChange;

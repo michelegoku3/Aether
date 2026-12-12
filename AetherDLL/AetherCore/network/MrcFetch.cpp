@@ -47,6 +47,7 @@ std::optional<std::uint64_t> FetchFromManifestDex(std::uint64_t gid) {
 
 std::mutex s_mutex;
 std::condition_variable s_cv;
+std::condition_variable s_doneCv;
 std::deque<PendingJob> s_queue;
 mrccache::MrcCache s_cache;
 bool s_workerStarted = false;
@@ -69,8 +70,11 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
 
         try {
             if (manifestfetch::HasLocalManifest(job.gid, job.depotId)) {
-                std::lock_guard<std::mutex> lock(s_mutex);
-                s_cache.Invalidate(job.gid);
+                {
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    s_cache.Invalidate(job.gid);
+                }
+                s_doneCv.notify_all();
                 continue;
             }
 
@@ -82,6 +86,7 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_cache.CompleteSuccess(job.gid, *mrc, now);
                 }
+                s_doneCv.notify_all();
                 AC_LOG_INFO(kModule, "ManifestDeX MRC ready: app=%u depot=%u gid=%llu.", job.appId, job.depotId,
                             static_cast<unsigned long long>(job.gid));
             } else {
@@ -89,6 +94,7 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_cache.CompleteFailure(job.gid, now);
                 }
+                s_doneCv.notify_all();
                 AC_LOG_DEBUG(kModule, "ManifestDeX unavailable for depot=%u gid=%llu; escalating to manifest fallback.",
                              job.depotId, static_cast<unsigned long long>(job.gid));
                 if (const EscalateFn escalateFn = s_escalator.load()) {
@@ -148,9 +154,22 @@ std::optional<std::uint64_t> TryServe(std::uint64_t gid) {
     return s_cache.TryServe(gid, mrccache::MrcCache::Clock::now());
 }
 
+std::optional<std::uint64_t> TryServeWithWait(std::uint64_t gid, std::chrono::milliseconds maxWait) {
+    std::unique_lock<std::mutex> lock(s_mutex);
+    if (const auto mrc = s_cache.TryServe(gid, mrccache::MrcCache::Clock::now()))
+        return mrc;
+    if (maxWait.count() <= 0 || !s_cache.IsFetching(gid))
+        return std::nullopt;
+    s_doneCv.wait_for(lock, maxWait, [&] { return !s_cache.IsFetching(gid); });
+    return s_cache.TryServe(gid, mrccache::MrcCache::Clock::now());
+}
+
 void Invalidate(std::uint64_t gid) {
-    std::lock_guard<std::mutex> lock(s_mutex);
-    s_cache.Invalidate(gid);
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_cache.Invalidate(gid);
+    }
+    s_doneCv.notify_all();
 }
 
 void SetFetcherForTest(FetchFn fn) { s_fetcher.store(fn ? fn : &FetchFromManifestDex); }

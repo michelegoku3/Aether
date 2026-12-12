@@ -130,6 +130,11 @@ class MrcCache {
         return std::nullopt;
     }
 
+    bool IsFetching(std::uint64_t gid) const {
+        const auto it = entries_.find(gid);
+        return it != entries_.end() && it->second.state == State::Fetching;
+    }
+
     void Invalidate(std::uint64_t gid) { entries_.erase(gid); }
 
     void Clear() {

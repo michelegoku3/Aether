@@ -189,11 +189,7 @@ void MrcFetchAsyncRoundtrip() {
     ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
 
     ac::mrcfetch::RequestOrEscalate(4000, 4000, 1122334455667788ull);
-    std::optional<std::uint64_t> served;
-    for (int i = 0; i < 100 && !served.has_value(); ++i) {
-        std::this_thread::sleep_for(10ms);
-        served = ac::mrcfetch::TryServe(1122334455667788ull);
-    }
+    const auto served = ac::mrcfetch::TryServeWithWait(1122334455667788ull, 1000ms);
     CHECK(served == 555666777ull);
     CHECK(s_calls.load() == 1);
     CHECK(s_escalations.load() == 0);
