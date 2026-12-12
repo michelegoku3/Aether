@@ -1464,20 +1464,16 @@ body {
 
 .source-available-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 7px;
-  height: 7px;
+  top: -4px;
+  right: -4px;
+  width: 11px;
+  height: 11px;
+  background-color: var(--color-cyan);
   border-radius: 50%;
-  background-color: #38bdf8;
-  box-shadow: 0 0 6px rgba(56, 189, 248, 0.8);
+  box-shadow: 0 0 8px var(--color-cyan);
+  z-index: 10;
+  border: 1.5px solid var(--bg-surface);
   pointer-events: none;
-}
-
-.source-btn.active .source-available-dot {
-  box-shadow:
-    0 0 0 1.5px rgba(10, 18, 30, 0.75),
-    0 0 6px rgba(56, 189, 248, 0.9);
 }
 
 .source-btn:hover {

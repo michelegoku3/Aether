@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { CACHE_CLEARED_EVENT } from '../../constants/library';
 import { enrichDenuvoFlags } from '../../hooks/useDenuvoEnrichment';
@@ -114,33 +113,6 @@ export function useStoreCatalog({ active, settingsRevision, settingsReady }: Par
       cancelled = true;
     };
     // pageKey is the complete enrichment request identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, pageKey]);
-
-  useEffect(() => {
-    if (!active || pageGames.length === 0) return;
-    const pendingIds = pageGames
-      .filter((game) => game.has_luatools_manifest === undefined)
-      .map((game) => Number(game.appId))
-      .filter((id) => Number.isFinite(id) && id > 0);
-    if (pendingIds.length === 0) return;
-
-    let cancelled = false;
-    Promise.resolve(invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: pendingIds }))
-      .then((availability) => {
-        if (cancelled || !availability || typeof availability !== 'object') return;
-        setResults((current) =>
-          current.map((game) => {
-            const flag = availability[String(game.appId)];
-            return flag === undefined ? game : { ...game, has_luatools_manifest: flag };
-          })
-        );
-      })
-      .catch((error) => console.warn('LuaTools availability enrichment failed:', error));
-    return () => {
-      cancelled = true;
-    };
-    // pageKey is the complete visible page identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, pageKey]);
 

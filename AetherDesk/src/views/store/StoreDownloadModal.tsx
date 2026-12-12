@@ -21,7 +21,7 @@ export function StoreDownloadModal({
   game,
   source,
   showDepotBox = false,
-  luaToolsAvailable,
+  luaToolsAvailable = false,
   isDownloading,
   acquisitionState = null,
   canCancel = false,
@@ -31,7 +31,6 @@ export function StoreDownloadModal({
   onDownloadSpecific,
   onClose,
 }: StoreDownloadModalProps) {
-  const isLuaToolsAvailable = luaToolsAvailable ?? Boolean(game.has_luatools_manifest);
   return (
     <div className="modal-overlay" onClick={isDownloading ? undefined : onClose}>
       <div className="modal-container" onClick={(event) => event.stopPropagation()}>
@@ -69,7 +68,7 @@ export function StoreDownloadModal({
                 className={`source-btn ${source === 'luatools' ? 'active' : ''}`}
               >
                 LuaTools
-                {isLuaToolsAvailable && (
+                {luaToolsAvailable && (
                   <span
                     className="source-available-dot"
                     title="Available on LuaTools"

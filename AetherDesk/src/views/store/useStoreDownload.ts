@@ -59,28 +59,26 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
   }, [isDownloading]);
 
   const openDownload = useCallback(async (game: StoreGameResult) => {
-    selectedAppIdRef.current = String(game.appId);
+    const targetAppId = String(game.appId);
+    selectedAppIdRef.current = targetAppId;
     setSelectedGame(game);
-    setLuaToolsAvailable(Boolean(game.has_luatools_manifest));
+    setLuaToolsAvailable(false);
     setIsRequesting(false);
     sourceTouched.current = false;
 
-    if (game.has_luatools_manifest === undefined) {
-      const targetAppId = String(game.appId);
-      void Promise.resolve(
-        invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: [Number(game.appId)] })
-      )
-        .then((map) => {
-          if (selectedAppIdRef.current !== targetAppId || !map || typeof map !== 'object') return;
-          const flag = map[targetAppId];
-          if (typeof flag === 'boolean') {
-            setLuaToolsAvailable(flag);
-          }
-        })
-        .catch(() => {
-          // Best-effort badge probe; never disrupts the download modal.
-        });
-    }
+    void Promise.resolve(
+      invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: [Number(game.appId)] })
+    )
+      .then((map) => {
+        if (selectedAppIdRef.current !== targetAppId || !map || typeof map !== 'object') return;
+        const flag = map[targetAppId];
+        if (typeof flag === 'boolean') {
+          setLuaToolsAvailable(flag);
+        }
+      })
+      .catch(() => {
+        // Best-effort badge probe; never disrupts the download modal.
+      });
     try {
       const [settingsResult, authResult] = await Promise.allSettled([
         getSettings(),

@@ -108,10 +108,7 @@ pub(super) async fn install_standard_package(
     }
     notify_store_change(app, app_id);
     Ok(format!(
-        "Successfully completed {} download for App ID {}. Lua installed, {} manifest file(s) preloaded into Steam depotcache.",
-        source,
-        app_id,
-        package.manifest_files.len()
+        "Successfully completed {source} download for App ID {app_id}."
     ))
 }
 

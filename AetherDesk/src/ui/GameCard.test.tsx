@@ -28,12 +28,4 @@ describe('GameCard install badge', () => {
     expect(screen.queryByText('Available')).toBeNull();
     expect(screen.queryByText('Installed')).toBeNull();
   });
-
-  it('shows Available when LuaTools reports availability even without Hubcap', () => {
-    render(<GameCard game={game({ has_manifest: false, has_luatools_manifest: true })} />);
-
-    const badge = screen.getByText('Available');
-    expect(badge).toBeInTheDocument();
-    expect(badge).toHaveAttribute('title', 'Available on LuaTools');
-  });
 });
