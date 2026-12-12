@@ -68,7 +68,7 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     // reply in place; the background fetch started at send time finishes and
     // Steam's retry gets the code.
     const bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
-    if (manifestbridge::Decide(true, local) != manifestbridge::BridgeAction::Satisfy)
+    if (manifestbridge::Decide(true, local, std::nullopt) != manifestbridge::BridgeAction::SatisfyLocal)
         return kNoChange;
     CMsgProtoBufHeader hdr;
     if (!hdr.ParseFromArray(frame.header, static_cast<int>(frame.headerLen)))

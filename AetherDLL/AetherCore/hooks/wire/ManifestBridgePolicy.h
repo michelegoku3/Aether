@@ -72,12 +72,19 @@ class RequestTable {
 };
 
 enum class BridgeAction {
-    PassThrough, // leave Steam's reply (typically AccessDenied) alone
-    Satisfy,     // answer OK with request code 0
+    PassThrough,      // leave Steam's reply (typically AccessDenied) alone
+    SatisfyLocal,     // manifest is already on disk: answer OK with code 0
+    SatisfyRemoteMrc, // valid remote MRC cached: answer OK with that MRC
 };
 
-inline BridgeAction Decide(bool hadRequest, bool localManifest) {
-    return hadRequest && localManifest ? BridgeAction::Satisfy : BridgeAction::PassThrough;
+inline BridgeAction Decide(bool hadRequest, bool localManifest, std::optional<std::uint64_t> remoteMrc) {
+    if (!hadRequest)
+        return BridgeAction::PassThrough;
+    if (localManifest)
+        return BridgeAction::SatisfyLocal;
+    if (remoteMrc && *remoteMrc != 0)
+        return BridgeAction::SatisfyRemoteMrc;
+    return BridgeAction::PassThrough;
 }
 
 } // namespace ac::hooks::manifestbridge

@@ -8,6 +8,7 @@
 #include "hooks/wire/ManifestRestore.h"
 #include "network/HubcapQuota.h"
 #include "network/ManifestFetch.h"
+#include "network/MrcCache.h"
 #include "network/RuntimeHttp.h"
 #include "utils/RemoteInject.h"
 #include "utils/WinFile.h"
@@ -97,13 +98,79 @@ struct Fixture {
 void BridgeDecidesFromRequestAndLocalManifest() {
     using ac::hooks::manifestbridge::BridgeAction;
     using ac::hooks::manifestbridge::Decide;
-    // Satisfy only when this session saw the request AND the exact manifest is
-    // local: Steam's AccessDenied must survive a miss, and a response nobody
-    // asked for (restored session, other client) must never be rewritten.
-    CHECK(Decide(true, true) == BridgeAction::Satisfy);
-    CHECK(Decide(true, false) == BridgeAction::PassThrough);
-    CHECK(Decide(false, true) == BridgeAction::PassThrough);
-    CHECK(Decide(false, false) == BridgeAction::PassThrough);
+    // Local manifest always wins over a remote MRC; a remote MRC satisfies a
+    // tracked request when no local manifest exists; untracked replies always
+    // pass through untouched.
+    CHECK(Decide(true, true, std::nullopt) == BridgeAction::SatisfyLocal);
+    CHECK(Decide(true, true, 123456789ull) == BridgeAction::SatisfyLocal);
+    CHECK(Decide(true, false, 123456789ull) == BridgeAction::SatisfyRemoteMrc);
+    CHECK(Decide(true, false, 0ull) == BridgeAction::PassThrough);
+    CHECK(Decide(true, false, std::nullopt) == BridgeAction::PassThrough);
+    CHECK(Decide(false, true, 123456789ull) == BridgeAction::PassThrough);
+    CHECK(Decide(false, false, 123456789ull) == BridgeAction::PassThrough);
+}
+
+void MrcParseValidation() {
+    using ac::mrccache::ParseMrcResponse;
+    CHECK(ParseMrcResponse("1234567890123456789") == 1234567890123456789ull);
+    CHECK(ParseMrcResponse("  987654321\r\n") == 987654321ull);
+    CHECK(!ParseMrcResponse("").has_value());
+    CHECK(!ParseMrcResponse("   \n").has_value());
+    CHECK(!ParseMrcResponse("0").has_value());
+    CHECK(!ParseMrcResponse("123abc").has_value());
+    CHECK(!ParseMrcResponse("{\"error\":\"not found\"}").has_value());
+    CHECK(!ParseMrcResponse("99999999999999999999999999999").has_value());
+}
+
+void MrcCacheLifecycle() {
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid = 5783041166523199015ull;
+
+    // First send starts an async fetch; duplicate sends while in-flight dedup.
+    CHECK(cache.OnSend(kGid, t0) == SendDecision::StartFetch);
+    CHECK(cache.OnSend(kGid, t0 + 100ms) == SendDecision::WaitInFlight);
+    CHECK(!cache.TryServe(kGid, t0 + 100ms).has_value());
+
+    // Success makes the MRC immediately servable until TTL expires.
+    cache.CompleteSuccess(kGid, 424242ull, t0 + 200ms);
+    CHECK(cache.OnSend(kGid, t0 + 300ms) == SendDecision::AlreadyReady);
+    CHECK(cache.TryServe(kGid, t0 + 350ms) == 424242ull);
+
+    // After TTL expiry, TryServe returns nullopt and OnSend starts a fresh fetch.
+    const auto afterTtl = t0 + MrcCache::kPositiveTtl + 1s;
+    CHECK(!cache.TryServe(kGid, afterTtl).has_value());
+    CHECK(cache.OnSend(kGid, afterTtl) == SendDecision::StartFetch);
+
+    // Failure enters negative cooldown and escalates to manifest fallback.
+    cache.CompleteFailure(kGid, afterTtl + 50ms);
+    CHECK(cache.OnSend(kGid, afterTtl + 5s) == SendDecision::EscalateFallback);
+    CHECK(cache.OnSend(kGid, afterTtl + MrcCache::kNegativeTtl + 1s) == SendDecision::StartFetch);
+}
+
+void MrcCacheRetryEscalation() {
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid = 998877665544332211ull;
+
+    CHECK(cache.OnSend(kGid, t0) == SendDecision::StartFetch);
+    cache.CompleteSuccess(kGid, 777777ull, t0 + 50ms);
+    // Served once to Steam.
+    CHECK(cache.TryServe(kGid, t0 + 100ms) == 777777ull);
+
+    // Steam came back asking for an MRC for the exact same GID shortly after
+    // without having saved the manifest locally -> CDN rejected the MRC.
+    // Cache must invalidate it and escalate to the manifest fallback.
+    CHECK(cache.OnSend(kGid, t0 + 2s) == SendDecision::EscalateFallback);
+    CHECK(!cache.TryServe(kGid, t0 + 2s).has_value());
 }
 
 void BridgeCorrelatesJobs() {
@@ -499,6 +566,9 @@ int main(int argc, char** argv) {
         {"bridge_decide", BridgeDecidesFromRequestAndLocalManifest},
         {"bridge_correlate", BridgeCorrelatesJobs},
         {"bridge_bounded", BridgeJobTableIsBounded},
+        {"mrc_parse", MrcParseValidation},
+        {"mrc_cache_lifecycle", MrcCacheLifecycle},
+        {"mrc_cache_retry_escalation", MrcCacheRetryEscalation},
     };
     try {
         if (argc == 1) { // run-all mode (ctest registers each case separately)
