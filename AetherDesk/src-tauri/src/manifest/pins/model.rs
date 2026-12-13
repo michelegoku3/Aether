@@ -67,12 +67,6 @@ pub fn pins_from_rows(rows: impl IntoIterator<Item = LuaManifestRow>) -> Vec<Dep
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplyBuildResult {
-    pub applied_pins: usize,
-}
-
 /// Parsed relationship between one manifest pin and its nearest `addappid`.
 #[derive(Debug, Clone)]
 pub(super) struct ParsedPin {

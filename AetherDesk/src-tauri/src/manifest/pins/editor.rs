@@ -6,69 +6,9 @@
 
 use super::document;
 use super::line_edit::{join_lua_lines, rewrite_setmanifest_line, set_commented};
-use super::model::{ApplyBuildResult, DepotManifestPin, LuaManifestEdit, LuaManifestRow};
+use super::model::{DepotManifestPin, LuaManifestEdit, LuaManifestRow};
 use super::parser::{ensure_decimal_uint64, invalid_rows, parse_pins};
 use std::collections::HashMap;
-
-pub(super) fn apply_build_pins(
-    content: &str,
-    pins: &[DepotManifestPin],
-) -> Result<(String, ApplyBuildResult), String> {
-    document::validate_content(content)?;
-    let current = parse_pins(content);
-    let before_count = current.len();
-    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-    let wanted: HashMap<u32, &str> = pins
-        .iter()
-        .map(|pin| (pin.depot_id, pin.manifest_id.as_str()))
-        .collect();
-    let mut applied = 0usize;
-
-    for pin in &current {
-        match wanted.get(&pin.row.app_id) {
-            Some(manifest_id) => {
-                if let Some(addappid_line) = pin.addappid_line {
-                    set_commented(&mut lines[addappid_line], false);
-                }
-                set_commented(&mut lines[pin.setmanifest_line], false);
-                if *manifest_id != pin.row.manifest_id {
-                    crate::desk_log_info!(
-                        "manifest",
-                        "Depot {}: manifest modified from '{}' to '{}'",
-                        pin.row.app_id,
-                        pin.row.manifest_id,
-                        manifest_id
-                    );
-                    lines[pin.setmanifest_line] =
-                        rewrite_setmanifest_line(&lines[pin.setmanifest_line], manifest_id)?;
-                } else {
-                    crate::desk_log_info!(
-                        "manifest",
-                        "Depot {}: manifest unchanged ('{}')",
-                        pin.row.app_id,
-                        manifest_id
-                    );
-                }
-                applied += 1;
-            }
-            None => crate::desk_log_info!(
-                "manifest",
-                "Depot {}: absent from build snapshot, preserved as-is ('{}')",
-                pin.row.app_id,
-                pin.row.manifest_id
-            ),
-        }
-    }
-
-    let next_content = join_lua_lines(&lines);
-    ensure_same_pin_count(before_count, parse_pins(&next_content).len())?;
-    Ok((
-        next_content,
-        ApplyBuildResult {
-            applied_pins: applied,
-        },
-    ))
-}
 
 pub(super) fn realign_commented_pins(
     content: &str,

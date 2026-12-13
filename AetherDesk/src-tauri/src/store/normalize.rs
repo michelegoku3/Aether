@@ -100,10 +100,7 @@ pub fn split_mixed_script_queries(query: &str) -> Vec<String> {
         if is_cjk_char(ch) {
             cjk_buf.push(ch);
             latin_buf.push(' ');
-        } else if ch.is_ascii_alphanumeric() {
-            cjk_buf.push(' ');
-            latin_buf.push(ch);
-        } else if ch == '\'' || ch == '’' {
+        } else if ch.is_ascii_alphanumeric() || ch == '\'' || ch == '’' {
             cjk_buf.push(' ');
             latin_buf.push(ch);
         } else {

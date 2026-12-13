@@ -22,20 +22,11 @@ mod syntax;
 #[cfg(test)]
 pub use model::ManifestGidProblem;
 pub use model::{
-    pins_from_rows, ApplyBuildResult, DepotManifestPin, LuaManifestEdit, LuaManifestRow,
-    LuaManifestRowIssue,
+    pins_from_rows, DepotManifestPin, LuaManifestEdit, LuaManifestRow, LuaManifestRowIssue,
 };
 
 use std::fs;
 use std::path::PathBuf;
-
-/// Malformed rows that currently execute and therefore break the whole Lua.
-/// Exposed only to the crate's characterization tests; production callers use
-/// `first_active_issue` through the facade.
-#[cfg(test)]
-pub fn active_invalid_manifest_rows(content: &str) -> Vec<LuaManifestRowIssue> {
-    document::active_invalid_rows(content)
-}
 
 /// Every malformed `setManifestid` row, including commented rows that would
 /// become dangerous if updates were enabled later.
@@ -69,34 +60,11 @@ impl LuaManifestPins {
         self.lua_path.exists()
     }
 
-    pub fn preview_build_pins(
-        content: &str,
-        pins: &[DepotManifestPin],
-    ) -> Result<(String, ApplyBuildResult), String> {
-        editor::apply_build_pins(content, pins)
-    }
-
     pub fn preview_updates_enabled(
         content: &str,
         enabled: bool,
     ) -> Result<(Option<String>, usize), String> {
         editor::set_updates_enabled(content, enabled)
-    }
-
-    #[cfg(test)]
-    pub fn apply_build_pins(&self, pins: &[DepotManifestPin]) -> Result<ApplyBuildResult, String> {
-        let content = self.read_lua()?;
-        let current_count = parser::parse_pins(&content).len();
-        let (next_content, result) = editor::apply_build_pins(&content, pins)?;
-        self.write_lua(&content, &next_content)?;
-        crate::desk_log_info!(
-            "manifest",
-            "Lua manifest {}: apply_build_pins completed -> {} pin(s) applied, {} depot(s) absent from the supplied snapshot and safely left unchanged",
-            self.lua_path.display(),
-            result.applied_pins,
-            current_count - result.applied_pins
-        );
-        Ok(result)
     }
 
     pub fn realign_commented_pins(&self, pins: &[DepotManifestPin]) -> Result<usize, String> {
@@ -125,13 +93,6 @@ impl LuaManifestPins {
     /// `validate_content` so an already-installed file can still be repaired.
     pub fn validate_syntax(content: &str) -> Result<(), String> {
         syntax::validate_syntax(content)
-    }
-
-    /// Test-facing facade for the runtime-only validation policy. Production
-    /// editing calls the same policy directly inside the private editor module.
-    #[cfg(test)]
-    pub fn validate_executable_content(content: &str) -> Result<(), String> {
-        document::validate_executable_content(content)
     }
 
     pub fn first_active_issue(content: &str) -> Option<LuaManifestRowIssue> {
@@ -211,19 +172,5 @@ mod preview_tests {
         assert!(next.contains("--setManifestid(101, \"1001\")"));
         assert!(next.contains("--setManifestid(102, \"2002\")"));
         assert_eq!(LuaManifestPins::rows_from_content(&next).len(), 2);
-    }
-
-    #[test]
-    fn preview_build_pins_rewrites_matching_depots_in_memory() {
-        let lua = "addappid(100)\nsetManifestid(101, \"1001\")\nsetManifestid(102, \"2002\")\n";
-        let pins = vec![DepotManifestPin {
-            depot_id: 101,
-            manifest_id: "9999".to_string(),
-        }];
-        let (next, result) =
-            LuaManifestPins::preview_build_pins(lua, &pins).expect("preview build pins");
-        assert_eq!(result.applied_pins, 1);
-        assert!(next.contains("setManifestid(101, \"9999\")"));
-        assert!(next.contains("setManifestid(102, \"2002\")"));
     }
 }
