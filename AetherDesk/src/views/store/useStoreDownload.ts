@@ -66,24 +66,27 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     setIsRequesting(false);
     sourceTouched.current = false;
 
-    void Promise.resolve(
-      invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: [Number(game.appId)] })
-    )
-      .then((map) => {
-        if (selectedAppIdRef.current !== targetAppId || !map || typeof map !== 'object') return;
-        const flag = map[targetAppId];
-        if (typeof flag === 'boolean') {
-          setLuaToolsAvailable(flag);
-        }
-      })
-      .catch(() => {
-        // Best-effort badge probe; never disrupts the download modal.
-      });
     try {
       const [settingsResult, authResult] = await Promise.allSettled([
         getSettings(),
         invoke<{ signedIn: boolean }>('get_luatools_auth_status'),
       ]);
+      const luaToolsSignedIn = authResult.status === 'fulfilled' && Boolean(authResult.value?.signedIn);
+      if (luaToolsSignedIn && selectedAppIdRef.current === targetAppId) {
+        void Promise.resolve(
+          invoke<Record<string, boolean>>('check_luatools_availability_bulk', { appIds: [Number(game.appId)] })
+        )
+          .then((map) => {
+            if (selectedAppIdRef.current !== targetAppId || !map || typeof map !== 'object') return;
+            const flag = map[targetAppId];
+            if (typeof flag === 'boolean') {
+              setLuaToolsAvailable(flag);
+            }
+          })
+          .catch(() => {
+            // Best-effort badge probe; never disrupts the download modal.
+          });
+      }
       if (settingsResult.status !== 'fulfilled') {
         if (!sourceTouched.current) setSource('hubcap');
         return;
@@ -91,7 +94,6 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       const settings = settingsResult.value;
       const depotBoxVisible = Boolean(settings.show_depotbox_source);
       setShowDepotBox(depotBoxVisible);
-      const luaToolsSignedIn = authResult.status === 'fulfilled' && authResult.value.signedIn;
       if (sourceTouched.current) return;
       if (settings.hubcap_api_key?.trim()) setSource('hubcap');
       else if (luaToolsSignedIn) setSource('luatools');

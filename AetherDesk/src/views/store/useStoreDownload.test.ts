@@ -219,4 +219,32 @@ describe('useStoreDownload', () => {
     expect(result.current.versionGame).toBeNull();
     expect(result.current.manifestRows).toEqual([]);
   });
+
+  it('does not probe or display LuaTools availability when not signed in', async () => {
+    mockInvokeCommands({
+      get_settings: configuredSettings,
+      get_luatools_auth_status: { signedIn: false },
+      check_luatools_availability_bulk: { '10': true },
+    });
+    const { result } = renderHook(() => useStoreDownload({}));
+
+    await act(() => result.current.openDownload(game));
+
+    expect(result.current.luaToolsAvailable).toBe(false);
+    expect(invokeMock).not.toHaveBeenCalledWith('check_luatools_availability_bulk', expect.anything());
+  });
+
+  it('probes and displays LuaTools availability when signed in', async () => {
+    mockInvokeCommands({
+      get_settings: configuredSettings,
+      get_luatools_auth_status: { signedIn: true },
+      check_luatools_availability_bulk: { '10': true },
+    });
+    const { result } = renderHook(() => useStoreDownload({}));
+
+    await act(() => result.current.openDownload(game));
+
+    await waitFor(() => expect(result.current.luaToolsAvailable).toBe(true));
+    expect(invokeMock).toHaveBeenCalledWith('check_luatools_availability_bulk', { appIds: [10] });
+  });
 });
