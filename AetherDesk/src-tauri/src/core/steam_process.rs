@@ -517,24 +517,99 @@ fn wait_steam_family_gone_for(timeout: Duration) -> bool {
     }
 }
 
-/// Spawn `steam.exe` from the given Steam root in a new console (detached).
+#[cfg(target_os = "windows")]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+#[cfg(target_os = "windows")]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// True when the Windows Explorer desktop shell is active (`Shell_TrayWnd`
+/// exists), so passing an `.exe` path to `explorer.exe` delegates launch to
+/// the running shell instead of starting a new desktop session.
+#[cfg(target_os = "windows")]
+fn explorer_shell_active() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    static CLASS_NAME: [u16; 14] = [
+        b'S' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        b'_' as u16,
+        b'T' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'W' as u16,
+        b'n' as u16,
+        b'd' as u16,
+        0,
+    ];
+    // SAFETY: CLASS_NAME is a static NUL-terminated UTF-16 string and a null
+    // window title matches any window of that class.
+    unsafe { !FindWindowW(CLASS_NAME.as_ptr(), std::ptr::null()).is_null() }
+}
+
+/// Spawn `steam.exe` from the given Steam root, fully detached from
+/// AetherDesk's process tree and Windows Job Object.
+///
+/// Spawning `steam.exe` directly as a child process makes Steam and every
+/// process it starts inherit AetherDesk's Job Object, so Windows Task Manager
+/// keeps grouping Steam under `AetherDesk` even after AetherDesk exits.
+/// Delegating to the active Explorer shell launches Steam as a direct child
+/// of `explorer.exe` in its own Job Object; when Explorer is unavailable, we
+/// break away from the current Job Object directly.
 pub fn spawn_steam(steam_dir: &Path) -> Result<PathBuf, String> {
     let raw = steam_dir.to_string_lossy();
     let root =
         crate::steam::resolve::resolve_steam_path(&raw).map_err(|error| error.message(&raw))?;
     let steam_exe = root.join("steam.exe");
+    if !steam_exe.is_file() {
+        return Err(format!(
+            "Steam executable not found at {}",
+            steam_exe.display()
+        ));
+    }
 
-    let mut cmd = std::process::Command::new(&steam_exe);
-    cmd.current_dir(&root);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: detach without flashing an empty console window.
-        cmd.creation_flags(0x08000000);
+
+        if explorer_shell_active()
+            && std::process::Command::new("explorer.exe")
+                .arg(&steam_exe)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .is_ok()
+        {
+            return Ok(steam_exe);
+        }
+
+        let detached = std::process::Command::new(&steam_exe)
+            .current_dir(&root)
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn();
+        if detached.is_ok() {
+            return Ok(steam_exe);
+        }
+
+        std::process::Command::new(&steam_exe)
+            .current_dir(&root)
+            .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch Steam process: {e}"))?;
+        Ok(steam_exe)
     }
-    cmd.spawn()
-        .map_err(|e| format!("Failed to launch Steam process: {e}"))?;
-    Ok(steam_exe)
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new(&steam_exe)
+            .current_dir(&root)
+            .spawn()
+            .map_err(|e| format!("Failed to launch Steam process: {e}"))?;
+        Ok(steam_exe)
+    }
 }
 
 #[cfg(test)]
