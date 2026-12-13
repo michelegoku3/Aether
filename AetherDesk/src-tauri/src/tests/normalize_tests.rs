@@ -1,4 +1,6 @@
-use crate::store::normalize::{normalize_string, sanitize_query_for_hubcap};
+use crate::store::normalize::{
+    normalize_string, relevance_score, sanitize_query_for_hubcap, split_mixed_script_queries,
+};
 
 #[test]
 fn normalize_strips_punctuation_to_space() {
@@ -72,4 +74,24 @@ fn normalize_take_me_exact() {
         normalize_string("Take Me To The Dungeon!!"),
         normalize_string("Take Me To The Dungeon")
     );
+}
+
+#[test]
+fn mixed_cjk_and_latin_query_splits_into_both_scripts() {
+    let query = "神明也没猜到结局 The Angel's Devil Tail - One More Question 2";
+    let parts = split_mixed_script_queries(query);
+    assert_eq!(
+        parts,
+        vec![
+            "神明也没猜到结局".to_string(),
+            "The Angel's Devil Tail One More Question 2".to_string()
+        ]
+    );
+    // Pure single-script queries do not fan out extra fallback queries.
+    assert!(split_mixed_script_queries("神明也没猜到结局").is_empty());
+    assert!(split_mixed_script_queries("Cyberpunk 2077").is_empty());
+    // Relevance score matches either the CJK-only or Latin-only title.
+    assert!(relevance_score(query, "神明也没猜到结局") < 100);
+    assert!(relevance_score(query, "The Angel's Devil Tail - One More Question 2") < 100);
+    assert_eq!(relevance_score(query, query), 0);
 }

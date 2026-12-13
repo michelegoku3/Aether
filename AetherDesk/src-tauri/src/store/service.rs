@@ -74,10 +74,12 @@ impl StoreService {
         let mut all_queries: Vec<String> = Vec::new();
         let mut seen_lower: HashSet<String> = HashSet::new();
         for base in &base_variants {
-            for candidate in [
-                base.clone(),
-                normalize::sanitize_query_for_hubcap(base).unwrap_or_default(),
-            ] {
+            let mut candidates: Vec<String> = vec![base.clone()];
+            if let Some(san) = normalize::sanitize_query_for_hubcap(base) {
+                candidates.push(san);
+            }
+            candidates.extend(normalize::split_mixed_script_queries(base));
+            for candidate in candidates {
                 if candidate.is_empty() {
                     continue;
                 }
@@ -313,9 +315,17 @@ impl StoreService {
                 if let Some(san) = normalize::sanitize_query_for_hubcap(&variant) {
                     push(&mut v, &mut seen, san);
                 }
+                for script_part in normalize::split_mixed_script_queries(&variant) {
+                    push(&mut v, &mut seen, script_part);
+                }
             }
-            if v.len() > 3 {
-                v.truncate(3);
+            let max_variants = if normalize::split_mixed_script_queries(query).is_empty() {
+                3
+            } else {
+                4
+            };
+            if v.len() > max_variants {
+                v.truncate(max_variants);
             }
             v
         };

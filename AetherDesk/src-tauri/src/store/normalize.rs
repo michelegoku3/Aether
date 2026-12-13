@@ -31,6 +31,21 @@
 /// Ranking helper for Hubcap-only tail rows. Steam hits are never dropped
 /// by this score. No typo/Levenshtein: that cannot beat Steam's own search.
 pub fn relevance_score(query: &str, name: &str) -> usize {
+    let direct = direct_relevance_score(query, name);
+    if direct < 10000 {
+        return direct;
+    }
+    let mut best = direct;
+    for part in split_mixed_script_queries(query) {
+        let part_score = direct_relevance_score(&part, name);
+        if part_score < 10000 {
+            best = best.min(part_score.saturating_add(10));
+        }
+    }
+    best
+}
+
+fn direct_relevance_score(query: &str, name: &str) -> usize {
     let q_norm = normalize_string(query);
     let n_norm = normalize_string(name);
 
@@ -48,6 +63,65 @@ pub fn relevance_score(query: &str, name: &str) -> usize {
         return 100 + pos + (n_norm.len() - q_norm.len());
     }
     10000
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0x3040..=0x30FF // Hiragana + Katakana
+            | 0xAC00..=0xD7AF // Hangul Syllables
+    )
+}
+
+/// Splits a mixed CJK + Latin query (e.g.
+/// `"神明也没猜到结局 The Angel's Devil Tail - One More Question 2"`) into its
+/// CJK segment and Latin segment so Steam/Hubcap can match games indexed under
+/// only one of the two titles. Pure CJK or pure Latin queries return empty.
+pub fn split_mixed_script_queries(query: &str) -> Vec<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let cjk_count = trimmed.chars().filter(|&ch| is_cjk_char(ch)).count();
+    let latin_count = trimmed
+        .chars()
+        .filter(|ch| ch.is_ascii_alphabetic())
+        .count();
+    if cjk_count < 2 || latin_count < 3 {
+        return Vec::new();
+    }
+
+    let mut cjk_buf = String::with_capacity(trimmed.len());
+    let mut latin_buf = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if is_cjk_char(ch) {
+            cjk_buf.push(ch);
+            latin_buf.push(' ');
+        } else if ch.is_ascii_alphanumeric() {
+            cjk_buf.push(' ');
+            latin_buf.push(ch);
+        } else if ch == '\'' || ch == '’' {
+            cjk_buf.push(' ');
+            latin_buf.push(ch);
+        } else {
+            cjk_buf.push(' ');
+            latin_buf.push(' ');
+        }
+    }
+
+    let mut out = Vec::new();
+    let cjk = cjk_buf.split_whitespace().collect::<Vec<_>>().join(" ");
+    let latin = latin_buf.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !cjk.is_empty() {
+        out.push(cjk);
+    }
+    if !latin.is_empty() {
+        out.push(latin);
+    }
+    out
 }
 
 pub fn normalize_string(s: &str) -> String {

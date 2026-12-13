@@ -199,7 +199,7 @@ impl SteamStore {
                 ("term", query),
                 ("f", "games"),
                 ("cc", country_code),
-                ("l", "italian"),
+                ("l", "english"),
                 ("realm", "1"),
             ])
             .send()
@@ -231,7 +231,7 @@ impl SteamStore {
         let response = self
             .client
             .get(url)
-            .query(&[("term", query), ("l", "italian"), ("cc", country_code)])
+            .query(&[("term", query), ("l", "english"), ("cc", country_code)])
             .send()
             .await
             .map_err(|e| format!("Steam API network error: {}", e))?;
@@ -371,7 +371,7 @@ fn store_front_params(
         ("infinite", "1".to_string()),
         ("json", "1".to_string()),
         ("cc", country_code.to_string()),
-        ("l", "italian".to_string()),
+        ("l", "english".to_string()),
         // Games only. Avoids hardware/videos/tools leaking into the Store front.
         ("category1", "998".to_string()),
     ];
