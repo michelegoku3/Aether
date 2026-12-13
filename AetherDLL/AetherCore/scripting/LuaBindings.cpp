@@ -78,21 +78,6 @@ bool TryParseDecimalU64(std::string_view s, std::uint64_t& out) {
     return true;
 }
 
-std::uint64_t CheckOptionalU64(lua_State* L, int idx, const char* where) {
-    if (lua_isnoneornil(L, idx))
-        return 0;
-    if (!lua_isinteger(L, idx)) {
-        luaL_error(L, "%s: arg #%d must be an integer", where, idx);
-        return 0;
-    }
-    lua_Integer v = lua_tointeger(L, idx);
-    if (v < 0) {
-        luaL_error(L, "%s: arg #%d must be >= 0", where, idx);
-        return 0;
-    }
-    return static_cast<std::uint64_t>(v);
-}
-
 // ---- Bindings --------------------------------------------------------------
 
 // addappid(depotId [, _, hexKey])
@@ -133,15 +118,65 @@ int L_AddToken(lua_State* L) {
     return 0;
 }
 
-// setmanifestid(depotId, gidDecimalString [, size])
-int L_SetManifestId(lua_State* L) {
-    steam::AppId depot = CheckAppId(L, 1, "setmanifestid");
-    std::string_view gidStr = CheckString(L, 2, "setmanifestid");
-    std::uint64_t gid = 0;
-    if (!TryParseDecimalU64(gidStr, gid)) {
-        return luaL_error(L, "setmanifestid: gid must be a decimal uint64");
+bool TryCheckAppId(lua_State* L, int idx, steam::AppId& out) {
+    if (!lua_isinteger(L, idx))
+        return false;
+    lua_Integer v = lua_tointeger(L, idx);
+    if (v < 0 || v > static_cast<lua_Integer>(UINT32_MAX))
+        return false;
+    out = static_cast<steam::AppId>(v);
+    return true;
+}
+
+bool TryCheckString(lua_State* L, int idx, std::string_view& out) {
+    if (!lua_isstring(L, idx))
+        return false;
+    std::size_t len = 0;
+    const char* p = lua_tolstring(L, idx, &len);
+    out = {p, len};
+    return true;
+}
+
+bool TryCheckOptionalU64(lua_State* L, int idx, std::uint64_t& out) {
+    if (lua_isnoneornil(L, idx)) {
+        out = 0;
+        return true;
     }
-    std::uint64_t size = CheckOptionalU64(L, 3, "setmanifestid");
+    if (!lua_isinteger(L, idx))
+        return false;
+    lua_Integer v = lua_tointeger(L, idx);
+    if (v < 0)
+        return false;
+    out = static_cast<std::uint64_t>(v);
+    return true;
+}
+
+// setmanifestid(depotId, gidDecimalString [, size])
+// Skip a malformed pin with a warning instead of raising luaL_error so a
+// single broken pin never rolls back the entire .lua file.
+int L_SetManifestId(lua_State* L) {
+    steam::AppId depot = 0;
+    if (!TryCheckAppId(L, 1, depot)) {
+        AC_LOG_WARN(kModule, "setmanifestid: skipping invalid pin (arg #1 must be a uint32 depot id).");
+        return 0;
+    }
+    std::string_view gidStr;
+    if (!TryCheckString(L, 2, gidStr)) {
+        AC_LOG_WARN(kModule, "setmanifestid: skipping invalid pin for depot %u (arg #2 must be a string).", depot);
+        return 0;
+    }
+    std::uint64_t gid = 0;
+    if (!TryParseDecimalU64(gidStr, gid) || gid == 0) {
+        AC_LOG_WARN(kModule, "setmanifestid: skipping invalid pin for depot %u (gid='%.*s' is not a decimal uint64).",
+                    depot, static_cast<int>(gidStr.size()), gidStr.data());
+        return 0;
+    }
+    std::uint64_t size = 0;
+    if (!TryCheckOptionalU64(L, 3, size)) {
+        AC_LOG_WARN(kModule,
+                    "setmanifestid: skipping invalid pin for depot %u (arg #3 must be a non-negative integer).", depot);
+        return 0;
+    }
     luadata::SetManifestOverride(depot, {gid, size});
     if (s_activeStats)
         ++s_activeStats->manifestOverrides;
