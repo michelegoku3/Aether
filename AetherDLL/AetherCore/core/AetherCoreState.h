@@ -14,6 +14,7 @@
 #include "core/HookManager.h"
 #include "core/Settings.h"
 #include "core/SteamTypes.h"
+#include "core/UninstallCleanupPolicy.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/license/LicenseDispatchPolicy.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
@@ -482,6 +483,16 @@ struct AetherCoreState {
 
     // ---- Achievement / Stats Store ----------------------------------------
     AchievementStore achievements;
+
+    // ---- Post-uninstall leftover folder cleanup ---------------------------
+    // Caches appId -> (steamapps, installdir) while ACFs exist so DirWatch can
+    // remove leftover crack/OFME/UCO2 files after Steam deletes the ACF.
+    struct UninstallCleanupState {
+        mutable std::mutex mutex;
+        std::unordered_map<steam::AppId, std::vector<ac::cleanup::policy::InstalledLocation>> installedByApp;
+        std::unordered_map<steam::AppId, std::uint64_t> generationByApp;
+    };
+    UninstallCleanupState uninstallCleanup;
 
     // ---- Ticket forge diagnostics -----------------------------------------
     std::atomic<std::uint64_t> ticketForgeSuccessCount{0};

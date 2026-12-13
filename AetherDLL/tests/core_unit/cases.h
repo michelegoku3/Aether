@@ -138,3 +138,4 @@ void SignatureScanTest();
 void SendOriginPolicyTest();
 void RetiredDepotKeysTest();
 void RetiredDepotKeysCodecTest();
+void UninstallCleanupPolicyTest();

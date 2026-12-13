@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
         {"send_origin", SendOriginPolicyTest},
         {"retired_depot_keys", RetiredDepotKeysTest},
         {"retired_depot_keys_codec", RetiredDepotKeysCodecTest},
+        {"uninstall_cleanup", UninstallCleanupPolicyTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
 #endif

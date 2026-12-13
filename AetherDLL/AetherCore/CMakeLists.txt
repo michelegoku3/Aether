@@ -119,6 +119,7 @@ add_library(AetherCore SHARED
     hooks/wire/GamesPlayedModule.cpp
     hooks/wire/PersonaInject.cpp
     hooks/wire/ManifestRestore.cpp
+    hooks/wire/UninstallCleanup.cpp
     hooks/wire/ManifestBridge.cpp
     hooks/wire/ProductInfoRequest.cpp
     hooks/wire/RichPresenceModule.cpp
