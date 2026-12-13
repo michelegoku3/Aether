@@ -267,7 +267,6 @@ fn main() {
             commands::library::warm_library_game_cache,
             commands::library::open_steamdb_depots,
             commands::home_links::open_home_resource,
-            commands::home_links::open_provider_site,
             commands::game_info::get_game_info,
             commands::achievements::get_game_achievements,
             commands::achievements::save_game_achievements,

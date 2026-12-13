@@ -32,34 +32,6 @@ pub fn open_home_resource(site: String, game_name: String) -> Result<(), String>
     open_external_url(&url)
 }
 
-pub(crate) fn resolve_provider_url(provider: &str) -> Result<&'static str, String> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "hubcap" => Ok("https://hubcapmanifest.com"),
-        "ryuu" => Ok("https://generator.ryuu.lol"),
-        "depotbox" => Ok("https://depotbox.lol"),
-        "luatools" => Ok("https://lua.tools"),
-        other => Err(format!("Unsupported provider website: {}", other)),
-    }
-}
-
-#[tauri::command]
-pub fn open_provider_site(site: String) -> Result<(), String> {
-    let url = match resolve_provider_url(&site) {
-        Ok(url) => url,
-        Err(err) => {
-            crate::desk_log_warn!("home_links", "{}", err);
-            return Err(err);
-        }
-    };
-    crate::desk_log_info!(
-        "home_links",
-        "Opening provider website site='{}' (url: {})",
-        site,
-        url
-    );
-    open_external_url(url)
-}
-
 // Ofme = online-fix.me (the crack). The function name avoids "onlinefix", which
 // reads like the AetherOnline mode (the Aether payload) in AI assistants.
 pub(crate) fn build_ofme_url(game_name: &str) -> String {
@@ -334,39 +306,3 @@ const KNOWN_EDITION_SUFFIXES: &[&str] = &[
     " collectors edition",
     " standard edition",
 ];
-
-#[cfg(test)]
-mod provider_link_tests {
-    use super::resolve_provider_url;
-
-    #[test]
-    fn resolves_allowlisted_provider_urls() {
-        assert_eq!(
-            resolve_provider_url("hubcap").unwrap(),
-            "https://hubcapmanifest.com"
-        );
-        assert_eq!(
-            resolve_provider_url("ryuu").unwrap(),
-            "https://generator.ryuu.lol"
-        );
-        assert_eq!(
-            resolve_provider_url("depotbox").unwrap(),
-            "https://depotbox.lol"
-        );
-        assert_eq!(
-            resolve_provider_url("luatools").unwrap(),
-            "https://lua.tools"
-        );
-        assert_eq!(
-            resolve_provider_url("  Hubcap ").unwrap(),
-            "https://hubcapmanifest.com"
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_or_injected_provider_urls() {
-        assert!(resolve_provider_url("").is_err());
-        assert!(resolve_provider_url("https://evil.example").is_err());
-        assert!(resolve_provider_url("unknown").is_err());
-    }
-}
