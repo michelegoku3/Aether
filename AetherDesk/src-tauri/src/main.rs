@@ -286,6 +286,7 @@ fn main() {
             commands::online::clean_online_conflicts,
             commands::library::get_installed_lua_manifest_rows,
             commands::library::get_lua_game_update_state,
+            commands::library::get_lua_game_update_states,
             commands::library::set_lua_game_updates_enabled,
             commands::library::remove_lua_game_from_library,
             commands::library::apply_specific_version_edits,

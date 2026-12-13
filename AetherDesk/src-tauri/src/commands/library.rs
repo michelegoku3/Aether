@@ -230,6 +230,43 @@ pub fn get_library_change_revision(app: tauri::AppHandle) -> u64 {
     crate::core::library_events::current_library_change_revision(&app)
 }
 
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaGameUpdateStateEntry {
+    pub app_id: u32,
+    pub updates_enabled: bool,
+    pub has_pins: bool,
+}
+
+pub(crate) fn read_update_states_for_apps(
+    steam_path: &str,
+    app_ids: &[u32],
+) -> Vec<LuaGameUpdateStateEntry> {
+    app_ids
+        .iter()
+        .copied()
+        .map(|app_id| {
+            let lua = LuaManifestPins::new(steam_path.to_string(), app_id);
+            match lua.read_lua() {
+                Ok(content) => {
+                    let has_pins = !LuaManifestPins::rows_from_content(&content).is_empty();
+                    let updates_enabled = has_pins && lua.updates_are_enabled().unwrap_or(false);
+                    LuaGameUpdateStateEntry {
+                        app_id,
+                        updates_enabled,
+                        has_pins,
+                    }
+                }
+                Err(_) => LuaGameUpdateStateEntry {
+                    app_id,
+                    updates_enabled: false,
+                    has_pins: false,
+                },
+            }
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn get_lua_game_update_state(app: tauri::AppHandle, app_id: u32) -> Result<bool, String> {
     let steam_path = command_steam_path(&app)?;
@@ -240,6 +277,21 @@ pub fn get_lua_game_update_state(app: tauri::AppHandle, app_id: u32) -> Result<b
         steam_path
     );
     LuaManifestPins::new(steam_path, app_id).updates_are_enabled()
+}
+
+#[tauri::command]
+pub fn get_lua_game_update_states(
+    app: tauri::AppHandle,
+    app_ids: Vec<u32>,
+) -> Result<Vec<LuaGameUpdateStateEntry>, String> {
+    let steam_path = command_steam_path(&app)?;
+    crate::desk_log_debug!(
+        "library",
+        "Checking batch update states for {} app(s) in '{}'",
+        app_ids.len(),
+        steam_path
+    );
+    Ok(read_update_states_for_apps(&steam_path, &app_ids))
 }
 
 #[tauri::command]
@@ -532,4 +584,55 @@ pub async fn apply_specific_version_edits(
     .await;
 
     job.finish(result, "Manifest edits applied.")
+}
+
+#[cfg(test)]
+mod batch_update_state_tests {
+    use super::{read_update_states_for_apps, LuaGameUpdateStateEntry};
+
+    #[test]
+    fn batch_update_states_distinguishes_enabled_blocked_no_pins_and_missing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let plugin_dir = temp.path().join("config").join("stplug-in");
+        std::fs::create_dir_all(&plugin_dir).expect("plugin dir");
+        std::fs::write(
+            plugin_dir.join("480.lua"),
+            "addappid(480)\naddappid(481, 1, \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")\n--setManifestid(481, \"123456\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("730.lua"),
+            "addappid(730)\naddappid(731, 1, \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\")\nsetManifestid(731, \"654321\")\n",
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("570.lua"), "addappid(570)\n").unwrap();
+
+        let states =
+            read_update_states_for_apps(&temp.path().display().to_string(), &[480, 730, 570, 999]);
+        assert_eq!(
+            states,
+            vec![
+                LuaGameUpdateStateEntry {
+                    app_id: 480,
+                    updates_enabled: true,
+                    has_pins: true,
+                },
+                LuaGameUpdateStateEntry {
+                    app_id: 730,
+                    updates_enabled: false,
+                    has_pins: true,
+                },
+                LuaGameUpdateStateEntry {
+                    app_id: 570,
+                    updates_enabled: false,
+                    has_pins: false,
+                },
+                LuaGameUpdateStateEntry {
+                    app_id: 999,
+                    updates_enabled: false,
+                    has_pins: false,
+                },
+            ]
+        );
+    }
 }
