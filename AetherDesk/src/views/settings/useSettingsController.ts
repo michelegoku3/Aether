@@ -40,6 +40,9 @@ export function useSettingsController(params: Params) {
   const [showHubcapWarning, setShowHubcapWarning] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
+  const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const saveInFlightRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
   const [presenceDefaultShowOnline, setPresenceDefaultShowOnline] = useState(true);
   // Saved counterparts for switches that live outside `settings.json`: edits
@@ -193,20 +196,62 @@ export function useSettingsController(params: Params) {
     return () => window.removeEventListener('focus', onWindowFocus);
   }, [reloadSteamAccounts]);
 
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearSavedFeedback = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setSavePhase((prev) => (prev === 'saved' ? 'idle' : prev));
+  }, []);
+
+  const setFieldAndClearFeedback: typeof setField = useCallback(
+    (key, value) => {
+      clearSavedFeedback();
+      setField(key, value);
+    },
+    [clearSavedFeedback, setField]
+  );
+
   const save = useCallback(async (): Promise<boolean> => {
+    if (saveInFlightRef.current) return false;
+    clearSavedFeedback();
+    saveInFlightRef.current = true;
+    setSavePhase('saving');
+    const finishSave = (succeeded: boolean): boolean => {
+      saveInFlightRef.current = false;
+      if (succeeded) {
+        setSavePhase('saved');
+        saveTimerRef.current = setTimeout(() => {
+          saveTimerRef.current = null;
+          setSavePhase('idle');
+        }, 1500);
+      } else {
+        setSavePhase('idle');
+      }
+      return succeeded;
+    };
     if (form.libraryBannerEnabled) {
       const { ids, invalid } = parseAppIdList(form.libraryBannerAppIds);
       if (invalid.length > 0) {
         showStatus(`Invalid App ID: ${invalid.map((token) => `"${token}"`).join(', ')}`, 'error');
-        return false;
+        return finishSave(false);
       }
       if (ids.length === 0) {
         showStatus('Add at least one App ID for the library banner.', 'error');
-        return false;
+        return finishSave(false);
       }
       if (!isValidSteamId64(form.libraryBannerSteamId)) {
         showStatus('Select the owner account for the library banner.', 'error');
-        return false;
+        return finishSave(false);
       }
     }
     let apiKeyWarning = '';
@@ -226,12 +271,12 @@ export function useSettingsController(params: Params) {
     if (form.downloadGamesWithUpdatesOn && !hubcapKeyValid) {
       setField('downloadGamesWithUpdatesOn', false);
       setShowHubcapWarning(true);
-      return false;
+      return finishSave(false);
     }
     try {
       if (!(await checkSteamPath(form.steamPath)).valid) {
         params.onMissingSteamPath();
-        return false;
+        return finishSave(false);
       }
     } catch {
       /* let the repository surface the real save error */
@@ -308,7 +353,7 @@ export function useSettingsController(params: Params) {
       await appearance.reload();
       // The Steam path may have changed: the picker must not keep stale names.
       void reloadSteamAccounts();
-      return true;
+      return finishSave(true);
     } catch (err) {
       if (needsHubcapKey(err)) {
         setField('downloadGamesWithUpdatesOn', false);
@@ -318,11 +363,12 @@ export function useSettingsController(params: Params) {
       // conflict flag is raised here on the raw error instead of in showStatus.
       if (isSettingsConflict(err)) setSettingsConflict(true);
       showStatus(`Error during save: ${toErrorMessage(err)}`, 'error');
-      return false;
+      return finishSave(false);
     }
   }, [
     appearance,
     applySettings,
+    clearSavedFeedback,
     form,
     manifestRestoreOnStartup,
     model,
@@ -439,7 +485,8 @@ export function useSettingsController(params: Params) {
 
   return {
     form,
-    setField,
+    setField: setFieldAndClearFeedback,
+    savePhase,
     showApiKey,
     setShowApiKey,
     showRyuuKey,
