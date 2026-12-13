@@ -40,7 +40,6 @@ dirs = "6"
 tauri-plugin-dialog = "2"
 url = "2"
 regex = "1"
-roxmltree = "0.20"
 # Lossless shared editor for DLL configuration (already in the dependency graph).
 toml_edit = "0.25"
 once_cell = "1"
