@@ -134,7 +134,7 @@ pub async fn plan_online(app: tauri::AppHandle, app_id: u32) -> Result<OnlinePla
         }
     }
 
-    crate::desk_log_info!(
+    crate::desk_log_debug!(
         "online",
         "plan_online: app={} engine={:?} arch={:?} backends={:?} bundle_ok={} errors={:?}",
         app_id,
@@ -196,7 +196,7 @@ pub async fn enable_online(
     let bundle = locate_bundle()?;
     let backup_root = LocalAppPaths::backup_root();
 
-    crate::desk_log_info!(
+    crate::desk_log_debug!(
         "online",
         "enable_online: app={} ogAppId={} spoof={} eos_deploy={}",
         app_id,

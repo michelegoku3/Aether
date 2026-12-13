@@ -178,7 +178,7 @@ pub struct OnlineEnableRequest {
     pub og_app_id: u32,
     /// AppId spoofed in front of Steam (Spacewar).
     pub spoof_app_id: u32,
-    /// [Settings] VerboseLog: detailed UCO2 logs (default true in the UI).
+    /// [Settings] VerboseLog: detailed UCO2 logs (default false).
     pub verbose_log: bool,
     /// [Settings] EmulateTicket: ticket emulation with ogAppId.
     pub emulate_ticket: bool,
@@ -222,7 +222,7 @@ impl Default for OnlineEnableRequest {
         Self {
             og_app_id: 0,
             spoof_app_id: 480,
-            verbose_log: true,
+            verbose_log: false,
             emulate_ticket: false,
             warn_overlay_disabled: false,
             sdr: false,

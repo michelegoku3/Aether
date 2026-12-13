@@ -100,7 +100,7 @@ export interface OnlineEnableRequest {
 export const emptyRequest = (ogAppId: number): OnlineEnableRequest => ({
   ogAppId,
   spoofAppId: 480,
-  verboseLog: true,
+  verboseLog: false,
   emulateTicket: false,
   warnOverlayDisabled: false,
   sdr: false,

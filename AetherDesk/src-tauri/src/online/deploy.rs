@@ -132,7 +132,7 @@ pub fn deploy(
                 // before replacing it with AetherDesk's generated ini.
                 let archived = unique_backup_path(&backup_dir, "preexisting_union-crax.ini");
                 match fs::copy(&ini_path, &archived) {
-                    Ok(_) => crate::desk_log_info!(
+                    Ok(_) => crate::desk_log_debug!(
                         "online",
                         "Archived preexisting union-crax.ini for app {} to {}",
                         app_id,
@@ -186,7 +186,7 @@ pub fn deploy(
                 backup: target.clone(),
             });
             journal.save(&backup_dir)?;
-            crate::desk_log_info!(
+            crate::desk_log_debug!(
                 "online",
                 "Backed up unbacked original {} for app {} to {} (moved install)",
                 steam_api_path.display(),

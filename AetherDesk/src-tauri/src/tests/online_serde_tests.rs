@@ -212,3 +212,14 @@ fn record_and_status_serialize_camel_case() {
     let json = serde_json::to_value(&status).unwrap();
     assert_eq!(json["state"], "not_configured");
 }
+
+#[test]
+fn online_enable_request_defaults_verbose_log_to_false() {
+    let req = OnlineEnableRequest::default();
+    assert!(!req.verbose_log);
+    let ini = crate::online::config::build_ini(&detection_sample(), &req, &[]);
+    assert!(
+        ini.contains("VerboseLog=false"),
+        "expected VerboseLog=false in generated ini, got:\n{ini}"
+    );
+}

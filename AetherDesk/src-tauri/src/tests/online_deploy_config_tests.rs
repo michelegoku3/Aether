@@ -104,7 +104,7 @@ fn ini_golden_unity_photon_voice_playfab() {
 AppId=480\r\n\
 ogAppId=1144200\r\n\
 PluginsFolder=plugins\r\n\
-VerboseLog=true\r\n\
+VerboseLog=false\r\n\
 EmulateTicket=false\r\n\
 WarnOverlayDisabled=false\r\n\
 SDR=false\r\n\
