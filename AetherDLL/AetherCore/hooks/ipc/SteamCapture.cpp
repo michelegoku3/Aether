@@ -48,7 +48,7 @@ void Init(HMODULE steamclient) {
 steam::AppId GetAppIdForCurrentPipe() { return hooks::CallOriginalGetAppIdForCurrentPipe(); }
 
 steam::AppId CurrentRouteAppId() {
-    if (steam::AppId real = presence::RealAppId())
+    if (steam::AppId real = presence::SpoofedRealAppId())
         return real;
     return GetAppIdForCurrentPipe();
 }

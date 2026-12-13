@@ -42,7 +42,7 @@ bool SnapshotLooksSpoofed(const pipewatch::ProcessSnapshot& snap) {
 // Real app behind a Spacewar (480) session: Online Aether first, then UCO2/OFME
 // recovered from the live pipe image (GetAppID reports 480; the exe name does not).
 steam::AppId RealAppForSpoofedSession() {
-    const steam::AppId ofReal = presence::RealAppId();
+    const steam::AppId ofReal = presence::SpoofedRealAppId();
     if (ofReal != 0 && ofReal != constants::kSpacewarAppId)
         return ofReal;
 

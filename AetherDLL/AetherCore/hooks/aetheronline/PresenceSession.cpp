@@ -16,6 +16,7 @@ constexpr const char* kModule = "Presence";
 // authoritative source for readers that need a consistent view of more than
 // one field.
 std::atomic<steam::AppId> s_realAppId{0};
+std::atomic<steam::AppId> s_spoofedRealAppId{0};
 std::atomic<steam::AppId> s_showOnlineAppId{0};
 std::atomic<bool> s_spacewarSpoofExpected{false};
 
@@ -23,7 +24,10 @@ std::mutex s_mutex;
 std::shared_ptr<const SessionSnapshot> s_snapshot = std::make_shared<const SessionSnapshot>();
 
 void PublishLocked(SessionSnapshot next) {
+    if (next.spoofedRealAppId == 0 && next.realAppId != 0)
+        next.spoofedRealAppId = next.realAppId;
     s_realAppId.store(next.realAppId, std::memory_order_release);
+    s_spoofedRealAppId.store(next.spoofedRealAppId, std::memory_order_release);
     s_showOnlineAppId.store(next.showOnlineAppId, std::memory_order_release);
     s_spacewarSpoofExpected.store(next.spacewarSpoofExpected, std::memory_order_release);
     s_snapshot = std::make_shared<const SessionSnapshot>(next);
@@ -36,10 +40,11 @@ void Publish(SessionSnapshot next) {
     const auto prev = s_snapshot;
     PublishLocked(next);
     AC_LOG_INFO(kModule,
-                "Session published: mode=%s real=%u showonline=%u spoof_expected=%d "
-                "(was: mode=%s real=%u showonline=%u).",
-                next.ModeText(), next.realAppId, next.showOnlineAppId, next.spacewarSpoofExpected ? 1 : 0,
-                prev->ModeText(), prev->realAppId, prev->showOnlineAppId);
+                "Session published: mode=%s real=%u spoofed_real=%u showonline=%u spoof_expected=%d "
+                "(was: mode=%s real=%u spoofed_real=%u showonline=%u).",
+                next.ModeText(), next.realAppId, s_snapshot->spoofedRealAppId, next.showOnlineAppId,
+                next.spacewarSpoofExpected ? 1 : 0, prev->ModeText(), prev->realAppId, prev->spoofedRealAppId,
+                prev->showOnlineAppId);
 }
 
 void ClearShowOnline() {
@@ -57,7 +62,8 @@ void ClearShowOnline() {
 
 void EndSession() {
     std::lock_guard<std::mutex> lock(s_mutex);
-    if (s_snapshot->realAppId == 0 && s_snapshot->showOnlineAppId == 0 && !s_snapshot->spacewarSpoofExpected) {
+    if (s_snapshot->realAppId == 0 && s_snapshot->spoofedRealAppId == 0 && s_snapshot->showOnlineAppId == 0 &&
+        !s_snapshot->spacewarSpoofExpected) {
         return; // nothing was active; GamesPlayed empties arrive periodically
     }
     SessionSnapshot next; // all zero/empty
@@ -71,6 +77,7 @@ std::shared_ptr<const SessionSnapshot> Current() {
 }
 
 steam::AppId RealAppId() { return s_realAppId.load(std::memory_order_acquire); }
+steam::AppId SpoofedRealAppId() { return s_spoofedRealAppId.load(std::memory_order_acquire); }
 steam::AppId ShowOnlineAppId() { return s_showOnlineAppId.load(std::memory_order_acquire); }
 bool SpacewarSpoofExpected() { return s_spacewarSpoofExpected.load(std::memory_order_acquire); }
 

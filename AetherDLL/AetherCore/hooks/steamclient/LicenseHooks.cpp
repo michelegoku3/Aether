@@ -193,7 +193,7 @@ bool HookPattern(const std::string& name, const std::string& modName, HMODULE mo
 
 // --- hooks ---
 std::int64_t h_OptedInMask(void* self, std::uint32_t appId) {
-    AppId real = presence::RealAppId();
+    AppId real = presence::SpoofedRealAppId();
     if (appId == constants::kSpacewarAppId && real != 0)
         return o_OptedInMask(self, real);
     return o_OptedInMask(self, appId);

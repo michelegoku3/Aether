@@ -392,7 +392,7 @@ void DiagServerTruth(const CMsgClientPersonaState& msg, std::uint64_t selfId, co
 // was patched.
 bool RecoverMaskedFriends(CMsgClientPersonaState& msg, std::uint64_t selfId, bool aetherOnlinePersonaPatch) {
     bool changed = false;
-    const steam::AppId ofReal = presence::RealAppId();
+    const steam::AppId ofReal = presence::SpoofedRealAppId();
     const bool legacyGate = aetherOnlinePersonaPatch && ofReal != 0 && luadata::IsConfigured(ofReal);
     std::vector<steam::AppId> picsQueue;
 

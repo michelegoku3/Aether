@@ -23,7 +23,8 @@
 namespace ac::presence {
 
 struct SessionSnapshot {
-    steam::AppId realAppId = 0;         // AetherOnline: real app behind the 480 mask
+    steam::AppId realAppId = 0;         // AetherOnline: arms payload injection
+    steam::AppId spoofedRealAppId = 0;  // AetherOnline or UCO2/OFME: real app behind 480 mask
     steam::AppId showOnlineAppId = 0;   // ShowOnline: wire-only presence rewrite
     bool spacewarSpoofExpected = false; // UCO2/OFME spoof on disk at spawn time
 
@@ -54,6 +55,7 @@ std::shared_ptr<const SessionSnapshot> Current();
 
 // Hot-path accessors (atomic loads, no allocation, no lock):
 steam::AppId RealAppId();
+steam::AppId SpoofedRealAppId();
 steam::AppId ShowOnlineAppId();
 bool SpacewarSpoofExpected();
 

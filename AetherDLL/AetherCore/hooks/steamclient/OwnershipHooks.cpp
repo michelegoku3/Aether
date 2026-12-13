@@ -635,7 +635,7 @@ bool h_SendCallbackToPipe(void* engine, HSteamPipe pipe, HSteamUser user, int cb
     //   UserStatsStored_t::m_nGameID
     //   UserAchievementStored_t::m_nGameID
     //   UserAchievementIconFetched_t::m_nGameID
-    const AppId realApp = presence::RealAppId();
+    const AppId realApp = presence::SpoofedRealAppId();
     if (realApp != 0 && realApp != constants::kSpacewarAppId && constants::achievement_cb::IsAchievementCallback(cb) &&
         data && size >= static_cast<int>(sizeof(std::uint64_t))) {
         auto* pGameId = static_cast<std::uint64_t*>(data);

@@ -155,7 +155,7 @@ bool HasStatsPayload(const CMsgClientGetUserStatsResponse& resp) {
 // back into their protobuf request (the 819 response path has no field to
 // mirror — it only uses the resolved id for correlation/gating).
 bool ResolveAetherOnlineAppId(steam::AppId& appId, const char* flow) {
-    const steam::AppId real = presence::RealAppId();
+    const steam::AppId real = presence::SpoofedRealAppId();
     if (appId == constants::kSpacewarAppId && real != 0 && real != constants::kSpacewarAppId) {
         AC_LOG_INFO_ONCE(kModule, "AetherOnline: %s AppID %u -> %u.", flow, appId, real);
         appId = real;

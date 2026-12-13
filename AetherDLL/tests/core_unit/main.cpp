@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
         {"retired_depot_keys", RetiredDepotKeysTest},
         {"retired_depot_keys_codec", RetiredDepotKeysCodecTest},
         {"uninstall_cleanup", UninstallCleanupPolicyTest},
+        {"presence_session", PresenceSessionTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

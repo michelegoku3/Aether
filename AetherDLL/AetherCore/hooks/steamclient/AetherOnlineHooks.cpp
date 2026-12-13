@@ -430,6 +430,7 @@ static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, pres
         // -showonline needs (server presence + friend notification), and the
         // mask is what real multiplayer through a crack requires.
         session.realAppId = d.realApp;
+        session.spoofedRealAppId = d.realApp;
         *gameId = (*gameId & ~constants::kGameIdAppIdMask) | constants::kSpacewarAppId;
         AC_LOG_INFO(kModule, "Masked AppId %u as Spacewar (%u) for AetherOnline (source: %s).", d.realApp,
                     constants::kSpacewarAppId, d.modeSource);
@@ -450,10 +451,12 @@ static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, pres
                     d.realApp, d.modeSource);
     } else if (d.spacewarMask) {
         // UCO2/OFME library launch: same 480 registration as AetherOnline, but
-        // NO realAppId — that would arm the Online Aether payload
-        // injection (OnlinePayload::MaybeInject, CreateProcess hooks) and the
-        // AetherOnline-only IPC translations inside a process the foreign crack
-        // already owns.
+        // realAppId stays 0 so OnlinePayload/CreateProcessHooks never inject
+        // AetherPayload.dll into a process the foreign crack already owns.
+        // spoofedRealAppId still gives BuildSpawnEnvBlock (overlay), stats-scope
+        // GetAppIDForCurrentPipe, CallbackCopy and AchievementModule the real
+        // identity without touching 480's stats cache.
+        session.spoofedRealAppId = d.realApp;
         *gameId = (*gameId & ~constants::kGameIdAppIdMask) | constants::kSpacewarAppId;
         AC_LOG_INFO(kModule,
                     "Masked AppId %u as Spacewar (%u) for UCO2/OFME launch "
@@ -538,7 +541,7 @@ AppId h_GetAppIDForCurrentPipe(void* engine) {
     // dispatches and the real identity never leaks into multiplayer routing or
     // friends presence.
     if (capture::IsStatsScopeActive()) {
-        const AppId realAppId = presence::RealAppId();
+        const AppId realAppId = presence::SpoofedRealAppId();
         if (realAppId != 0 && realAppId != constants::kSpacewarAppId && appId == constants::kSpacewarAppId) {
             // Hot path: the game calls GetAppIDForCurrentPipe constantly;
             // one line per game session is enough (DEBUG_ONCE).
@@ -567,7 +570,7 @@ BuildSpawnEnvBlock_t o_BuildSpawnEnvBlock = nullptr;
 std::int64_t h_BuildSpawnEnvBlock(void* pThis, std::uint64_t* pCGameID, void* a3, void* env,
                                   std::uint64_t* pOverlayCGameID, void* a6, std::int32_t a7, void* a8, void* a9,
                                   std::uint32_t a10, char a11) {
-    AppId realAppId = presence::RealAppId();
+    AppId realAppId = presence::SpoofedRealAppId();
 
     if (realAppId && pOverlayCGameID) {
         AppId overlayAppId = static_cast<AppId>(*pOverlayCGameID & constants::kGameIdAppIdMask);
