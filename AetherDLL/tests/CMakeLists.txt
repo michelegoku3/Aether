@@ -103,7 +103,9 @@ endforeach()
 # linked when the parent build provides it: the standalone tests build has no
 # protobuf and simply runs the rest.
 if(TARGET aether_proto)
-    target_sources(core_unit_tests PRIVATE core_unit/achievement_service.cpp)
+    target_sources(core_unit_tests PRIVATE
+        core_unit/achievement_service.cpp
+        core_unit/gamesplayed_order.cpp)
     target_link_libraries(core_unit_tests PRIVATE aether_proto)
     target_compile_definitions(core_unit_tests PRIVATE AETHER_HAVE_PROTO=1)
     # The proto runtime ships headers that trip C4100 under /W4 /WX; treat its
@@ -114,6 +116,7 @@ if(TARGET aether_proto)
             "/external:I${CMAKE_BINARY_DIR}/_deps" "/external:I${CMAKE_SOURCE_DIR}/proto/generated")
     endif()
     add_test(NAME achievement_service COMMAND core_unit_tests achievement_service)
+    add_test(NAME gamesplayed_order COMMAND core_unit_tests gamesplayed_order)
 endif()
 add_test(NAME cmake_source_inventory COMMAND ${CMAKE_COMMAND}
     -DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/inventory-test

@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
         {"uninstall_cleanup", UninstallCleanupPolicyTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
+        {"gamesplayed_order", GamesPlayedOrderTest},
 #endif
     };
     try {

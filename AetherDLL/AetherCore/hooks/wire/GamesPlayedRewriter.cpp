@@ -54,6 +54,17 @@ bool Rewrite(CMsgClientGamesPlayed& msg, const RewriteContext& ctx) {
     const Settings& settings = ctx.settings;
     bool patched = false;
 
+    // Keep Spacewar (480) topmost when a foreign spoof (UCO2/OFME) is active
+    // and a helper tool (e.g. MedalSteamUtils) registers the real app after
+    // launch. Without this, Steam moves server-side presence and invites off
+    // 480 onto the owned real app.
+    if (ctx.foreignSpoof && PromoteSpacewarAboveSpoofReal(msg, ctx.spoofReal)) {
+        patched = true;
+        AC_LOG_INFO_ONCE(kModule,
+                         "foreign spoof: promoted Spacewar (480) above secondary %u entry so invites stay on 480.",
+                         ctx.spoofReal);
+    }
+
     // ---- -showonline wire presence rewrite ----------------------------------
     // The -showonline process keeps its real appid everywhere locally (set by
     // h_SpawnProcess, never masked); only this outbound frame is rewritten so
