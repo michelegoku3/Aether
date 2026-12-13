@@ -33,6 +33,7 @@
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/ProductInfoRequest.h"
+#include "hooks/wire/UninstallCleanup.h"
 #include "scripting/LuaData.h"
 #include "scripting/RetiredDepotKeys.h"
 #include "scripting/ScriptEngine.h"
@@ -415,6 +416,7 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     for (const std::uint32_t appId : removedApps) {
         AC_LOG_INFO(kModule, "Detected removal of Steam appmanifest_%u.acf; restoring backed-up manifests.", appId);
         hooks::ManifestRestore::RestoreMissingManifestsForApp(appId);
+        hooks::UninstallCleanup::OnAppManifestRemoved(appId);
     }
 
     // Steam rewrites AppState.LastOwner whenever it writes app state (install,
@@ -423,8 +425,10 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     // cannot leave the "From the library of <account>" banner behind.
     // Idempotent: when the recorded owner already matches the policy, the pass
     // writes nothing and this does not loop.
-    if (manifestChanged)
+    if (manifestChanged) {
         ac::appmanifest::RequestOwnerApply();
+        hooks::UninstallCleanup::IndexInstalledAcfs();
+    }
     if (manifestChanged || !removedApps.empty())
         ac::retiredkeys::PruneAgainstInstalledAcfs();
 }

@@ -144,6 +144,7 @@ set_tests_properties(workers workers_reap_slow workers_race PROPERTIES TIMEOUT 1
 # gate, logger output and the remote-inject exit-code check.
 add_executable(wire_contract_tests wire_contract_tests.cpp contract_stubs.cpp
     ../AetherCore/hooks/wire/ManifestRestore.cpp
+    ../AetherCore/hooks/wire/UninstallCleanup.cpp
     ../AetherCore/hooks/wire/BackupIo.cpp
     ../AetherCore/core/Settings.cpp
     ../AetherCore/core/Workers.cpp
@@ -163,7 +164,7 @@ if(MSVC)
 else()
     target_compile_options(wire_contract_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
-foreach(case staging_unique size_verify backup_rules backup_unavailable backup_concurrent_writers pin_scan http_gate logger_golden logger_line_carries_the_date logger_concurrent_burst logger_flush_drain quota_corrupt restore_roundtrip manifest_index_backup_hit unicode_paths remote_inject bridge_decide depotcache_publisher bridge_correlate bridge_bounded mrc_parse mrc_cache_lifecycle mrc_cache_retry_escalation mrc_fetch_async_roundtrip)
+foreach(case staging_unique size_verify backup_rules backup_unavailable backup_concurrent_writers pin_scan http_gate logger_golden logger_line_carries_the_date logger_concurrent_burst logger_flush_drain quota_corrupt restore_roundtrip manifest_index_backup_hit unicode_paths remote_inject bridge_decide depotcache_publisher bridge_correlate bridge_bounded mrc_parse mrc_cache_lifecycle mrc_cache_retry_escalation mrc_fetch_async_roundtrip uninstall_cleanup_roundtrip)
     add_test(NAME wire_${case} COMMAND wire_contract_tests ${case})
     set_tests_properties(wire_${case} PROPERTIES TIMEOUT 30)
 endforeach()

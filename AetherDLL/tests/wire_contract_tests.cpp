@@ -7,6 +7,7 @@
 #include "hooks/wire/BackupIo.h"
 #include "hooks/wire/ManifestBridgePolicy.h"
 #include "hooks/wire/ManifestRestore.h"
+#include "hooks/wire/UninstallCleanup.h"
 #include "network/DepotCachePublisher.h"
 #include "network/HubcapQuota.h"
 #include "network/ManifestFetch.h"
@@ -608,6 +609,75 @@ void UnicodePaths() {
     CHECK(!ac::winfile::Exists(copied));
 }
 
+void UninstallCleanupRoundtrip() {
+    const fs::path root =
+        fs::temp_directory_path() /
+        ("aether-wire-cleanup-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Guard {
+        fs::path p;
+        ~Guard() {
+            std::error_code ec;
+            fs::remove_all(p, ec);
+        }
+    } guard{root};
+
+    const fs::path lib1 = root / "Steam" / "steamapps";
+    const fs::path lib2 = root / "D_Lib" / "steamapps";
+    const fs::path gameDir = lib2 / "common" / "How to Fish";
+    const fs::path nested = gameDir / "How to Fish";
+    const fs::path sharedDir = lib1 / "common" / "SharedDir";
+    fs::create_directories(nested);
+    fs::create_directories(sharedDir);
+    {
+        std::ofstream f(nested / "OnlineFix.ini", std::ios::binary);
+        f << "[Main]\nRealAppId=4001890\nFakeAppId=480\n";
+    }
+    {
+        std::ofstream f(nested / "OnlineFix64.dll", std::ios::binary);
+        f << "0123456789";
+    }
+    {
+        std::ofstream f(sharedDir / "game.exe", std::ios::binary);
+        f << "bin";
+    }
+    {
+        std::ofstream f(lib2 / "appmanifest_4001890.acf", std::ios::binary);
+        f << "\"AppState\"\n{\n\t\"appid\"\t\t\"4001890\"\n\t\"installdir\"\t\t\"How to Fish\"\n}\n";
+    }
+    {
+        std::ofstream f(lib1 / "appmanifest_999.acf", std::ios::binary);
+        f << "\"AppState\"\n{\n\t\"appid\"\t\t\"999\"\n\t\"installdir\"\t\t\"SharedDir\"\n}\n";
+    }
+
+    const std::vector<std::string> libs = {ac::strings::Narrow(lib1.wstring()), ac::strings::Narrow(lib2.wstring())};
+    const std::vector<ac::cleanup::policy::InstalledLocation> candidates = {
+        {ac::strings::Narrow(lib2.wstring()), "How to Fish"},
+    };
+
+    // 1. ACF still present (atomic rewrite): must skip and preserve folder.
+    const auto whileInstalled = ac::hooks::UninstallCleanup::CleanupAppNowForTest(4001890u, libs, candidates);
+    CHECK(whileInstalled.removedDirs == 0);
+    CHECK(whileInstalled.skipped == 1);
+    CHECK(fs::exists(gameDir));
+
+    // 2. ACF removed: leftover nested OFME directory is deleted completely.
+    fs::remove(lib2 / "appmanifest_4001890.acf");
+    const auto afterUninstall = ac::hooks::UninstallCleanup::CleanupAppNowForTest(4001890u, libs, candidates);
+    CHECK(afterUninstall.removedDirs == 1);
+    CHECK(afterUninstall.removedFiles == 2);
+    CHECK(afterUninstall.errors == 0);
+    CHECK(!fs::exists(gameDir));
+
+    // 3. Another active ACF owns SharedDir: refused even when target ACF is absent.
+    const std::vector<ac::cleanup::policy::InstalledLocation> sharedCandidates = {
+        {ac::strings::Narrow(lib1.wstring()), "SharedDir"},
+    };
+    const auto sharedResult = ac::hooks::UninstallCleanup::CleanupAppNowForTest(4001890u, libs, sharedCandidates);
+    CHECK(sharedResult.removedDirs == 0);
+    CHECK(sharedResult.skipped == 1);
+    CHECK(fs::exists(sharedDir));
+}
+
 int main(int argc, char** argv) {
     using Case = std::pair<const char*, void (*)()>;
     const Case cases[] = {
@@ -635,6 +705,7 @@ int main(int argc, char** argv) {
         {"mrc_cache_lifecycle", MrcCacheLifecycle},
         {"mrc_cache_retry_escalation", MrcCacheRetryEscalation},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
+        {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
     try {
         if (argc == 1) { // run-all mode (ctest registers each case separately)

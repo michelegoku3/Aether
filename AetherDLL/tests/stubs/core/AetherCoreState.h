@@ -10,6 +10,7 @@
 
 #include "core/Settings.h"
 #include "core/SteamTypes.h"
+#include "core/UninstallCleanupPolicy.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
 namespace ac {
@@ -59,6 +60,13 @@ struct AetherCoreState {
     std::string steamInstallPath;
     std::string luaDir;
     std::string deskDataDir;
+    std::atomic<bool> shuttingDown{false};
+    struct UninstallCleanupState {
+        mutable std::mutex mutex;
+        std::unordered_map<steam::AppId, std::vector<ac::cleanup::policy::InstalledLocation>> installedByApp;
+        std::unordered_map<steam::AppId, std::uint64_t> generationByApp;
+    };
+    UninstallCleanupState uninstallCleanup;
     struct TestAchievements {
         hooks::DonorPool::SharedState donor;
         hooks::wire::donorprobe::State probe;

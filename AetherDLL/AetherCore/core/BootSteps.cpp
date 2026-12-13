@@ -28,6 +28,7 @@
 #include "hooks/wire/AchievementModule.h"
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/ManifestRestore.h"
+#include "hooks/wire/UninstallCleanup.h"
 #include "inject/SteamclientAttach.h"
 #include "inject/SteamuiAttach.h"
 #include "scripting/DirWatch.h"
@@ -330,6 +331,7 @@ void StartSafetyNetsStage() {
     //      [manifest_cache] restore_on_startup is false.
     //      Depends on: aethercore dir (desk_path.cfg) + steamInstallPath.
     ac::hooks::ManifestRestore::RestoreMissingManifestsAtStartup();
+    ac::hooks::UninstallCleanup::IndexInstalledAcfs();
 
     // 10c. InstalledDepots repair: an ACF that names a manifest GID with no
     //      local file makes every download die with `Access Denied` (Steam

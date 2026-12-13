@@ -17,3 +17,8 @@ void NotifyLicenseChanged() {}
 namespace ac::script {
 void ParseFile(const std::string&) {}
 } // namespace ac::script
+
+namespace ac::luadata {
+bool HasDepot(steam::AppId) { return false; }
+bool IsConfigured(steam::AppId) { return false; }
+} // namespace ac::luadata
