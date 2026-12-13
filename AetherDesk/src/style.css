@@ -1728,6 +1728,37 @@ body {
   line-height: 1.4;
 }
 
+.settings-provider-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-provider-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-control);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.settings-provider-link-btn:hover {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+  background: var(--bg-control-hover);
+}
+
 /* Provider key panels: label with a right-aligned badge (usage count, daily
    limit), so the three panels share one header rhythm. */
 .settings-provider-head {

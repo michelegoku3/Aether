@@ -1,6 +1,17 @@
 import React from 'react';
-import { EyeIcon, EyeOffIcon } from '../../ui/icons';
+import { invoke } from '@tauri-apps/api/core';
+import { ExternalLinkIcon, EyeIcon, EyeOffIcon } from '../../ui/icons';
+import { toast } from '../../ui/toastStore';
+import { toErrorMessage } from '../../util/errors';
 import type { LuaToolsAuthStatus, LuaToolsUsage } from './types';
+
+type ProviderSiteId = 'hubcap' | 'ryuu' | 'depotbox' | 'luatools';
+
+const openProviderSite = (site: ProviderSiteId) => {
+  void invoke('open_provider_site', { site }).catch((err: unknown) => {
+    toast.show(`Could not open website: ${toErrorMessage(err)}`, 'error');
+  });
+};
 
 interface SettingsProvidersSectionProps {
   hubcapUsage: { usage: number; limit: number; hasKey: boolean; active: boolean | null; reason?: string };
@@ -57,7 +68,18 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
     <div className="settings-group settings-providers">
       {/* Hubcap API Key Section */}
       <div className="settings-group">
-        <label className="settings-label">Hubcap API Key</label>
+        <div className="settings-provider-label-row">
+          <label className="settings-label">Hubcap API Key</label>
+          <button
+            type="button"
+            className="settings-provider-link-btn"
+            title="Open hubcapmanifest.com"
+            onClick={() => openProviderSite('hubcap')}
+          >
+            <span>Website</span>
+            <ExternalLinkIcon size={12} />
+          </button>
+        </div>
         <div className="settings-provider-head">
           <p className="settings-desc">
             Enter your hubcapmanifest.com API key to unlock database lookups and downloads.
@@ -95,7 +117,18 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
 
       {/* Ryuu API Key Section */}
       <div className="settings-group">
-        <label className="settings-label">Ryuu API Key</label>
+        <div className="settings-provider-label-row">
+          <label className="settings-label">Ryuu API Key</label>
+          <button
+            type="button"
+            className="settings-provider-link-btn"
+            title="Open generator.ryuu.lol"
+            onClick={() => openProviderSite('ryuu')}
+          >
+            <span>Website</span>
+            <ExternalLinkIcon size={12} />
+          </button>
+        </div>
         <div className="settings-provider-head">
           <p className="settings-desc">Enter your generator.ryuu.lol API key to unlock downloads via Ryuu.</p>
           {ryuuKey.trim() !== '' && <span className="settings-provider-badge">50/day</span>}
@@ -124,7 +157,18 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
 
       {/* DepotBox Source Toggle & API Key Section */}
       <div className="settings-group">
-        <label className="settings-label">DepotBox</label>
+        <div className="settings-provider-label-row">
+          <label className="settings-label">DepotBox</label>
+          <button
+            type="button"
+            className="settings-provider-link-btn"
+            title="Open depotbox.lol"
+            onClick={() => openProviderSite('depotbox')}
+          >
+            <span>Website</span>
+            <ExternalLinkIcon size={12} />
+          </button>
+        </div>
         <div
           className="settings-toggle-row settings-toggle-row--flush"
           title="Show DepotBox as a download source in the Store (requires a paid depotbox.lol API key)"
@@ -171,7 +215,18 @@ export const SettingsProvidersSection: React.FC<SettingsProvidersSectionProps> =
 
       {/* LuaTools account */}
       <div className="settings-group">
-        <label className="settings-label">LuaTools Account</label>
+        <div className="settings-provider-label-row">
+          <label className="settings-label">LuaTools Account</label>
+          <button
+            type="button"
+            className="settings-provider-link-btn"
+            title="Open lua.tools"
+            onClick={() => openProviderSite('luatools')}
+          >
+            <span>Website</span>
+            <ExternalLinkIcon size={12} />
+          </button>
+        </div>
         <div className="settings-provider-head">
           <p className="settings-desc">
             Log in to your lua.tools account to download from its available manifest sources.
