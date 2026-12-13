@@ -22,6 +22,7 @@
 #include "core/StructGuard.h"
 #include "core/Workers.h"
 #include "credentials/CredentialStore.h"
+#include "diagnostics/StatusWriter.h"
 #include "family/FamilyLenders.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/license/LicenseDispatchPolicy.h"
@@ -510,10 +511,14 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
 }
 
 bool h_CheckAppOwnership(void* self, AppId app, AppOwnership* out) {
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::CheckAppOwnership);
     bool result = false;
     {
         LicenseManager::SteamLicenseCallScope guard;
         result = CheckAppOwnershipImpl(self, app, out);
+    }
+    if (result) {
+        g_state.hookTelemetry.RecordEffective(telemetry::HookId::CheckAppOwnership);
     }
     LicenseManager::TryDrainOnSteamThread();
     return result;
@@ -635,11 +640,21 @@ bool h_SendCallbackToPipe(void* engine, HSteamPipe pipe, HSteamUser user, int cb
     //   UserStatsStored_t::m_nGameID
     //   UserAchievementStored_t::m_nGameID
     //   UserAchievementIconFetched_t::m_nGameID
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::SendCallbackToPipe);
+    if (const char* reason = telemetry::ValidateAchievementCallbackArgs(cb, data, size)) {
+        AC_LOG_WARN_ONCE("ABI", "SendCallbackToPipe: unexpected achievement callback payload (%s; cb=%d size=%d).",
+                         reason, cb, size);
+        g_state.hookTelemetry.RecordAnomaly(telemetry::HookId::SendCallbackToPipe, reason);
+        diag::Record("abi_anomaly", std::string("SendCallbackToPipe: ") + reason);
+        status::Write();
+    }
+
     const AppId realApp = presence::SpoofedRealAppId();
     if (realApp != 0 && realApp != constants::kSpacewarAppId && constants::achievement_cb::IsAchievementCallback(cb) &&
         data && size >= static_cast<int>(sizeof(std::uint64_t))) {
         auto* pGameId = static_cast<std::uint64_t*>(data);
         if ((*pGameId & constants::kGameIdAppIdMask) == realApp) {
+            g_state.hookTelemetry.RecordEffective(telemetry::HookId::SendCallbackToPipe);
             // First delivery: real app id (overlay toast/panel consumer).
             const bool firstOk = o_SendCallbackToPipe(engine, pipe, user, cb, data, size);
 

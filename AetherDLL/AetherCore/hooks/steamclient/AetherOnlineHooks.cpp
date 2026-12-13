@@ -13,6 +13,7 @@
 #include "core/HookManager.h"
 #include "core/Logger.h"
 #include "core/SteamTypes.h"
+#include "diagnostics/StatusWriter.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/aetheronline/SpawnEnvPatch.h"
 #include "hooks/ipc/SteamCapture.h"
@@ -473,6 +474,13 @@ static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, pres
 std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, const char* workDir,
                             std::uint64_t* gameId, const void* a6, std::uint32_t a7, std::uint32_t a8,
                             std::int32_t launchSource, std::uint32_t a10, std::uint32_t* outPid) {
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::SpawnProcess);
+    if (const char* reason = telemetry::ValidateSpawnProcessArgs(exe, gameId)) {
+        AC_LOG_WARN_ONCE("ABI", "SpawnProcess: unexpected args (%s) — check hook signature.", reason);
+        g_state.hookTelemetry.RecordAnomaly(telemetry::HookId::SpawnProcess, reason);
+        diag::Record("abi_anomaly", std::string("SpawnProcess: ") + reason);
+        status::Write();
+    }
     // Thin orchestrator; the logic lives in the helpers above
     // (ResolveLaunchDecision / PrepareChildCommandLine / ApplyLaunchMask).
     std::string childCmdStorage;
@@ -511,6 +519,9 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
 
         presence::SessionSnapshot session;
         ApplyLaunchMask(d, gameId, session);
+        if (session.spoofedRealAppId != 0 || session.showOnlineAppId != 0) {
+            g_state.hookTelemetry.RecordEffective(telemetry::HookId::SpawnProcess);
+        }
         // Single atomic publication of every field: readers can never observe
         // intermediate states.
         presence::Publish(session);
@@ -519,6 +530,7 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
 }
 
 AppId h_GetAppIDForCurrentPipe(void* engine) {
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::GetAppIDForCurrentPipe);
     void* prev = nullptr;
     if (g_state.steamEngine.compare_exchange_strong(prev, engine)) {
         AC_LOG_INFO(kModule, "Captured steamEngine pointer 0x%p.", engine);
@@ -549,6 +561,7 @@ AppId h_GetAppIDForCurrentPipe(void* engine) {
         if (realAppId != 0 && realAppId != constants::kSpacewarAppId && appId == constants::kSpacewarAppId) {
             // Hot path: the game calls GetAppIDForCurrentPipe constantly;
             // one line per game session is enough (DEBUG_ONCE).
+            g_state.hookTelemetry.RecordEffective(telemetry::HookId::GetAppIDForCurrentPipe);
             AC_LOG_DEBUG_ONCE(kModule, "GetAppIDForCurrentPipe: stats-scope override %u -> %u.", appId, realAppId);
             return realAppId;
         }
@@ -572,10 +585,25 @@ BuildSpawnEnvBlock_t o_BuildSpawnEnvBlock = nullptr;
 
 std::int64_t h_BuildSpawnEnvBlock(void* pThis, presence::SpawnEnvParams* params, void* env, void* a4, char* outBool1,
                                   char* outBool2) {
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::BuildSpawnEnvBlock);
     const AppId realAppId = presence::SpoofedRealAppId();
 
+    if (const char* reason = telemetry::ValidateBuildSpawnEnvParams(params, realAppId)) {
+        const auto gameId = params ? static_cast<unsigned long long>(params->gameId) : 0ull;
+        const auto overlayId = params ? static_cast<unsigned long long>(params->overlayGameId) : 0ull;
+        AC_LOG_WARN_ONCE("ABI",
+                         "BuildSpawnEnvBlock: unexpected params layout (%s; real=%u game=%llu overlay=%llu) — "
+                         "check hook signature/struct offsets.",
+                         reason, realAppId, gameId, overlayId);
+        g_state.hookTelemetry.RecordAnomaly(telemetry::HookId::BuildSpawnEnvBlock, reason);
+        diag::Record("abi_anomaly", std::string("BuildSpawnEnvBlock: ") + reason);
+        status::Write();
+    }
+
     if (presence::PatchSpawnEnvOverlay(params, realAppId)) {
+        g_state.hookTelemetry.RecordEffective(telemetry::HookId::BuildSpawnEnvBlock);
         AC_LOG_INFO(kModule, "BuildSpawnEnvBlock: overlay %u -> %u.", constants::kSpacewarAppId, realAppId);
+        status::Write();
     } else if (realAppId != 0 && params) {
         const AppId overlayAppId = static_cast<AppId>(params->overlayGameId & constants::kGameIdAppIdMask);
         AC_LOG_DEBUG(kModule, "BuildSpawnEnvBlock: skipped overlay=%u (real=%u, game=%llu).", overlayAppId, realAppId,

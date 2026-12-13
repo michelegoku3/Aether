@@ -134,6 +134,9 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.UInt64("abi_struct_rejects", abi::guard::RejectionCount());
     w.SizeT("abi_table_fields_checked", abi::guard::TableFieldsChecked());
     w.Bool("abi_layout_contradicted", abi::guard::LayoutContradicted());
+    const auto hookTelemetry = g_state.hookTelemetry.Snapshot();
+    w.UInt64("abi_anomaly_count", hookTelemetry.totalAnomalies);
+    w.Str("abi_last_anomaly", hookTelemetry.lastAnomaly);
     std::size_t benignMisses = 0;
     for (const auto& m : missed) {
         if (IsBenignMiss(m.reason))
@@ -330,6 +333,14 @@ static void WriteSnapshot(std::uint64_t requests) {
         missedTexts.push_back(MissedHookText(m.name, m.reason, m.detail));
     }
     w.StrArray("hooks_missed_list", missedTexts);
+
+    w.ObjectArray("hooks_runtime");
+    for (const auto& entry : hookTelemetry.hooks) {
+        w.RawObject("{\"hook\": \"" + jsonw::Escape(entry.name) + "\", \"calls\": " + std::to_string(entry.calls) +
+                    ", \"effective\": " + std::to_string(entry.effective) +
+                    ", \"anomalies\": " + std::to_string(entry.anomalies) + "}");
+    }
+    w.ArrayEnd();
 
     w.ObjectArray("diagnostics");
     for (const auto& d : diagnostics) {

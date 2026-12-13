@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
         {"uninstall_cleanup", UninstallCleanupPolicyTest},
         {"presence_session", PresenceSessionTest},
         {"invite_rewriter", InviteRewriterTest},
+        {"hook_telemetry", HookTelemetryTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

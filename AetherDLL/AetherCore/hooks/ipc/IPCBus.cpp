@@ -91,6 +91,7 @@ struct StatsScopeGuard {
 
 bool h_IPCProcessMessage(void* server, steam::HSteamPipe hSteamPipe, steam::CUtlBuffer* pRead,
                          steam::CUtlBuffer* pWrite) {
+    g_state.hookTelemetry.RecordCall(telemetry::HookId::IPCProcessMessage);
     const IpcHandlerEntry* entry = nullptr;
     // Owns the dispatch-table snapshot entry points into: a concurrent
     // RegisterIpcHandlers swap must not destroy the map mid-dispatch.

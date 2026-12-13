@@ -15,6 +15,7 @@
 #include "core/Settings.h"
 #include "core/SteamTypes.h"
 #include "core/UninstallCleanupPolicy.h"
+#include "diagnostics/HookTelemetry.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/license/LicenseDispatchPolicy.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
@@ -518,6 +519,9 @@ struct AetherCoreState {
     // ---- Hook manager ------------------------------------------------------
     // Centralised hook registry (single process-wide instance).
     HookManager hookManager;
+
+    // ---- Hook runtime telemetry & ABI canaries -----------------------------
+    telemetry::State hookTelemetry;
 };
 
 // The single shared instance.

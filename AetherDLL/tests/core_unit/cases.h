@@ -142,3 +142,4 @@ void UninstallCleanupPolicyTest();
 void PresenceSessionTest();
 void InviteRewriterTest();
 void GamesPlayedOrderTest();
+void HookTelemetryTest();
