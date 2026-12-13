@@ -11,6 +11,8 @@ export interface ModalShellProps {
   closeOnOverlayClick?: boolean;
   /** Allow dismissing with Escape. */
   closeOnEscape?: boolean;
+  /** Hide the header × button (e.g. mandatory single-action prompts). */
+  hideCloseButton?: boolean;
   /** Extra class names for the container (size variants, etc.). */
   containerClassName?: string;
   /** Optional extra class on the body section. */
@@ -29,6 +31,7 @@ export const ModalShell = ({
   closeDisabled = false,
   closeOnOverlayClick = true,
   closeOnEscape = true,
+  hideCloseButton = false,
   containerClassName = '',
   bodyClassName = '',
   children,
@@ -66,16 +69,18 @@ export const ModalShell = ({
       >
         <div className="modal-header">
           <span className="modal-title">{title}</span>
-          <button
-            type="button"
-            className="modal-close-btn"
-            onClick={requestClose}
-            disabled={closeDisabled}
-            aria-label="Close"
-            title="Close"
-          >
-            &times;
-          </button>
+          {!hideCloseButton && (
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={requestClose}
+              disabled={closeDisabled}
+              aria-label="Close"
+              title="Close"
+            >
+              &times;
+            </button>
+          )}
         </div>
 
         <div className="modal-separator" />

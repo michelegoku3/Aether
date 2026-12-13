@@ -145,9 +145,7 @@ export default function App() {
           />
         )}
 
-        {navigation.showSteamPathWarning && (
-          <SteamPathWarningModal onGoToSettings={navigation.goToSettings} onClose={navigation.closeSteamPathWarning} />
-        )}
+        {navigation.showSteamPathWarning && <SteamPathWarningModal onGoToSettings={navigation.goToSettings} />}
 
         {showBackupNotice && <BackupNoticeModal onClose={() => setShowBackupNotice(false)} />}
 

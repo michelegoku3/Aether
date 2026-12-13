@@ -3,8 +3,6 @@ import { ModalShell } from '../ui/ModalShell';
 export interface SteamPathWarningModalProps {
   /** User pressed "Go to Settings" — caller switches tab and closes. */
   onGoToSettings: () => void;
-  /** X / Escape / overlay / "Later" — dismiss without changing anything. */
-  onClose: () => void;
 }
 
 /**
@@ -14,10 +12,14 @@ export interface SteamPathWarningModalProps {
  * save) without a valid stored Steam path. It reappears until a valid path is
  * configured, because every Steam-dependent feature needs it.
  */
-export const SteamPathWarningModal = ({ onGoToSettings, onClose }: SteamPathWarningModalProps) => (
+export const SteamPathWarningModal = ({ onGoToSettings }: SteamPathWarningModalProps) => (
   <ModalShell
     title="Steam path not found"
-    onClose={onClose}
+    onClose={onGoToSettings}
+    closeDisabled={true}
+    closeOnOverlayClick={false}
+    closeOnEscape={false}
+    hideCloseButton={true}
     containerClassName="uninstall-modal"
     bodyClassName="uninstall-modal-body"
   >
@@ -30,11 +32,8 @@ export const SteamPathWarningModal = ({ onGoToSettings, onClose }: SteamPathWarn
     </p>
 
     <div className="uninstall-modal-actions">
-      <button type="button" className="uninstall-btn uninstall-btn-primary" onClick={onGoToSettings}>
+      <button type="button" className="uninstall-btn uninstall-btn-primary" onClick={onGoToSettings} autoFocus>
         Go to Settings
-      </button>
-      <button type="button" className="uninstall-btn uninstall-btn-secondary" onClick={onClose}>
-        Later
       </button>
     </div>
   </ModalShell>

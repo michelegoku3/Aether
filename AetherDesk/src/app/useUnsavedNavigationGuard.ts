@@ -95,7 +95,6 @@ export function useUnsavedNavigationGuard() {
   }, []);
 
   const openSteamPathWarning = useCallback(() => setShowSteamPathWarning(true), []);
-  const closeSteamPathWarning = useCallback(() => setShowSteamPathWarning(false), []);
   const goToSettings = useCallback(() => {
     setShowSteamPathWarning(false);
     setActiveTab('settings');
@@ -111,7 +110,6 @@ export function useUnsavedNavigationGuard() {
     warnIfSteamPathMissing,
     beginPendingClose,
     openSteamPathWarning,
-    closeSteamPathWarning,
     goToSettings,
     saveUnsaved,
     discardUnsaved,
