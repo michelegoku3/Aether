@@ -17,6 +17,7 @@
 #include "core/HookManager.h"
 #include "core/Logger.h"
 #include "core/NetPacketAbi.h"
+#include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/license/LicenseManager.h"
 #include "hooks/wire/AccessTokenModule.h"
 #include "hooks/wire/AchievementModule.h"
@@ -24,6 +25,7 @@
 #include "hooks/wire/EticketModule.h"
 #include "hooks/wire/FrameOrigin.h"
 #include "hooks/wire/GamesPlayedModule.h"
+#include "hooks/wire/InviteRewriter.h"
 #include "hooks/wire/ManifestBridge.h"
 #include "hooks/wire/PersonaInject.h"
 #include "hooks/wire/SendOriginPolicy.h"
@@ -124,6 +126,38 @@ std::int32_t DispatchSend(const WireFrame& f) {
         return AchievementModule::HandleSendClientGetUserStats(f, t_scratchBody.data(), kWireMaxBodyBytes);
     case emsg::kClientStoreUserStats2:
         return AchievementModule::HandleSendStoreUserStats2(f, t_scratchBody.data(), kWireMaxBodyBytes);
+    case invite::kClientMMSInviteToLobby: {
+        const steam::AppId real = presence::SpoofedRealAppId();
+        if (real != 0 && real != constants::kSpacewarAppId) {
+            AC_LOG_DEBUG(kModule, "Outbound MMSInviteToLobby (eMsg=%u, bodyLen=%u, spoofed_real=%u).", f.eMsg,
+                         f.bodyLen, real);
+            std::vector<std::uint8_t> rewritten;
+            if (invite::RewriteVarintAppIdInProto(f.body, f.bodyLen, 1u, real, rewritten) &&
+                rewritten.size() <= kWireMaxBodyBytes) {
+                std::memcpy(t_scratchBody.data(), rewritten.data(), rewritten.size());
+                AC_LOG_INFO(kModule, "Remapped outbound MMSInviteToLobby app_id %u -> %u.", real,
+                            constants::kSpacewarAppId);
+                return static_cast<std::int32_t>(rewritten.size());
+            }
+        }
+        return kNoChange;
+    }
+    case invite::kClientFriendMsg: {
+        const steam::AppId real = presence::SpoofedRealAppId();
+        if (real != 0 && real != constants::kSpacewarAppId) {
+            AC_LOG_DEBUG(kModule, "Outbound ClientFriendMsg (eMsg=%u, bodyLen=%u, spoofed_real=%u).", f.eMsg, f.bodyLen,
+                         real);
+            std::vector<std::uint8_t> rewritten;
+            if (invite::RewriteInviteStringsInProto(f.body, f.bodyLen, real, rewritten) &&
+                rewritten.size() <= kWireMaxBodyBytes) {
+                std::memcpy(t_scratchBody.data(), rewritten.data(), rewritten.size());
+                AC_LOG_INFO(kModule, "Remapped outbound ClientFriendMsg invite %u -> %u.", real,
+                            constants::kSpacewarAppId);
+                return static_cast<std::int32_t>(rewritten.size());
+            }
+        }
+        return kNoChange;
+    }
     case emsg::kServiceMethodCallFromClient:
     // Newer Steam builds (observed on build 1788652215) send the same
     // service calls with eMsg 146: without this case the stats
@@ -151,6 +185,19 @@ std::int32_t DispatchSend(const WireFrame& f) {
                 if (req.hasSource)
                     ac::achieve::OnSendUser(req.source, f.body, f.bodyLen);
                 return kNoChange;
+            }
+            const steam::AppId spoofReal = presence::SpoofedRealAppId();
+            if (spoofReal != 0 && spoofReal != constants::kSpacewarAppId && invite::IsInviteServiceName(req.name)) {
+                AC_LOG_DEBUG(kModule, "Outbound invite/lobby service call '%s' (eMsg=%u, bodyLen=%u, spoofed_real=%u).",
+                             req.name.c_str(), f.eMsg, f.bodyLen, spoofReal);
+                std::vector<std::uint8_t> rewritten;
+                if (invite::RewriteInviteStringsInProto(f.body, f.bodyLen, spoofReal, rewritten) &&
+                    rewritten.size() <= kWireMaxBodyBytes) {
+                    std::memcpy(t_scratchBody.data(), rewritten.data(), rewritten.size());
+                    AC_LOG_INFO(kModule, "Remapped outbound '%s' invite %u -> %u.", req.name.c_str(), spoofReal,
+                                constants::kSpacewarAppId);
+                    return static_cast<std::int32_t>(rewritten.size());
+                }
             }
         }
         return kNoChange;

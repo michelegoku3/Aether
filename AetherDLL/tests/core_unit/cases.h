@@ -140,4 +140,5 @@ void RetiredDepotKeysTest();
 void RetiredDepotKeysCodecTest();
 void UninstallCleanupPolicyTest();
 void PresenceSessionTest();
+void InviteRewriterTest();
 void GamesPlayedOrderTest();
