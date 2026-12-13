@@ -33,25 +33,12 @@ export const CACHE_CLEARED_EVENT = 'cache://cleared';
 export const STEAM_RUNTIME_EVENT = 'steam://runtime-state';
 
 /**
- * Emitted by `commands/versioning.rs` while a build is being applied (step
- * 5→95). Payload uses camelCase (serde rename_all = "camelCase").
- */
-export const VERSIONING_PROGRESS_EVENT = 'versioning://progress';
-
-export interface VersioningProgress {
-  appId: number;
-  buildId: number;
-  step: number; // 0..100
-  message: string;
-}
-
-/**
  * Emitted by `application/acquisition/registry.rs` on every state machine
  * transition for Store downloads, version switches, and manifest repairs.
  */
 export const ACQUISITION_STATE_EVENT = 'acquisition://state';
 
-export type AcquisitionKind = 'store-latest' | 'store-specific' | 'version-manual' | 'version-auto' | 'manifest-repair';
+export type AcquisitionKind = 'store-latest' | 'store-specific' | 'version-manual' | 'manifest-repair';
 
 export type AcquisitionProvider = 'hubcap' | 'luatools' | 'ryuu' | 'depotbox';
 

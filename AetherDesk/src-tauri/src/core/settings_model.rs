@@ -155,11 +155,6 @@ pub struct AppSettings {
     /// opening the Store on the previous criterion forever.
     #[serde(default)]
     pub store_front_latest_migrated: bool,
-    /// Depotbox build-details access token. Empty = use the built-in default
-    /// (the service key shipped by SFF). Override when SFF rotates its key;
-    /// the `AETHERDESK_BUILD_TOKEN` environment variable takes precedence.
-    #[serde(default)]
-    pub build_details_token: String,
 }
 
 /// Health of a settings load, for UI banners. Serialized camelCase for IPC.
@@ -329,7 +324,6 @@ impl Default for AppSettings {
             achievements_save_warning_dismissed: false,
             download_updates_default_off_migrated: false,
             store_front_latest_migrated: false,
-            build_details_token: String::new(),
         }
     }
 }
@@ -376,7 +370,6 @@ mod tests {
             "achievements_save_warning_dismissed",
             "download_updates_default_off_migrated",
             "store_front_latest_migrated",
-            "build_details_token",
         ];
 
         let json =
@@ -390,6 +383,13 @@ mod tests {
             .collect();
 
         assert_eq!(keys, EXPECTED);
+    }
+
+    #[test]
+    fn legacy_build_details_token_is_ignored_on_load() {
+        let raw = r#"{"steam_path":"C:/Steam","build_details_token":"legacy-tok"}"#;
+        let parsed: AppSettings = serde_json::from_str(raw).expect("legacy settings deserialize");
+        assert_eq!(parsed.steam_path, "C:/Steam");
     }
 
     #[test]

@@ -22,7 +22,6 @@ mod steamless;
 mod store;
 mod updater;
 mod util;
-mod versioning;
 
 #[cfg(test)]
 mod tests;
@@ -237,7 +236,6 @@ fn main() {
             commands::local::pick_local_folder,
             commands::local::install_local_game,
             commands::local::install_bulk_local,
-            commands::local::list_lua_history,
             commands::antivirus::get_antivirus_exclusion_done,
             commands::antivirus::acknowledge_antivirus_exclusion,
             commands::antivirus::apply_antivirus_exclusion,
@@ -268,7 +266,6 @@ fn main() {
             commands::library::get_library_change_revision,
             commands::library::warm_library_game_cache,
             commands::library::open_steamdb_depots,
-            commands::library::open_steamdb_patchnotes,
             commands::home_links::open_home_resource,
             commands::home_links::open_provider_site,
             commands::game_info::get_game_info,
@@ -332,11 +329,6 @@ fn main() {
             commands::logs::export_logs_bundle,
             commands::logs::export_log_source,
             commands::logs::set_session_log_level,
-            commands::versioning::get_game_builds,
-            commands::versioning::get_saved_builds,
-            commands::versioning::save_build,
-            commands::versioning::remove_saved_build,
-            commands::versioning::apply_game_version,
             commands::window::force_close_window,
         ])
         .run(tauri::generate_context!())

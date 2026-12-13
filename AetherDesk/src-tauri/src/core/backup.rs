@@ -388,8 +388,6 @@ fn collect_relative_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Res
 // version stays available (intended backup behavior).
 // The function is pure blocking I/O: wrap it in spawn_blocking.
 
-use sha2::{Digest, Sha256};
-
 pub const LUA_HISTORY_SUBDIR: &str = "history";
 
 /// Outcome of writing a lua version into the backup.
@@ -414,16 +412,6 @@ pub struct LuaSyncReport {
     pub manifests_unchanged: usize,
     pub manifests_missing: usize,
     pub manifest_errors: usize,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Millisecond-precision timestamp so two archives within the same second
@@ -525,15 +513,6 @@ impl GameBackup {
     }
 }
 
-/// One entry of an app's archived lua version history.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct LuaHistoryEntry {
-    pub file_name: String,
-    pub path: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-}
-
 /// Syncs lua backups by reading `steam_path\config\stplug-in`.
 /// Blocking: call inside `spawn_blocking` (see main.rs).
 pub fn sync_lua_backups_from_stplug_in(steam_path: &Path) -> LuaSyncReport {
@@ -626,50 +605,6 @@ pub fn sync_lua_backups_from_stplug_in(steam_path: &Path) -> LuaSyncReport {
     }
 
     report
-}
-
-/// Lists the archived lua version history for an app (the "all builds" view in
-/// Change Version). Also includes the current backup as the first entry when
-/// present.
-pub fn list_lua_history(app_id: u32) -> Result<Vec<LuaHistoryEntry>, String> {
-    let backup = GameBackup::for_app(app_id)?;
-    let mut out = Vec::new();
-
-    let current = backup.lua_dir().join(format!("{app_id}.lua"));
-    if let Ok(bytes) = fs::read(&current) {
-        out.push(LuaHistoryEntry {
-            file_name: "original".to_string(),
-            path: current.display().to_string(),
-            size_bytes: bytes.len() as u64,
-            sha256: sha256_hex(&bytes),
-        });
-    }
-
-    let history_dir = backup.lua_dir().join(LUA_HISTORY_SUBDIR);
-    if history_dir.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&history_dir)
-            .map_err(|e| format!("Failed to read {}: {}", history_dir.display(), e))?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("lua"))
-            .collect();
-        entries.sort(); // name = <app_id>-<millis>: chronological order
-        for path in entries {
-            if let Ok(bytes) = fs::read(&path) {
-                out.push(LuaHistoryEntry {
-                    file_name: path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("?")
-                        .to_string(),
-                    path: path.display().to_string(),
-                    size_bytes: bytes.len() as u64,
-                    sha256: sha256_hex(&bytes),
-                });
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

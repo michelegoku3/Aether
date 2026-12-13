@@ -11,7 +11,6 @@ pub enum AcquisitionKind {
     StoreLatest,
     StoreSpecific,
     VersionManual,
-    VersionAuto,
     ManifestRepair,
 }
 

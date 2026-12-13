@@ -153,17 +153,6 @@ impl LuaManifestPins {
         document::editor_rows_from_content(content)
     }
 
-    pub fn depot_ids_from_file(&self) -> Result<Vec<u32>, String> {
-        let content = self.read_lua()?;
-        let mut depot_ids: Vec<u32> = Self::rows_from_content(&content)
-            .into_iter()
-            .map(|row| row.app_id)
-            .collect();
-        depot_ids.sort_unstable();
-        depot_ids.dedup();
-        Ok(depot_ids)
-    }
-
     pub fn updates_are_enabled(&self) -> Result<bool, String> {
         let content = self.read_lua()?;
         Ok(document::updates_are_enabled(&content))

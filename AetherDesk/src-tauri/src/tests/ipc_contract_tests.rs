@@ -857,7 +857,6 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("set_lua_game_updates_enabled", &["appId", "enabled"]),
         ("remove_lua_game_from_library", &["appId"]),
         ("apply_specific_version_edits", &["appId", "edits"]),
-        ("apply_game_version", &["appId", "buildId"]),
         ("trigger_hubcap_download", &["appId", "apiKey"]),
         ("trigger_depotbox_download", &["appId", "apiKey"]),
         ("prepare_specific_version_download", &["appId", "apiKey"]),
@@ -947,10 +946,6 @@ const DOCUMENTED_UNUSED_COMMANDS: &[(&str, &str)] = &[
     (
         "is_uco2_active",
         "replaced by inspect_foreign_online (see the comment in LibraryGameActionsModal.tsx)",
-    ),
-    (
-        "list_lua_history",
-        "Lua backup history: no UI wired to it",
     ),
     (
         "open_app_folder",

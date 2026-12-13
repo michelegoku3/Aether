@@ -162,48 +162,6 @@ pub async fn install_local_game(
         local_files.len()
     );
 
-    // Validate build-labelled loose Lua files concurrently. This is advisory:
-    // providers may offer only the closest historical snapshot, which is still
-    // useful, so mismatches become visible warnings and never reject a file.
-    let token = crate::versioning::sources::resolve_build_details_token(Some(
-        &settings.build_details_token,
-    ));
-    let mut validation_tasks = tokio::task::JoinSet::new();
-    for file in &local_files {
-        let path = PathBuf::from(file);
-        let is_lua = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.eq_ignore_ascii_case("lua"))
-            .unwrap_or(false);
-        if is_lua {
-            let task_token = token.clone();
-            validation_tasks.spawn(async move {
-                crate::versioning::lua_validation::validate_claimed_build(&path, task_token).await
-            });
-        }
-    }
-    let mut validation_warnings = Vec::new();
-    while let Some(result) = validation_tasks.join_next().await {
-        match result {
-            Ok(Ok(Some(warning))) => {
-                crate::desk_log_warn!("local", "{}", warning);
-                validation_warnings.push(warning);
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => crate::desk_log_warn!(
-                "local",
-                "Build validation unavailable; continuing without rejection: {}",
-                error
-            ),
-            Err(error) => crate::desk_log_warn!(
-                "local",
-                "Build validation task failed; continuing without rejection: {}",
-                error
-            ),
-        }
-    }
-
     crate::core::game_mutations::ensure_current_root(&app, &steam_path)?;
 
     // Archive extraction + file copies: heavy synchronous I/O -> spawn_blocking.
@@ -235,25 +193,13 @@ pub async fn install_local_game(
         );
     }
 
-    let mut msg = format!(
+    let msg = format!(
         "Local install completed: {} file(s) installed ({} lua, {} manifest). Original sources backed up in AetherData/backup/{}.",
         report.applied,
         report.lua_files,
         report.manifest_files,
         app_id
     );
-    if !validation_warnings.is_empty() {
-        msg.push(' ');
-        msg.push_str(&validation_warnings.join(" "));
-    }
 
     Ok(msg)
-}
-
-/// List every archived Lua version for a game (current backup + history/).
-#[tauri::command]
-pub async fn list_lua_history(
-    app_id: u32,
-) -> Result<Vec<crate::core::backup::LuaHistoryEntry>, String> {
-    crate::core::backup::list_lua_history(app_id)
 }
