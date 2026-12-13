@@ -927,7 +927,7 @@ describe('useSettingsController', () => {
     }
   });
 
-  it('transitions savePhase through saving and saved, blocks concurrent saves, and resets on edit', async () => {
+  it('tracks isSaving while a save is in flight and blocks concurrent saves', async () => {
     let resolveSave!: (value: AppSettings) => void;
     const pendingSave = new Promise<AppSettings>((resolve) => {
       resolveSave = resolve;
@@ -937,48 +937,28 @@ describe('useSettingsController', () => {
       save_settings: () => pendingSave,
     });
     const params = createParams();
-    const { result, unmount } = renderHook(() => useSettingsController(params));
+    const { result } = renderHook(() => useSettingsController(params));
     await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
-    expect(result.current.savePhase).toBe('idle');
+    expect(result.current.isSaving).toBe(false);
 
-    vi.useFakeTimers();
-    try {
-      let firstSavePromise!: Promise<boolean>;
-      act(() => {
-        firstSavePromise = result.current.save();
-      });
-      expect(result.current.savePhase).toBe('saving');
+    let firstSavePromise!: Promise<boolean>;
+    act(() => {
+      firstSavePromise = result.current.save();
+    });
+    expect(result.current.isSaving).toBe(true);
 
-      // Concurrent save while already saving is ignored.
-      let concurrentResult = true;
-      await act(async () => {
-        concurrentResult = await result.current.save();
-      });
-      expect(concurrentResult).toBe(false);
+    // Concurrent save while already saving is ignored.
+    let concurrentResult = true;
+    await act(async () => {
+      concurrentResult = await result.current.save();
+    });
+    expect(concurrentResult).toBe(false);
 
-      await act(async () => {
-        resolveSave(settings);
-        const ok = await firstSavePromise;
-        expect(ok).toBe(true);
-      });
-      expect(result.current.savePhase).toBe('saved');
-
-      // Editing a field clears the transient saved state immediately.
-      act(() => result.current.setField('customGameName', 'Edited'));
-      expect(result.current.savePhase).toBe('idle');
-
-      // Unmount while a saved timer is active does not throw.
-      mockInvokeCommands(commandDefaults());
-      await act(async () => {
-        expect(await result.current.save()).toBe(true);
-      });
-      expect(result.current.savePhase).toBe('saved');
-      unmount();
-      act(() => {
-        vi.advanceTimersByTime(2000);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => {
+      resolveSave(settings);
+      const ok = await firstSavePromise;
+      expect(ok).toBe(true);
+    });
+    expect(result.current.isSaving).toBe(false);
   });
 });

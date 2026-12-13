@@ -1848,50 +1848,16 @@ body {
   font-weight: 700;
   padding: 12px 28px;
   cursor: pointer;
-  transition:
-    opacity 0.2s ease,
-    transform 0.12s ease,
-    box-shadow 0.2s ease,
-    background-color 0.2s ease;
+  transition: opacity 0.2s ease;
 }
 
 .save-settings-btn:hover:not(:disabled) {
   opacity: 0.9;
 }
 
-.save-settings-btn:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.save-settings-btn:disabled,
-.save-settings-btn.is-saving {
+.save-settings-btn:disabled {
   opacity: 0.7;
   cursor: wait;
-}
-
-.save-settings-btn.is-saved {
-  box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.35);
-  animation: save-btn-pop 0.26s ease;
-}
-
-@keyframes save-btn-pop {
-  0% {
-    transform: scale(0.95);
-  }
-  55% {
-    transform: scale(1.03);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .save-settings-btn:active:not(:disabled),
-  .save-settings-btn.is-saved {
-    transform: none;
-    animation: none;
-  }
 }
 
 /* Secondary counterpart of .save-settings-btn (Reset): same geometry, control

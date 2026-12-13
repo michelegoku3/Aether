@@ -174,12 +174,8 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
         <div className="settings-separator"></div>
 
         <div className="form-actions settings-actions">
-          <button
-            type="submit"
-            className={`save-settings-btn${c.savePhase === 'saving' ? ' is-saving' : ''}${c.savePhase === 'saved' ? ' is-saved' : ''}`}
-            disabled={c.savePhase === 'saving'}
-          >
-            {c.savePhase === 'saving' ? 'Saving…' : c.savePhase === 'saved' ? 'Saved!' : 'Save Settings'}
+          <button type="submit" className="save-settings-btn" disabled={c.isSaving}>
+            {c.isSaving ? 'Saving...' : 'Save Settings'}
           </button>
           <button type="button" className="settings-secondary-btn" onClick={() => c.requestReset()}>
             Reset Settings

@@ -40,9 +40,8 @@ export function useSettingsController(params: Params) {
   const [showHubcapWarning, setShowHubcapWarning] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [isSaving, setIsSaving] = useState(false);
   const saveInFlightRef = useRef(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
   const [presenceDefaultShowOnline, setPresenceDefaultShowOnline] = useState(true);
   // Saved counterparts for switches that live outside `settings.json`: edits
@@ -196,47 +195,13 @@ export function useSettingsController(params: Params) {
     return () => window.removeEventListener('focus', onWindowFocus);
   }, [reloadSteamAccounts]);
 
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const clearSavedFeedback = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    setSavePhase((prev) => (prev === 'saved' ? 'idle' : prev));
-  }, []);
-
-  const setFieldAndClearFeedback: typeof setField = useCallback(
-    (key, value) => {
-      clearSavedFeedback();
-      setField(key, value);
-    },
-    [clearSavedFeedback, setField]
-  );
-
   const save = useCallback(async (): Promise<boolean> => {
     if (saveInFlightRef.current) return false;
-    clearSavedFeedback();
     saveInFlightRef.current = true;
-    setSavePhase('saving');
+    setIsSaving(true);
     const finishSave = (succeeded: boolean): boolean => {
       saveInFlightRef.current = false;
-      if (succeeded) {
-        setSavePhase('saved');
-        saveTimerRef.current = setTimeout(() => {
-          saveTimerRef.current = null;
-          setSavePhase('idle');
-        }, 1500);
-      } else {
-        setSavePhase('idle');
-      }
+      setIsSaving(false);
       return succeeded;
     };
     if (form.libraryBannerEnabled) {
@@ -368,7 +333,6 @@ export function useSettingsController(params: Params) {
   }, [
     appearance,
     applySettings,
-    clearSavedFeedback,
     form,
     manifestRestoreOnStartup,
     model,
@@ -485,8 +449,8 @@ export function useSettingsController(params: Params) {
 
   return {
     form,
-    setField: setFieldAndClearFeedback,
-    savePhase,
+    setField,
+    isSaving,
     showApiKey,
     setShowApiKey,
     showRyuuKey,
