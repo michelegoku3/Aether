@@ -1,5 +1,6 @@
 #include "cases.h"
 #include "hooks/aetheronline/PresenceSession.h"
+#include "hooks/aetheronline/SpawnEnvPatch.h"
 
 void PresenceSessionTest() {
     ac::presence::EndSession();
@@ -54,4 +55,32 @@ void PresenceSessionTest() {
 
     ac::presence::EndSession();
     CHECK_EQ(ac::presence::SpoofedRealAppId(), 0u);
+
+    // SpawnEnvPatch: patches overlayGameId (+0x10) from 480 -> realAppId while
+    // preserving upper CGameID bits and leaving gameId/origGameId on 480.
+    {
+        ac::presence::SpawnEnvParams params;
+        params.gameId = 480u;
+        params.origGameId = 480u;
+        params.overlayGameId = (0x0100000000000000ull) | 480u;
+
+        CHECK(ac::presence::PatchSpawnEnvOverlay(&params, 4001890u));
+        CHECK_EQ(params.gameId, 480u);
+        CHECK_EQ(params.origGameId, 480u);
+        CHECK_EQ(params.overlayGameId, (0x0100000000000000ull) | 4001890u);
+
+        // Already patched or non-480 overlay is left untouched.
+        CHECK(!ac::presence::PatchSpawnEnvOverlay(&params, 4001890u));
+        CHECK_EQ(params.overlayGameId, (0x0100000000000000ull) | 4001890u);
+    }
+
+    // SpawnEnvPatch: no-ops on null, zero realAppId, or realAppId == 480.
+    {
+        ac::presence::SpawnEnvParams params;
+        params.overlayGameId = 480u;
+        CHECK(!ac::presence::PatchSpawnEnvOverlay(nullptr, 4001890u));
+        CHECK(!ac::presence::PatchSpawnEnvOverlay(&params, 0u));
+        CHECK(!ac::presence::PatchSpawnEnvOverlay(&params, 480u));
+        CHECK_EQ(params.overlayGameId, 480u);
+    }
 }

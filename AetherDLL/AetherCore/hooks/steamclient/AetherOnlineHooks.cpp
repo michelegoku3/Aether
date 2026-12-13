@@ -14,6 +14,7 @@
 #include "core/Logger.h"
 #include "core/SteamTypes.h"
 #include "hooks/aetheronline/PresenceSession.h"
+#include "hooks/aetheronline/SpawnEnvPatch.h"
 #include "hooks/ipc/SteamCapture.h"
 #include "hooks/wire/BackupIo.h"
 #include "scripting/LuaData.h"
@@ -34,9 +35,11 @@ namespace {
 constexpr const char* kModule = "AetherOnline";
 using namespace ac::steam;
 
-// pGameID points at a uint64 GameID whose low 24 bits hold the AppId.
-using SpawnProcess_t = bool (*)(void*, const char*, const char*, const char*, std::uint64_t*, const void*,
-                                std::uint32_t, std::int32_t);
+// CUser::SpawnProcess: pGameID points at a uint64 CGameID whose low 24 bits
+// hold the AppId. Forward all 11 arguments verbatim so ELaunchSource and outPid
+// are never clobbered on the stack.
+using SpawnProcess_t = std::int64_t (*)(void*, const char*, const char*, const char*, std::uint64_t*, const void*,
+                                        std::uint32_t, std::uint32_t, std::int32_t, std::uint32_t, std::uint32_t*);
 using GetAppIDForCurrentPipe_t = AppId (*)(void*);
 
 SpawnProcess_t o_SpawnProcess = nullptr;
@@ -467,8 +470,9 @@ static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, pres
     }
 }
 
-bool h_SpawnProcess(void* user, const char* exe, const char* cmdLine, const char* workDir, std::uint64_t* gameId,
-                    const void* blob, std::uint32_t blobSize, std::int32_t launchOption) {
+std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, const char* workDir,
+                            std::uint64_t* gameId, const void* a6, std::uint32_t a7, std::uint32_t a8,
+                            std::int32_t launchSource, std::uint32_t a10, std::uint32_t* outPid) {
     // Thin orchestrator; the logic lives in the helpers above
     // (ResolveLaunchDecision / PrepareChildCommandLine / ApplyLaunchMask).
     std::string childCmdStorage;
@@ -511,7 +515,7 @@ bool h_SpawnProcess(void* user, const char* exe, const char* cmdLine, const char
         // intermediate states.
         presence::Publish(session);
     }
-    return o_SpawnProcess(user, exe, childCmd, workDir, gameId, blob, blobSize, launchOption);
+    return o_SpawnProcess(user, exe, childCmd, workDir, gameId, a6, a7, a8, launchSource, a10, outPid);
 }
 
 AppId h_GetAppIDForCurrentPipe(void* engine) {
@@ -562,26 +566,23 @@ AppId h_GetAppIDForCurrentPipe(void* engine) {
 // This is the mechanism LumaCore uses to make both DLC and online
 // multiplayer work simultaneously. Without it, one breaks the other.
 // -----------------------------------------------------------------------
-using BuildSpawnEnvBlock_t = std::int64_t (*)(void*, std::uint64_t*, void*, void*, std::uint64_t*, void*, std::int32_t,
-                                              void*, void*, std::uint32_t, char);
+using BuildSpawnEnvBlock_t = std::int64_t (*)(void*, presence::SpawnEnvParams*, void*, void*, char*, char*);
 
 BuildSpawnEnvBlock_t o_BuildSpawnEnvBlock = nullptr;
 
-std::int64_t h_BuildSpawnEnvBlock(void* pThis, std::uint64_t* pCGameID, void* a3, void* env,
-                                  std::uint64_t* pOverlayCGameID, void* a6, std::int32_t a7, void* a8, void* a9,
-                                  std::uint32_t a10, char a11) {
-    AppId realAppId = presence::SpoofedRealAppId();
+std::int64_t h_BuildSpawnEnvBlock(void* pThis, presence::SpawnEnvParams* params, void* env, void* a4, char* outBool1,
+                                  char* outBool2) {
+    const AppId realAppId = presence::SpoofedRealAppId();
 
-    if (realAppId && pOverlayCGameID) {
-        AppId overlayAppId = static_cast<AppId>(*pOverlayCGameID & constants::kGameIdAppIdMask);
-        if (overlayAppId == constants::kSpacewarAppId) {
-            *pOverlayCGameID = (*pOverlayCGameID & ~static_cast<std::uint64_t>(constants::kGameIdAppIdMask)) |
-                               static_cast<std::uint64_t>(realAppId);
-            AC_LOG_INFO(kModule, "BuildSpawnEnvBlock: overlay %u -> %u.", overlayAppId, realAppId);
-        }
+    if (presence::PatchSpawnEnvOverlay(params, realAppId)) {
+        AC_LOG_INFO(kModule, "BuildSpawnEnvBlock: overlay %u -> %u.", constants::kSpacewarAppId, realAppId);
+    } else if (realAppId != 0 && params) {
+        const AppId overlayAppId = static_cast<AppId>(params->overlayGameId & constants::kGameIdAppIdMask);
+        AC_LOG_DEBUG(kModule, "BuildSpawnEnvBlock: skipped overlay=%u (real=%u, game=%llu).", overlayAppId, realAppId,
+                     static_cast<unsigned long long>(params->gameId));
     }
 
-    return o_BuildSpawnEnvBlock(pThis, pCGameID, a3, env, pOverlayCGameID, a6, a7, a8, a9, a10, a11);
+    return o_BuildSpawnEnvBlock(pThis, params, env, a4, outBool1, outBool2);
 }
 
 } // namespace
