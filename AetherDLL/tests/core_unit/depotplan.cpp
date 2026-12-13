@@ -29,6 +29,7 @@ using ac::hooks::steamclient::policy::RecordedDepot;
 using ac::hooks::steamclient::policy::RefillSource;
 using ac::hooks::steamclient::policy::RowSize;
 using ac::hooks::steamclient::policy::SelectRecordedRows;
+using ac::hooks::steamclient::policy::ShouldDeferPlanForLicenseRebuild;
 
 void RefusesAnEmptyPlanForAManagedApp() {
     CHECK(DecidePlan(PlanAnswer{.ownRows = 0, .managed = true, .steamOk = true}) == PlanVerdict::Refuse);
@@ -580,6 +581,20 @@ void UsesPublicGidInRecordedFallbackWhenUnpinned() {
     CHECK_EQ(rows[1].size, 1200u);
 }
 
+void DefersInstalledManagedPlanWhileLicenseRebuildIsPending() {
+    // Installed managed apps wait until Steam applies the pending Package 0
+    // license rebuild so truncated shared dependencies never trigger a sticky
+    // Update Required.
+    CHECK(ShouldDeferPlanForLicenseRebuild(true, true, true, true));
+    // Once the license rebuild has landed, the plan is accepted normally.
+    CHECK(!ShouldDeferPlanForLicenseRebuild(true, true, true, false));
+    // Uninstalled apps have no stored config to preserve.
+    CHECK(!ShouldDeferPlanForLicenseRebuild(true, true, false, true));
+    // Unmanaged apps and failed Steam calls are never deferred.
+    CHECK(!ShouldDeferPlanForLicenseRebuild(true, false, true, true));
+    CHECK(!ShouldDeferPlanForLicenseRebuild(false, true, true, true));
+}
+
 } // namespace
 
 void DepotPlanTest() {
@@ -635,4 +650,5 @@ void DepotPlanTest() {
     LeavesARowThatIsNotTheInstalledGid();
     LeavesARowWithoutARecordedGid();
     UsesPublicGidInRecordedFallbackWhenUnpinned();
+    DefersInstalledManagedPlanWhileLicenseRebuildIsPending();
 }

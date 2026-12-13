@@ -83,6 +83,21 @@ constexpr PlanVerdict DecidePlan(PlanAnswer answer) {
     return answer.ownRows == 0 ? PlanVerdict::Refuse : PlanVerdict::Keep;
 }
 
+// True when an installed managed app's depot plan must be refused while Steam
+// has not yet applied Aether's Package 0 license rebuild.
+//
+// Before the rebuild lands, Steam can still plan an app's own depots while
+// omitting shared dependencies owned by sibling apps in Package 0 (e.g.
+// Half-Life 2's shared depots from apps 340, 380 and 420). Accepting that
+// truncated dependency set makes Steam remove those dependencies and stamp
+// Update Required, which stays stuck even after the rebuild completes and
+// re-adds them milliseconds later. Refusing for installed apps keeps the
+// stored depot and dependency config intact until the post-rebuild pass runs.
+constexpr bool ShouldDeferPlanForLicenseRebuild(bool steamOk, bool managed, bool installed,
+                                                bool licensePending) noexcept {
+    return steamOk && managed && installed && licensePending;
+}
+
 // A depot the app's `.lua` names: what the app is made of, independent of
 // Steam's licensing answer.
 struct PinnedDepot {

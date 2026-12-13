@@ -770,6 +770,17 @@ bool h_BuildDepotDependency(void* mgr, AppId app, void* cfg, CUtlVector<DepotEnt
         managed ? RecordedDepots(app) : std::vector<policy::RecordedDepot>{};
     if (managed)
         LogDependencyCall(app, mgr, cfg, steamApp, depots, shared, buildId, betaFallback, recorded);
+
+    const bool licensePending = !g_state.package0Published.load(std::memory_order_acquire) ||
+                                g_state.licenseRebuildPending.load(std::memory_order_acquire);
+    if (policy::ShouldDeferPlanForLicenseRebuild(result, managed, !recorded.empty(), licensePending)) {
+        AC_LOG_INFO_ONCE(kModule,
+                         "BuildDepotDependency: deferring plan for installed app %u while Package 0 license rebuild "
+                         "is pending so Steam keeps its stored depot/dependency config.",
+                         app);
+        return false;
+    }
+
     std::uint32_t before = depots ? depots->size : 0;
     bool whole = true;
     if (result && managed) {
