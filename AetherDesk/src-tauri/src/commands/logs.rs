@@ -1,7 +1,7 @@
 //! Tauri commands for retrieving and clearing AetherDesk session logs (`desk.log`),
 //! AetherDLL logs (`main.log`) and UCOnline2 logs (`uc_online2.log` in %TEMP%).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Lines returned when the caller does not specify a window size.
 const DEFAULT_TAIL_LINES: usize = 1_000;
@@ -302,6 +302,23 @@ pub async fn export_logs_bundle(app: tauri::AppHandle) -> Result<String, String>
 /// Synchronous export (inside `spawn_blocking`): zip creation and file copies
 /// must not block the async runtime.
 fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
+    let steam_path = crate::core::settings::require_steam_path(app).unwrap_or_default();
+    let downloads_dir = dirs::download_dir()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    export_logs_bundle_for_paths(
+        &PathBuf::from(&steam_path),
+        &crate::core::paths::LocalAppPaths::data_root(),
+        &crate::core::paths::LocalAppPaths::install_root(),
+        &downloads_dir,
+    )
+}
+
+fn export_logs_bundle_for_paths(
+    steam_path_buf: &Path,
+    data_root: &Path,
+    install_root: &Path,
+    output_dir: &Path,
+) -> Result<String, String> {
     crate::desk_log_info!(
         "logs",
         "Starting export of Desk/DLL/UCO2 session logs plus the last 12 hours of Steam client logs"
@@ -315,18 +332,21 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
     // support reader can tell Aether's own logs from Steam's client logs.
     let aether_dir = stage_dir.join("AetherLog");
     let steam_dir = stage_dir.join("SteamLog");
+    let manifests_dir = stage_dir.join("AppManifests");
     std::fs::create_dir_all(&aether_dir)
         .map_err(|e| format!("Failed to create temporary export directory: {e}"))?;
     std::fs::create_dir_all(&steam_dir)
+        .map_err(|e| format!("Failed to create temporary export directory: {e}"))?;
+    std::fs::create_dir_all(&manifests_dir)
         .map_err(|e| format!("Failed to create temporary export directory: {e}"))?;
 
     let time = current_time_filename_str();
     let timed = |name: &str| with_time_suffix(name, &time);
 
-    let desk_log_dir = crate::core::paths::LocalAppPaths::data_root().join("logs");
-    let install_root = crate::core::paths::LocalAppPaths::install_root();
-    let steam_path = crate::core::settings::require_steam_path(app).unwrap_or_default();
-    let steam_path_buf = PathBuf::from(&steam_path);
+    let desk_log_dir = data_root.join("logs");
+    let config_dir = data_root.join("config");
+    let backup_root = data_root.join("backup");
+    let has_steam_path = !steam_path_buf.as_os_str().is_empty();
 
     let mut copied = 0;
     let mut steam_copied = 0;
@@ -347,9 +367,9 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
         steam_path_buf.join("aethercore"),
         steam_path_buf.join("AetherDLL"),
         steam_path_buf.join("logs"),
-        steam_path_buf.clone(),
+        steam_path_buf.to_path_buf(),
         desk_log_dir,
-        install_root,
+        install_root.to_path_buf(),
     ];
     for dir in &candidate_dirs {
         for (file_name, dest_name) in [
@@ -384,6 +404,51 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
         copied += 1;
     }
 
+    // 4b. Sanitized on-disk diagnostics: Lua summary (no keys/tokens/tickets),
+    //     environment & redacted config snapshot, depotcache/backup indexes,
+    //     and managed appmanifest_*.acf files across all Steam libraries.
+    let mut acf_copied = 0;
+    if has_steam_path {
+        let lua_bundle = crate::core::log_diagnostics::collect_managed_lua_summary(steam_path_buf);
+        if let Ok(json) = serde_json::to_string_pretty(&lua_bundle.report) {
+            if std::fs::write(aether_dir.join("lua_summary.json"), json).is_ok() {
+                copied += 1;
+            }
+        }
+
+        let env_snapshot = crate::core::log_diagnostics::build_env_and_config_snapshot(
+            steam_path_buf,
+            &config_dir,
+            env!("CARGO_PKG_VERSION"),
+        );
+        if let Ok(json) = serde_json::to_string_pretty(&env_snapshot) {
+            if std::fs::write(aether_dir.join("env_and_config.json"), json).is_ok() {
+                copied += 1;
+            }
+        }
+
+        if let Some(index) = crate::core::log_diagnostics::build_depotcache_index(steam_path_buf) {
+            if std::fs::write(aether_dir.join("depotcache_index.txt"), index).is_ok() {
+                copied += 1;
+            }
+        }
+
+        for (name, bytes) in crate::core::log_diagnostics::collect_managed_acfs(
+            steam_path_buf,
+            &lua_bundle.referenced_app_ids,
+        ) {
+            if std::fs::write(manifests_dir.join(name), bytes).is_ok() {
+                acf_copied += 1;
+            }
+        }
+    }
+
+    if let Some(backup_index) = crate::core::log_diagnostics::build_backup_index(&backup_root) {
+        if std::fs::write(aether_dir.join("backup_index.txt"), backup_index).is_ok() {
+            copied += 1;
+        }
+    }
+
     // 5. Steam client logs: the same window by stamps (line cutoff) and by
     //    file age (mtime gate), both derived from STEAM_WINDOW_HOURS one way.
     let cutoff_instant = std::time::SystemTime::now()
@@ -391,7 +456,7 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
             crate::core::steam_logs::STEAM_WINDOW_HOURS.unsigned_abs() * 3600,
         );
     let collected = crate::core::steam_logs::collect_steam_logs(
-        &steam_path_buf,
+        steam_path_buf,
         cutoff_instant,
         &crate::core::steam_logs::cutoff_key_12h_before_now(),
     );
@@ -401,10 +466,8 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
         }
     }
 
-    let downloads_dir = dirs::download_dir()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let zip_name = format!("AetherLogs_{}.zip", time);
-    let zip_path = downloads_dir.join(&zip_name);
+    let zip_path = output_dir.join(&zip_name);
     if zip_path.exists() {
         let _ = std::fs::remove_file(&zip_path);
     }
@@ -415,7 +478,11 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
-    for (zip_prefix, folder) in [("AetherLog", &aether_dir), ("SteamLog", &steam_dir)] {
+    for (zip_prefix, folder) in [
+        ("AetherLog", &aether_dir),
+        ("SteamLog", &steam_dir),
+        ("AppManifests", &manifests_dir),
+    ] {
         if let Ok(entries) = std::fs::read_dir(folder) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -433,16 +500,19 @@ fn export_logs_bundle_sync(app: &tauri::AppHandle) -> Result<String, String> {
     let _ = zip.finish();
     let _ = std::fs::remove_dir_all(&stage_dir);
 
+    let total_exported = copied + steam_copied + acf_copied;
     crate::desk_log_info!(
         "logs",
-        "Successfully exported {} log file(s) including {} Steam client log file(s) into {}",
-        copied + steam_copied,
+        "Successfully exported {} file(s) ({} Aether/diagnostics, {} Steam logs, {} appmanifests) into {}",
+        total_exported,
+        copied,
         steam_copied,
+        acf_copied,
         zip_path.display()
     );
     Ok(format!(
         "Exported {} log file(s) to {}",
-        copied + steam_copied,
+        total_exported,
         zip_path.display()
     ))
 }
@@ -545,5 +615,115 @@ mod tests {
             merged[1].contains("second day"),
             "unexpected order: {merged:?}"
         );
+    }
+
+    #[test]
+    fn export_bundle_includes_sanitized_diagnostics_cloud_log_and_managed_acfs() {
+        use std::io::Read;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let steam = tmp.path().join("Steam");
+        let data_root = tmp.path().join("AetherData");
+        let out_dir = tmp.path().join("out");
+
+        std::fs::create_dir_all(steam.join("config").join("stplug-in")).unwrap();
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        std::fs::create_dir_all(steam.join("depotcache")).unwrap();
+        std::fs::create_dir_all(steam.join("logs")).unwrap();
+        std::fs::create_dir_all(data_root.join("config")).unwrap();
+        std::fs::create_dir_all(data_root.join("logs")).unwrap();
+        std::fs::create_dir_all(data_root.join("backup").join("220")).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        std::fs::write(
+            steam.join("config").join("stplug-in").join("220.lua"),
+            "addappid(220)\naddappid(340, 1, \"secret_hex_key_abc\")\nsetManifestid(221, \"123456\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            steam.join("steamapps").join("appmanifest_220.acf"),
+            "\"AppState\" { \"appid\" \"220\" }",
+        )
+        .unwrap();
+        std::fs::write(
+            steam.join("steamapps").join("appmanifest_340.acf"),
+            "\"AppState\" { \"appid\" \"340\" }",
+        )
+        .unwrap();
+        std::fs::write(
+            steam.join("steamapps").join("appmanifest_999.acf"),
+            "\"AppState\" { \"appid\" \"999\" }",
+        )
+        .unwrap();
+        std::fs::write(steam.join("depotcache").join("221_123456.manifest"), b"bin").unwrap();
+        std::fs::write(
+            steam.join("logs").join("cloud_log.txt"),
+            "[2099-01-01 00:00:00] Cloud sync test\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_root.join("config").join("settings.json"),
+            r#"{"hubcapApiKey":"hc_live_secret","theme":"dark"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data_root.join("config").join("aethercore.toml"),
+            "[logging]\nlevel = \"debug\"\n[hubcap]\napi_key = \"toml_secret\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_root.join("backup").join("220").join("ach.bin"),
+            b"1234",
+        )
+        .unwrap();
+
+        let msg = export_logs_bundle_for_paths(&steam, &data_root, tmp.path(), &out_dir).unwrap();
+        assert!(msg.contains("Exported"));
+
+        let zip_path = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("zip"))
+            .expect("zip file created");
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            names.push(archive.by_index(i).unwrap().name().unwrap().into_owned());
+        }
+
+        assert!(names.iter().any(|n| n == "AetherLog/lua_summary.json"));
+        assert!(names.iter().any(|n| n == "AetherLog/env_and_config.json"));
+        assert!(names.iter().any(|n| n == "AetherLog/depotcache_index.txt"));
+        assert!(names.iter().any(|n| n == "AetherLog/backup_index.txt"));
+        assert!(names.iter().any(|n| n == "SteamLog/cloud_log.txt"));
+        assert!(names
+            .iter()
+            .any(|n| n == "AppManifests/appmanifest_220.acf"));
+        assert!(names
+            .iter()
+            .any(|n| n == "AppManifests/appmanifest_340.acf"));
+        assert!(!names
+            .iter()
+            .any(|n| n == "AppManifests/appmanifest_999.acf"));
+
+        let mut lua_json = String::new();
+        archive
+            .by_name("AetherLog/lua_summary.json")
+            .unwrap()
+            .read_to_string(&mut lua_json)
+            .unwrap();
+        assert!(!lua_json.contains("secret_hex_key_abc"));
+
+        let mut env_json = String::new();
+        archive
+            .by_name("AetherLog/env_and_config.json")
+            .unwrap()
+            .read_to_string(&mut env_json)
+            .unwrap();
+        assert!(!env_json.contains("hc_live_secret"));
+        assert!(!env_json.contains("toml_secret"));
+        assert!(env_json.contains("[REDACTED]"));
     }
 }

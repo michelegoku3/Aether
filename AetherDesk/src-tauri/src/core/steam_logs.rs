@@ -69,10 +69,12 @@ pub fn cutoff_key_12h_before_now() -> String {
 /// The Steam client logs the bundle asks for (each also always tried as a
 /// `.previous.txt` twin, Steam's own session rotation). Chosen by diagnosis
 /// value: installs and download failures (`content_log`, `console_log`,
-/// `bootstrap_log`, `installscript_log`), connectivity (`connection_log`),
-/// game crashes (`gameprocess_log`) and Workshop manifests (`workshop_log`).
+/// `bootstrap_log`, `installscript_log`), cloud sync / CloudGate (`cloud_log`),
+/// connectivity (`connection_log`), game crashes (`gameprocess_log`) and
+/// Workshop manifests (`workshop_log`).
 pub const SELECTED_STEAM_LOGS: &[&str] = &[
     "bootstrap_log.txt",
+    "cloud_log.txt",
     "console_log.txt",
     "connection_log.txt",
     "content_log.txt",
