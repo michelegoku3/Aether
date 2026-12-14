@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Sidebar } from './layout/Sidebar';
 import { MainContent } from './layout/MainContent';
 import type {
@@ -36,10 +36,31 @@ export default function App() {
     refreshHubcapUsage: hubcap.refresh,
     checkDeskUpdates: updates.checkDeskUpdates,
     checkDllUpdates: updates.checkDllUpdates,
+    checkSteamClientUpdate: updates.checkSteamClientUpdate,
     warnIfSteamPathMissing: navigation.warnIfSteamPathMissing,
   });
   useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose);
   const steam = useSteamRuntime();
+
+  // Re-evaluate the local Steam build/block state when Steam starts or exits
+  // (Steam rewrites its client manifest on restart after updating).
+  const prevSteamRunningRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (prevSteamRunningRef.current !== null && prevSteamRunningRef.current !== steam.running) {
+      void updates.checkSteamClientUpdate(false);
+    }
+    prevSteamRunningRef.current = steam.running;
+  }, [steam.running, updates.checkSteamClientUpdate]);
+
+  // Refresh local Steam advisory when the user returns to the window after
+  // updating or restarting Steam externally.
+  useEffect(() => {
+    const handleFocus = () => {
+      void updates.checkSteamClientUpdate(false);
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [updates.checkSteamClientUpdate]);
 
   // MainContent is memoized: these projections preserve object identity when
   // unrelated App state (for example Steam runtime state) changes.
@@ -50,6 +71,8 @@ export default function App() {
       deskVersion: updates.deskVersion,
       dllIsTest: updates.dllUpdateIsTest,
       deskIsTest: updates.deskUpdateIsTest,
+      steamAdvisory: updates.steamUpdateAdvisory,
+      onRefreshSteamAdvisory: updates.checkSteamClientUpdate,
       onComplete: updates.checkAllUpdates,
     }),
     [
@@ -58,6 +81,8 @@ export default function App() {
       updates.deskVersion,
       updates.dllUpdateIsTest,
       updates.deskUpdateIsTest,
+      updates.steamUpdateAdvisory,
+      updates.checkSteamClientUpdate,
       updates.checkAllUpdates,
     ]
   );

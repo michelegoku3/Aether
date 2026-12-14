@@ -8,6 +8,7 @@ interface Params {
   refreshHubcapUsage: (forcedKey: undefined, settings: AppSettings) => Promise<void>;
   checkDeskUpdates: () => Promise<void>;
   checkDllUpdates: (settings: AppSettings) => Promise<void>;
+  checkSteamClientUpdate: (forceRefresh?: boolean) => Promise<void>;
   warnIfSteamPathMissing: () => Promise<void>;
 }
 
@@ -45,6 +46,7 @@ export function useAppBootstrap(params: Params) {
           params.refreshAppearance(settings),
           params.refreshHubcapUsage(undefined, settings),
           params.checkDllUpdates(settings),
+          params.checkSteamClientUpdate(false),
           // The Desk dot is the one the user waits for, and its check does not
           // read settings on the frontend side: running it here keeps it out of
           // the queue behind the DLL lookup and the Hubcap quota.

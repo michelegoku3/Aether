@@ -947,10 +947,6 @@ fn documented_command_contracts_have_the_expected_keys() {
 /// a missing UI wiring or a command to remove.
 const DOCUMENTED_UNUSED_COMMANDS: &[(&str, &str)] = &[
     (
-        "check_steam_client_update",
-        "pending frontend wiring into useUpdateCoordinator",
-    ),
-    (
         "generate_hubcap_workshop_manifest",
         "the synchronizer's Workshop lane generates manifests on its own; no manual UI",
     ),

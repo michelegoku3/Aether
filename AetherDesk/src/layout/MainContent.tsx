@@ -8,6 +8,7 @@ import { HomeView } from '../views/HomeView';
 import { BackupView } from '../views/BackupView';
 import { LogView } from '../views/LogView';
 import { DllStatusInfo } from '../types/ui';
+import type { SteamUpdateAdvisory } from '../types/steam';
 
 export interface MainContentUpdates {
   dllAvailable: boolean;
@@ -15,6 +16,8 @@ export interface MainContentUpdates {
   deskVersion: string;
   dllIsTest: boolean;
   deskIsTest: boolean;
+  steamAdvisory: SteamUpdateAdvisory | null;
+  onRefreshSteamAdvisory: (forceRefresh?: boolean) => Promise<void>;
   onComplete: () => void;
 }
 

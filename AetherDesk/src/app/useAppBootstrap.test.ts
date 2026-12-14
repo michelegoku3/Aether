@@ -19,6 +19,7 @@ const createParams = () => ({
   refreshHubcapUsage: vi.fn().mockResolvedValue(undefined),
   checkDeskUpdates: vi.fn().mockResolvedValue(undefined),
   checkDllUpdates: vi.fn().mockResolvedValue(undefined),
+  checkSteamClientUpdate: vi.fn().mockResolvedValue(undefined),
   warnIfSteamPathMissing: vi.fn().mockResolvedValue(undefined),
 });
 
@@ -34,6 +35,7 @@ describe('useAppBootstrap', () => {
     expect(params.refreshHubcapUsage).toHaveBeenCalledWith(undefined, settings);
     expect(params.checkDeskUpdates).toHaveBeenCalledOnce();
     expect(params.checkDllUpdates).toHaveBeenCalledWith(settings);
+    expect(params.checkSteamClientUpdate).toHaveBeenCalledWith(false);
     expect(params.warnIfSteamPathMissing).toHaveBeenCalledOnce();
     expect(invokeMock.mock.calls.filter(([command]) => command === 'get_settings')).toHaveLength(1);
     // The library scan owns the warm-up; startup must not scan the library.

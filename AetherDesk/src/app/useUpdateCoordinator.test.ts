@@ -59,5 +59,99 @@ describe('useUpdateCoordinator', () => {
     expect(invokeMock).toHaveBeenCalledWith('get_settings');
     expect(invokeMock).toHaveBeenCalledWith('check_aether_desk_update');
     expect(invokeMock).toHaveBeenCalledWith('check_aether_dll_update');
+    expect(invokeMock).toHaveBeenCalledWith('check_steam_client_update', { forceRefresh: false });
+  });
+
+  it('populates steamUpdateAdvisory on a valid response', async () => {
+    const advisory = {
+      state: 'update-safe',
+      channel: 'stable',
+      localBuild: 1700000000,
+      latestBuild: 1794536281,
+      approvedBuild: 1794536281,
+      isBlocked: true,
+      minDll: '1.1.1',
+      dllUpdateRecommended: false,
+    };
+    mockInvokeCommands({ check_steam_client_update: advisory });
+    const { result } = renderHook(() => useUpdateCoordinator());
+
+    await act(() => result.current.checkSteamClientUpdate(false));
+
+    expect(invokeMock).toHaveBeenCalledWith('check_steam_client_update', { forceRefresh: false });
+    expect(result.current.steamUpdateAdvisory).toEqual(advisory);
+  });
+
+  it('degrades steamUpdateAdvisory to null on IPC error without breaking Desk/DLL checks', async () => {
+    mockInvokeCommands({
+      get_settings: settings,
+      check_aether_desk_update: { update_available: true, is_test: false, installed_version: '1.6.0' },
+      check_aether_dll_update: { update_available: true, is_test: false },
+      check_steam_client_update: () => Promise.reject(new Error('network down')),
+    });
+    const { result } = renderHook(() => useUpdateCoordinator());
+
+    await act(() => result.current.checkAllUpdates());
+
+    expect(result.current.deskUpdateAvailable).toBe(true);
+    expect(result.current.dllUpdateAvailable).toBe(true);
+    expect(result.current.steamUpdateAdvisory).toBeNull();
+  });
+
+  it('ignores out-of-order steamUpdateAdvisory responses via sequence guard', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let callCount = 0;
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd !== 'check_steam_client_update') return Promise.resolve(undefined);
+      callCount += 1;
+      return new Promise((resolve) => {
+        if (callCount === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      });
+    });
+
+    const firstAdvisory = {
+      state: 'update-safe',
+      channel: 'stable',
+      localBuild: 1700000000,
+      latestBuild: 1794536281,
+      approvedBuild: 1794536281,
+      isBlocked: true,
+      minDll: null,
+      dllUpdateRecommended: false,
+    };
+    const secondAdvisory = {
+      state: 'up-to-date',
+      channel: 'stable',
+      localBuild: 1794536281,
+      latestBuild: 1794536281,
+      approvedBuild: 1794536281,
+      isBlocked: true,
+      minDll: null,
+      dllUpdateRecommended: false,
+    };
+
+    const { result } = renderHook(() => useUpdateCoordinator());
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.checkSteamClientUpdate(false);
+      p2 = result.current.checkSteamClientUpdate(true);
+    });
+
+    await act(async () => {
+      resolveSecond(secondAdvisory);
+      await p2;
+    });
+    expect(result.current.steamUpdateAdvisory).toEqual(secondAdvisory);
+
+    await act(async () => {
+      resolveFirst(firstAdvisory);
+      await p1;
+    });
+    expect(result.current.steamUpdateAdvisory).toEqual(secondAdvisory);
   });
 });
