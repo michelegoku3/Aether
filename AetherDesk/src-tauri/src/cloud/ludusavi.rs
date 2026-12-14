@@ -60,19 +60,27 @@ pub fn render_config_yaml(cfg: &LudusaviConfig) -> String {
     let mut yaml = String::new();
     yaml.push_str("manifest:\n");
     yaml.push_str("  enable: true\n");
-    yaml.push_str("roots:\n");
-    if let Some(steam_root) = &cfg.steam_root {
-        let steam = normalize_path(&steam_root.to_string_lossy());
-        if !steam.is_empty() {
-            yaml.push_str(&format!("  - path: {}\n", yaml_quote(&steam)));
-            yaml.push_str("    store: steam\n");
-        }
+    let steam_entry = cfg
+        .steam_root
+        .as_ref()
+        .map(|p| normalize_path(&p.to_string_lossy()))
+        .filter(|s| !s.is_empty());
+    if let Some(steam) = steam_entry {
+        yaml.push_str("roots:\n");
+        yaml.push_str(&format!("  - path: {}\n", yaml_quote(&steam)));
+        yaml.push_str("    store: steam\n");
+    } else {
+        yaml.push_str("roots: []\n");
     }
-    yaml.push_str("redirects:\n");
-    for r in &cfg.redirects {
-        yaml.push_str(&format!("  - kind: {}\n", r.kind.as_yaml_str()));
-        yaml.push_str(&format!("    source: {}\n", yaml_quote(&r.source)));
-        yaml.push_str(&format!("    target: {}\n", yaml_quote(&r.target)));
+    if cfg.redirects.is_empty() {
+        yaml.push_str("redirects: []\n");
+    } else {
+        yaml.push_str("redirects:\n");
+        for r in &cfg.redirects {
+            yaml.push_str(&format!("  - kind: {}\n", r.kind.as_yaml_str()));
+            yaml.push_str(&format!("    source: {}\n", yaml_quote(&r.source)));
+            yaml.push_str(&format!("    target: {}\n", yaml_quote(&r.target)));
+        }
     }
     yaml.push_str("backup:\n");
     yaml.push_str(&format!("  path: {}\n", yaml_quote(&backup_path)));
@@ -403,5 +411,19 @@ mod tests {
         assert!(raw.contains(r#"source: "C:/Users/Alice""#));
         assert!(raw.contains(r#"target: "C:/Users/Bob""#));
         assert!(raw.contains(r#"path: "C:/Program Files (x86)/Steam""#));
+    }
+
+    #[test]
+    fn render_config_yaml_emits_empty_sequences_for_missing_roots_and_redirects() {
+        let cfg = LudusaviConfig {
+            backup_path: PathBuf::from(r"C:\Aether\saves"),
+            format: LudusaviBackupFormat::Zip,
+            redirects: Vec::new(),
+            steam_root: None,
+        };
+        let raw = render_config_yaml(&cfg);
+        assert!(raw.contains("roots: []\n"));
+        assert!(raw.contains("redirects: []\n"));
+        assert!(!raw.contains("redirects:\n"));
     }
 }

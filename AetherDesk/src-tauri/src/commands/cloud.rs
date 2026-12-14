@@ -314,12 +314,17 @@ pub async fn cloud_backup_game(
         .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
 
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         run_backup_game_blocking(&app_handle, &steam_root, &settings, app_id, false)
     })
     .await
-    .map_err(|e| format!("Cloud backup task failed: {e}"))?
-    .map_err(String::from)
+    .map_err(|e| format!("Cloud backup task failed: {e}"))?;
+
+    if let Err(err) = &result {
+        let clean = sanitize_rclone_output(&err.to_string());
+        crate::desk_log_warn!("cloud", "Cloud backup failed for app {app_id}: {clean}");
+    }
+    result.map_err(String::from)
 }
 
 #[tauri::command]
@@ -345,7 +350,7 @@ pub async fn cloud_restore_game(
         .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
 
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         if conflict_resolution == Some(CloudConflictResolution::KeepLocal) {
             return run_backup_game_blocking(&app_handle, &steam_root, &settings, app_id, true);
         }
@@ -359,8 +364,13 @@ pub async fn cloud_restore_game(
         )
     })
     .await
-    .map_err(|e| format!("Cloud restore task failed: {e}"))?
-    .map_err(String::from)
+    .map_err(|e| format!("Cloud restore task failed: {e}"))?;
+
+    if let Err(err) = &result {
+        let clean = sanitize_rclone_output(&err.to_string());
+        crate::desk_log_warn!("cloud", "Cloud restore failed for app {app_id}: {clean}");
+    }
+    result.map_err(String::from)
 }
 
 #[tauri::command]
