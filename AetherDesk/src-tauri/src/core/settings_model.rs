@@ -135,6 +135,35 @@ pub struct AppSettings {
     #[serde(default = "default_alt_cards_fade")]
     pub alternative_cards_fade: u8,
 
+    // ---- Cloud Saves ------------------------------------------------------
+    /// Enables Cloud Saves orchestration and per-game sync controls.
+    #[serde(default)]
+    pub cloud_saves_enabled: bool,
+    /// Selected cloud storage provider identifier (e.g. `drive`, `onedrive`, `dropbox`, `s3`, `webdav`, `local`).
+    #[serde(default)]
+    pub cloud_provider: String,
+    /// Remote name configured inside AetherDesk's isolated `rclone.conf`.
+    #[serde(default = "default_cloud_remote_name")]
+    pub cloud_remote_name: String,
+    /// Base directory path on the configured remote.
+    #[serde(default = "default_cloud_remote_path")]
+    pub cloud_remote_path: String,
+    /// Automatically backs up and uploads a managed game when it exits.
+    #[serde(default = "default_true")]
+    pub cloud_auto_sync_on_exit: bool,
+    /// Opt-out toggle for game save files managed by Ludusavi.
+    #[serde(default = "default_true")]
+    pub cloud_include_saves: bool,
+    /// Opt-out toggle for Aether achievement mirrors and Steam stats caches.
+    #[serde(default = "default_true")]
+    pub cloud_include_achievements: bool,
+    /// Opt-out toggle for Aether playtime mirrors and `localconfig.vdf` playtime sync.
+    #[serde(default = "default_true")]
+    pub cloud_include_playtime: bool,
+    /// Opt-out toggle for backed-up `.lua` and `.manifest` files.
+    #[serde(default = "default_true")]
+    pub cloud_include_lua_manifests: bool,
+
     // ---- Internal state (not shown in Settings) ---------------------------
     /// Set to true once the user has been asked (and handled) the Windows
     /// Defender exclusion prompt, so it never shows again (install or update).
@@ -176,6 +205,8 @@ const DEFAULT_ALT_CARDS_FADE: u8 = 20;
 const DEFAULT_STORE_CURRENCY: &str = "eur";
 const DEFAULT_STORE_FRONT_FILTER: &str = "latest";
 const DEFAULT_WALLPAPER_OPACITY: u8 = 20;
+const DEFAULT_CLOUD_REMOTE_NAME: &str = "aether-cloud";
+const DEFAULT_CLOUD_REMOTE_PATH: &str = "AetherCloud";
 
 /// Serde default provider for the alt-cards backdrop opacity.
 fn default_alt_cards_opacity() -> u8 {
@@ -212,6 +243,14 @@ fn default_store_front_filter() -> String {
 
 fn default_wallpaper_opacity() -> u8 {
     DEFAULT_WALLPAPER_OPACITY
+}
+
+fn default_cloud_remote_name() -> String {
+    DEFAULT_CLOUD_REMOTE_NAME.to_string()
+}
+
+fn default_cloud_remote_path() -> String {
+    DEFAULT_CLOUD_REMOTE_PATH.to_string()
 }
 
 /// Major Steam store currencies (ISO 4217, lowercase) offered by the UI.
@@ -320,6 +359,15 @@ impl Default for AppSettings {
             use_alternative_game_cards: false,
             alternative_cards_opacity: default_alt_cards_opacity(),
             alternative_cards_fade: default_alt_cards_fade(),
+            cloud_saves_enabled: false,
+            cloud_provider: String::new(),
+            cloud_remote_name: default_cloud_remote_name(),
+            cloud_remote_path: default_cloud_remote_path(),
+            cloud_auto_sync_on_exit: true,
+            cloud_include_saves: true,
+            cloud_include_achievements: true,
+            cloud_include_playtime: true,
+            cloud_include_lua_manifests: true,
             antivirus_exclusion_done: false,
             achievements_save_warning_dismissed: false,
             download_updates_default_off_migrated: false,
@@ -366,6 +414,15 @@ mod tests {
             "use_alternative_game_cards",
             "alternative_cards_opacity",
             "alternative_cards_fade",
+            "cloud_saves_enabled",
+            "cloud_provider",
+            "cloud_remote_name",
+            "cloud_remote_path",
+            "cloud_auto_sync_on_exit",
+            "cloud_include_saves",
+            "cloud_include_achievements",
+            "cloud_include_playtime",
+            "cloud_include_lua_manifests",
             "antivirus_exclusion_done",
             "achievements_save_warning_dismissed",
             "download_updates_default_off_migrated",
@@ -395,5 +452,20 @@ mod tests {
     #[test]
     fn default_store_front_filter_is_latest() {
         assert_eq!(AppSettings::default().store_front_filter, "latest");
+    }
+
+    #[test]
+    fn legacy_settings_without_cloud_fields_use_opt_out_defaults() {
+        let raw = r#"{"steam_path":"C:/Steam"}"#;
+        let parsed: AppSettings = serde_json::from_str(raw).expect("legacy settings deserialize");
+        assert!(!parsed.cloud_saves_enabled);
+        assert_eq!(parsed.cloud_provider, "");
+        assert_eq!(parsed.cloud_remote_name, "aether-cloud");
+        assert_eq!(parsed.cloud_remote_path, "AetherCloud");
+        assert!(parsed.cloud_auto_sync_on_exit);
+        assert!(parsed.cloud_include_saves);
+        assert!(parsed.cloud_include_achievements);
+        assert!(parsed.cloud_include_playtime);
+        assert!(parsed.cloud_include_lua_manifests);
     }
 }

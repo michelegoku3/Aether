@@ -32,11 +32,15 @@ const PROGRESS_EMIT_BYTES: u64 = 64 * 1024;
 
 static STEAMLESS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static UCO2_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static LUDUSAVI_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static RCLONE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 fn tool_lock(id: ExternalToolId) -> &'static Mutex<()> {
     match id {
         ExternalToolId::Steamless => &STEAMLESS_LOCK,
         ExternalToolId::Uco2 => &UCO2_LOCK,
+        ExternalToolId::Ludusavi => &LUDUSAVI_LOCK,
+        ExternalToolId::Rclone => &RCLONE_LOCK,
     }
 }
 

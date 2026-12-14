@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub enum ExternalToolId {
     Steamless,
     Uco2,
+    Ludusavi,
+    Rclone,
 }
 
 impl ExternalToolId {
@@ -24,6 +26,8 @@ impl ExternalToolId {
         match self {
             Self::Steamless => "steamless",
             Self::Uco2 => "uco2",
+            Self::Ludusavi => "ludusavi",
+            Self::Rclone => "rclone",
         }
     }
 }
@@ -82,9 +86,9 @@ const STEAMLESS_SPEC: ExternalToolSpec = ExternalToolSpec {
     display_name: "Steamless",
     expected_version: "v3.1.0.5",
     download_url:
-        "https://raw.githubusercontent.com/michelegoku3/MigoReleases/external-tools/Steamless-v3.1.0.5.zip",
-    sha256: "7c2dea6125def459d2998fc70995c9f1611294570d8f2f71a5d389f5b5e4dc43",
-    download_size_bytes: 624_337,
+        "https://github.com/atom0s/Steamless/releases/download/v3.1.0.5/Steamless.v3.1.0.5.-.by.atom0s.zip",
+    sha256: "e3e2d22e098ff3fb359b2876aa2bed9596f0501e6ff588cbffae90a76d2dc4f5",
+    download_size_bytes: 610_646,
     install_dir_fn: LocalAppPaths::steamless_dir,
     validator: is_valid_steamless_dir,
 };
@@ -94,11 +98,35 @@ const UCO2_SPEC: ExternalToolSpec = ExternalToolSpec {
     display_name: "UCOnline2",
     expected_version: "v1.19.8",
     download_url:
-        "https://raw.githubusercontent.com/michelegoku3/MigoReleases/external-tools/UCO2-v1.19.8.zip",
-    sha256: "62758b54eff7673c216508b89dfc53fb139bfed7803ea8a7665dd44d13b16c35",
-    download_size_bytes: 1_042_103,
+        "https://github.com/LukeWarmSodas/uc-online2/releases/download/v1.19.8/uc-online2-v1.19.8-release.zip",
+    sha256: "690c4b18e26181c3f3c2ad7616ab8ebce6529df057fe8d1f837f143183947701",
+    download_size_bytes: 1_107_149,
     install_dir_fn: LocalAppPaths::uco2_dir,
     validator: Uco2Bundle::is_valid_dir,
+};
+
+const LUDUSAVI_SPEC: ExternalToolSpec = ExternalToolSpec {
+    id: ExternalToolId::Ludusavi,
+    display_name: "Ludusavi",
+    expected_version: "v0.31.0",
+    download_url:
+        "https://github.com/mtkennerly/ludusavi/releases/download/v0.31.0/ludusavi-v0.31.0-win64.zip",
+    sha256: "f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706",
+    download_size_bytes: 13_802_820,
+    install_dir_fn: LocalAppPaths::ludusavi_dir,
+    validator: is_valid_ludusavi_dir,
+};
+
+const RCLONE_SPEC: ExternalToolSpec = ExternalToolSpec {
+    id: ExternalToolId::Rclone,
+    display_name: "rclone",
+    expected_version: "v1.76.1",
+    download_url:
+        "https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-windows-amd64.zip",
+    sha256: "dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8",
+    download_size_bytes: 31_728_496,
+    install_dir_fn: LocalAppPaths::rclone_dir,
+    validator: is_valid_rclone_dir,
 };
 
 /// Returns the static specification for a given tool.
@@ -106,12 +134,24 @@ pub fn spec_for(id: ExternalToolId) -> &'static ExternalToolSpec {
     match id {
         ExternalToolId::Steamless => &STEAMLESS_SPEC,
         ExternalToolId::Uco2 => &UCO2_SPEC,
+        ExternalToolId::Ludusavi => &LUDUSAVI_SPEC,
+        ExternalToolId::Rclone => &RCLONE_SPEC,
     }
 }
 
 /// Validates a Steamless installation directory.
 pub fn is_valid_steamless_dir(dir: &Path) -> bool {
     dir.join("Steamless.CLI.exe").is_file() && dir.join("Plugins").is_dir()
+}
+
+/// Validates a Ludusavi installation directory.
+pub fn is_valid_ludusavi_dir(dir: &Path) -> bool {
+    dir.join("ludusavi.exe").is_file()
+}
+
+/// Validates an rclone installation directory.
+pub fn is_valid_rclone_dir(dir: &Path) -> bool {
+    dir.join("rclone.exe").is_file()
 }
 
 /// Reads the trimmed `VERSION` marker inside `dir`, if present and non-empty.
@@ -163,4 +203,70 @@ fn dir_is_empty(dir: &Path) -> bool {
     fs::read_dir(dir)
         .map(|mut entries| entries.next().is_none())
         .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn assert_tool_states(id: ExternalToolId, exe_name: &str) {
+        let spec = spec_for(id);
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join(spec.display_name);
+
+        // Missing: directory does not exist.
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Missing);
+
+        // Corrupted: directory exists with unrelated file only.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("junk.txt"), b"x").unwrap();
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Corrupted);
+
+        // Outdated: required executable exists, VERSION missing or stale.
+        fs::write(dir.join(exe_name), b"mz").unwrap();
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Outdated);
+
+        fs::write(dir.join(TOOL_VERSION_FILE), "v0.0.1\n").unwrap();
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Outdated);
+
+        // Ready: required executable + matching VERSION.
+        fs::write(
+            dir.join(TOOL_VERSION_FILE),
+            format!("{}\n", spec.expected_version),
+        )
+        .unwrap();
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Ready);
+        assert_eq!(
+            status.installed_version.as_deref(),
+            Some(spec.expected_version)
+        );
+    }
+
+    #[test]
+    fn ludusavi_and_rclone_inspect_all_states() {
+        assert_tool_states(ExternalToolId::Ludusavi, "ludusavi.exe");
+        assert_tool_states(ExternalToolId::Rclone, "rclone.exe");
+    }
+
+    #[test]
+    fn official_github_release_specs_are_pinned() {
+        assert!(spec_for(ExternalToolId::Steamless)
+            .download_url
+            .starts_with("https://github.com/atom0s/Steamless/releases/download/"));
+        assert!(spec_for(ExternalToolId::Uco2)
+            .download_url
+            .starts_with("https://github.com/LukeWarmSodas/uc-online2/releases/download/"));
+        assert!(spec_for(ExternalToolId::Ludusavi)
+            .download_url
+            .starts_with("https://github.com/mtkennerly/ludusavi/releases/download/"));
+        assert!(spec_for(ExternalToolId::Rclone)
+            .download_url
+            .starts_with("https://github.com/rclone/rclone/releases/download/"));
+    }
 }

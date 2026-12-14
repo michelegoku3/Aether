@@ -1,4 +1,4 @@
-export type ExternalToolId = 'steamless' | 'uco2';
+export type ExternalToolId = 'steamless' | 'uco2' | 'ludusavi' | 'rclone';
 
 export type ExternalToolState = 'ready' | 'missing' | 'corrupted' | 'outdated';
 

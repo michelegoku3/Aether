@@ -64,6 +64,46 @@ impl LocalAppPaths {
         Self::external_tools_dir().join("UCOnline2")
     }
 
+    /// Ludusavi sidecar directory (`ExternalTools/Ludusavi`).
+    pub fn ludusavi_dir() -> PathBuf {
+        Self::external_tools_dir().join("Ludusavi")
+    }
+
+    /// rclone sidecar directory (`ExternalTools/Rclone`).
+    pub fn rclone_dir() -> PathBuf {
+        Self::external_tools_dir().join("Rclone")
+    }
+
+    /// Cloud saves data root (`<AetherData>/cloud`).
+    #[allow(dead_code)]
+    pub fn cloud_dir() -> PathBuf {
+        Self::data_root().join("cloud")
+    }
+
+    /// Isolated Ludusavi configuration directory (`<AetherData>/cloud/ludusavi`).
+    #[allow(dead_code)]
+    pub fn cloud_ludusavi_config_dir() -> PathBuf {
+        Self::cloud_dir().join("ludusavi")
+    }
+
+    /// Isolated rclone configuration file (`<AetherData>/cloud/rclone/rclone.conf`).
+    #[allow(dead_code)]
+    pub fn cloud_rclone_config_path() -> PathBuf {
+        Self::cloud_dir().join("rclone").join("rclone.conf")
+    }
+
+    /// Cloud staging root (`<AetherData>/cloud/staging`).
+    #[allow(dead_code)]
+    pub fn cloud_staging_dir() -> PathBuf {
+        Self::cloud_dir().join("staging")
+    }
+
+    /// Pre-restore safety snapshot root (`<AetherData>/cloud/safety`).
+    #[allow(dead_code)]
+    pub fn cloud_safety_dir() -> PathBuf {
+        Self::cloud_dir().join("safety")
+    }
+
     pub fn config_dir() -> PathBuf {
         Self::data_root().join("config")
     }
