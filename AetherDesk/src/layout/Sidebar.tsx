@@ -15,6 +15,7 @@ interface SidebarProps {
   steamBusy?: boolean;
   dllUpdateAvailable: boolean; // Received from parent (App.tsx)
   updateIsTest: boolean; // Whether the shown update is a test build (red)
+  steamSafeUpdateAvailable?: boolean; // Verified Steam client update ready while blocked (green)
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -25,6 +26,7 @@ export const Sidebar = memo(function Sidebar({
   steamBusy,
   dllUpdateAvailable,
   updateIsTest,
+  steamSafeUpdateAvailable = false,
 }: SidebarProps) {
   return (
     <aside className="sidebar">
@@ -75,12 +77,17 @@ export const Sidebar = memo(function Sidebar({
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
         >
           <span>Aether</span>
-          {dllUpdateAvailable && (
+          {dllUpdateAvailable ? (
             <span
               className={`sidebar-update-dot${updateIsTest ? ' test' : ''}`}
               title={updateIsTest ? 'Aether TEST update available!' : 'AetherDLL update available!'}
             ></span>
-          )}
+          ) : steamSafeUpdateAvailable ? (
+            <span
+              className="sidebar-update-dot steam-safe"
+              title="A verified Steam client update is ready to unlock!"
+            ></span>
+          ) : null}
         </button>
 
         {/* Settings */}

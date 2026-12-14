@@ -42,4 +42,40 @@ describe('Sidebar', () => {
     );
     expect(screen.getByRole('button', { name: 'Backup' }).className).toContain('active');
   });
+
+  it('shows the green steam-safe dot when no Desk/DLL update is pending and respects priority', () => {
+    const { container, rerender } = renderSidebar({
+      dllUpdateAvailable: false,
+      updateIsTest: false,
+      steamSafeUpdateAvailable: true,
+    });
+    expect(container.querySelector('.sidebar-update-dot.steam-safe')).not.toBeNull();
+
+    rerender(
+      <Sidebar
+        activeTab="home"
+        onTabChange={vi.fn()}
+        onSteamAction={vi.fn()}
+        steamRunning={false}
+        dllUpdateAvailable={true}
+        updateIsTest={false}
+        steamSafeUpdateAvailable={true}
+      />
+    );
+    expect(container.querySelector('.sidebar-update-dot.steam-safe')).toBeNull();
+    expect(container.querySelector('.sidebar-update-dot')).not.toBeNull();
+
+    rerender(
+      <Sidebar
+        activeTab="home"
+        onTabChange={vi.fn()}
+        onSteamAction={vi.fn()}
+        steamRunning={false}
+        dllUpdateAvailable={true}
+        updateIsTest={true}
+        steamSafeUpdateAvailable={true}
+      />
+    );
+    expect(container.querySelector('.sidebar-update-dot.test')).not.toBeNull();
+  });
 });

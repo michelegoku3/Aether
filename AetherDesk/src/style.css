@@ -2080,6 +2080,35 @@ body {
   }
 }
 
+/* Verified Steam client update dots are green (cyan = Desk/DLL, red = test). */
+.sidebar-update-dot.steam-safe {
+  background-color: var(--color-installed-green);
+  box-shadow: 0 0 8px var(--color-installed-green);
+  animation-name: steamSafePulseGlow;
+}
+
+.btn-update-dot.steam-safe {
+  background-color: var(--color-installed-green);
+  box-shadow: 0 0 10px var(--color-installed-green);
+  border-color: var(--bg-surface);
+  animation-name: steamSafePulseGlow;
+}
+
+@keyframes steamSafePulseGlow {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-installed-green);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 12px var(--color-installed-green);
+  }
+  100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-installed-green);
+  }
+}
+
 /* ==========================================
    HOME VIEW STYLING
    ========================================== */

@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitTauriEvent, invokeMock, mockInvokeCommands } from '../test/tauriMocks';
 import { DESK_UPDATE_PROGRESS_EVENT } from '../constants/updates';
+import type { SteamUpdateAdvisory } from '../types/steam';
+import { toast } from '../ui/toastStore';
 import { AetherView } from './AetherView';
 
 const baseProps = () => ({
@@ -401,5 +403,133 @@ describe('AetherView Steam close confirm', () => {
     await act(async () => {});
 
     expect(invokeMock.mock.calls.filter(([command]) => command === 'block_steam_updates')).toHaveLength(1);
+  });
+});
+
+const makeAdvisory = (overrides: Partial<SteamUpdateAdvisory> = {}): SteamUpdateAdvisory => ({
+  state: 'update-safe',
+  channel: 'stable',
+  localBuild: 1700000000,
+  latestBuild: 1794536281,
+  approvedBuild: 1794536281,
+  isBlocked: true,
+  minDll: '1.1.1',
+  dllUpdateRecommended: false,
+  ...overrides,
+});
+
+describe('AetherView Steam update advisory indicator', () => {
+  it('shows the pulsing green dot on Unlock Update when blocked and update-safe', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    const { container } = render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true })}
+      />
+    );
+    await act(async () => {});
+
+    const unlockBtn = screen.getByRole('button', { name: 'Unlock Update' });
+    const dot = container.querySelector('.btn-update-dot.steam-safe');
+    expect(dot).not.toBeNull();
+    expect(unlockBtn.contains(dot)).toBe(true);
+    expect(dot?.getAttribute('title')).toMatch(/Unlock Update/i);
+  });
+
+  it('hides the green dot for non-safe states or when Steam updates are not blocked', async () => {
+    mockInvokeCommands({ get_settings: {} });
+
+    for (const state of ['update-pending-review', 'up-to-date', 'unknown', 'local-ahead'] as const) {
+      const { container, unmount } = render(
+        <AetherView
+          {...baseProps()}
+          dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
+          steamUpdateAdvisory={makeAdvisory({ state })}
+        />
+      );
+      await act(async () => {});
+      expect(container.querySelector('.btn-update-dot.steam-safe')).toBeNull();
+      unmount();
+    }
+
+    const { container } = render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: false }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: false })}
+      />
+    );
+    await act(async () => {});
+    expect(container.querySelector('.btn-update-dot.steam-safe')).toBeNull();
+  });
+
+  it('adds a reminder tooltip on Block Update when unblocked-waiting-for-update', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: false }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'unblocked-waiting-for-update', isBlocked: false })}
+      />
+    );
+    await act(async () => {});
+
+    const blockBtn = screen.getByRole('button', { name: 'Block Update' });
+    expect(blockBtn.getAttribute('title')).toMatch(/launch Steam/i);
+  });
+
+  it('refreshes the steam advisory after toggling the update block', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: false,
+      unblock_steam_updates: 'unblocked',
+    });
+    const onRefreshSteamAdvisory = vi.fn().mockResolvedValue(undefined);
+    render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe' })}
+        onRefreshSteamAdvisory={onRefreshSteamAdvisory}
+      />
+    );
+    await act(async () => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock Update' }));
+    await act(async () => {});
+
+    expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(false);
+  });
+
+  it('shows a reminder toast after install_aether_dll when Steam is behind and update-safe', async () => {
+    const showSpy = vi.spyOn(toast, 'show');
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: false,
+      install_aether_dll: 'installed',
+    });
+    render(
+      <AetherView
+        {...baseProps()}
+        isUpdateAvailable
+        dllStatus={{ isInstalled: true, installedVersion: '1.0.3', isSteamBlocked: true }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true })}
+      />
+    );
+    await act(async () => {});
+
+    const dllPanel = screen
+      .getByText('AetherDLL', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(dllPanel).getByRole('button', { name: 'Update' }));
+    await act(async () => {});
+
+    expect(showSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/Unlock Update/i),
+      'info',
+      expect.objectContaining({ replaceKey: 'steam-update-reminder' })
+    );
+    showSpy.mockRestore();
   });
 });

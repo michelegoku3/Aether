@@ -5,7 +5,7 @@ import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { getSettings } from '../hooks/useSettings';
 import { useDeskUpdateProgress } from '../hooks/useDeskUpdateProgress';
 import { DllStatusInfo } from '../types/ui';
-import type { SteamKillConsentArgs } from '../types/steam';
+import type { SteamKillConsentArgs, SteamUpdateAdvisory } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
 import { toast } from '../ui/toastStore';
 
@@ -17,6 +17,8 @@ interface AetherViewProps {
   deskVersion: string;
   isDllUpdateTest: boolean;
   isDeskUpdateTest: boolean;
+  steamUpdateAdvisory?: SteamUpdateAdvisory | null;
+  onRefreshSteamAdvisory?: (forceRefresh?: boolean) => Promise<void>;
   onUpdateComplete: () => void;
   dllStatus: DllStatusInfo;
   onDllStatusChange: () => Promise<void>;
@@ -53,6 +55,8 @@ export const AetherView = memo(function AetherView({
   deskVersion,
   isDllUpdateTest,
   isDeskUpdateTest,
+  steamUpdateAdvisory = null,
+  onRefreshSteamAdvisory,
   onUpdateComplete,
   dllStatus,
   onDllStatusChange,
@@ -268,6 +272,13 @@ export const AetherView = memo(function AetherView({
       const result = await invoke<string>('install_aether_dll', args);
       showStatus(result, 'success');
       await refreshAfterDllChange();
+      if (steamUpdateAdvisory?.state === 'update-safe') {
+        toast.show(
+          'AetherDLL installed. Your Steam client is blocked on an older build — click Unlock Update, launch Steam to update, then Block Update again.',
+          'info',
+          { replaceKey: 'steam-update-reminder' }
+        );
+      }
     } catch (err: unknown) {
       showStatus(`Installation failed: ${toErrorMessage(err)}`, 'error');
     }
@@ -311,6 +322,7 @@ export const AetherView = memo(function AetherView({
       // advisory, so a failure here must not turn a successful write into a
       // rejected promise.
       await onDllStatusChange().catch(() => {});
+      await onRefreshSteamAdvisory?.(false).catch(() => {});
     }
   };
 
@@ -415,6 +427,14 @@ export const AetherView = memo(function AetherView({
     await requestSteamGatedAction({ kind: 'resetPath' });
   };
 
+  const showSteamSafeDot = dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'update-safe';
+  const showUnblockedReminder =
+    !dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'unblocked-waiting-for-update';
+  const steamSafeTooltip =
+    'A verified Steam client update is ready: Unlock Update, launch Steam to update, then Block Update again.';
+  const unblockedReminderTooltip =
+    'Steam updates are unlocked: launch Steam to finish updating before blocking updates again.';
+
   return (
     <div className="aether-view">
       <h1 className="aether-title">AETHER</h1>
@@ -509,8 +529,14 @@ export const AetherView = memo(function AetherView({
           <span className="panel-title">Steam</span>
         </div>
         <div className="panel-actions">
-          <button onClick={() => void handleToggleSteamBlock()} className="panel-btn" disabled={isProcessing}>
+          <button
+            onClick={() => void handleToggleSteamBlock()}
+            className="panel-btn"
+            disabled={isProcessing}
+            title={showSteamSafeDot ? steamSafeTooltip : showUnblockedReminder ? unblockedReminderTooltip : undefined}
+          >
             {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
+            {showSteamSafeDot && <span className="btn-update-dot steam-safe" title={steamSafeTooltip}></span>}
           </button>
 
           <button
