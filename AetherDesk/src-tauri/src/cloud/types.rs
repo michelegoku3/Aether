@@ -73,7 +73,7 @@ pub struct LocalMachineContext {
     pub account_id: Option<String>,
 }
 
-/// Streaming transfer progress parsed from `rclone --use-json-log --stats=100ms`.
+/// Streaming transfer progress parsed from `rclone --use-json-log --stats=500ms`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudTransferProgress {

@@ -4,7 +4,7 @@
 //! AetherDesk never touches `%APPDATA%\rclone`. Tokens and credentials are
 //! scrubbed from stderr/logs before surfacing to the logger or UI.
 
-use crate::cloud::runner::{ProcessOutput, ProcessRunner};
+use crate::cloud::runner::{is_sync_cancelled, ProcessOutput, ProcessRunner};
 use crate::cloud::types::{CloudError, CloudTransferProgress};
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -201,7 +201,7 @@ pub enum RcloneLogEvent {
     Ignored,
 }
 
-/// Parses one JSON log line produced by `rclone --use-json-log --stats=100ms`.
+/// Parses one JSON log line produced by `rclone --use-json-log --stats=500ms`.
 ///
 /// Malformed or non-JSON lines return `RcloneLogEvent::Ignored` without panicking.
 pub fn parse_json_log_line(line: &str, app_id: Option<u32>) -> RcloneLogEvent {
@@ -953,8 +953,32 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             source.to_string(),
             destination.to_string(),
             "--ignore-existing".to_string(),
+            "--transfers=8".to_string(),
+            "--checkers=16".to_string(),
             "--use-json-log".to_string(),
-            "--stats=100ms".to_string(),
+            "--stats=500ms".to_string(),
+            "--stats-log-level=NOTICE".to_string(),
+        ];
+        self.run_transfer(&args, app_id, &mut on_progress)
+    }
+
+    /// Copies a directory tree (`rclone copy`) without deleting extra files on
+    /// the destination, suitable for batched mutable artifact uploads.
+    pub fn copy_dir(
+        &self,
+        source: &str,
+        destination: &str,
+        app_id: Option<u32>,
+        mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
+    ) -> Result<(), CloudError> {
+        let args = vec![
+            "copy".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--transfers=8".to_string(),
+            "--checkers=16".to_string(),
+            "--use-json-log".to_string(),
+            "--stats=500ms".to_string(),
             "--stats-log-level=NOTICE".to_string(),
         ];
         self.run_transfer(&args, app_id, &mut on_progress)
@@ -972,8 +996,10 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             "sync".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--transfers=8".to_string(),
+            "--checkers=16".to_string(),
             "--use-json-log".to_string(),
-            "--stats=100ms".to_string(),
+            "--stats=500ms".to_string(),
             "--stats-log-level=NOTICE".to_string(),
         ];
         self.run_transfer(&args, app_id, &mut on_progress)
@@ -1030,34 +1056,50 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         app_id: Option<u32>,
         on_progress: &mut Option<&mut dyn FnMut(CloudTransferProgress)>,
     ) -> Result<(), CloudError> {
+        if is_sync_cancelled() {
+            return Err(CloudError::Cancelled);
+        }
         self.ensure_config_parent()?;
         let mut args = self.base_args();
         args.extend(sub_args.iter().cloned());
 
+        let mut last_error: Option<String> = None;
+        let mut auth_expired: Option<String> = None;
+
         let output = self
             .runner
-            .run(&self.exe_path, &args, None)
+            .run_streaming(
+                &self.exe_path,
+                &args,
+                None,
+                &mut |line| match parse_json_log_line(line, app_id) {
+                    RcloneLogEvent::Progress(p) => {
+                        if let Some(cb) = on_progress.as_mut() {
+                            cb(p);
+                        }
+                    }
+                    RcloneLogEvent::AuthExpired(msg) => {
+                        if auth_expired.is_none() {
+                            auth_expired = Some(msg);
+                        }
+                    }
+                    RcloneLogEvent::Error(msg) => {
+                        last_error = Some(msg);
+                    }
+                    RcloneLogEvent::Ignored => {}
+                },
+            )
             .map_err(|detail| CloudError::ProcessFailed {
                 tool: "rclone".to_string(),
                 detail: sanitize_rclone_output(&detail),
             })?;
 
-        let mut last_error: Option<String> = None;
-        for line in output.stderr.lines().chain(output.stdout.lines()) {
-            match parse_json_log_line(line, app_id) {
-                RcloneLogEvent::Progress(p) => {
-                    if let Some(cb) = on_progress.as_mut() {
-                        cb(p);
-                    }
-                }
-                RcloneLogEvent::AuthExpired(msg) => {
-                    return Err(CloudError::AuthExpired(msg));
-                }
-                RcloneLogEvent::Error(msg) => {
-                    last_error = Some(msg);
-                }
-                RcloneLogEvent::Ignored => {}
-            }
+        if is_sync_cancelled() {
+            return Err(CloudError::Cancelled);
+        }
+
+        if let Some(msg) = auth_expired {
+            return Err(CloudError::AuthExpired(msg));
         }
 
         if !output.success() {
@@ -1169,6 +1211,10 @@ mod tests {
 
     #[test]
     fn copy_ignore_existing_passes_config_ignore_existing_and_json_log() {
+        let _lock = crate::cloud::runner::SYNC_CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::cloud::runner::reset_sync_cancel();
         let tmp = TempDir::new().unwrap();
         let cfg_path = tmp.path().join("rclone.conf");
         let runner = MockRunner::new(ProcessOutput {
@@ -1533,5 +1579,124 @@ mod tests {
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].windows(2).any(|w| w == ["--retries", "1"]));
+    }
+
+    #[test]
+    fn copy_dir_passes_concurrency_flags_and_streams_progress_live() {
+        use crate::cloud::runner::{reset_sync_cancel, SYNC_CANCEL_TEST_LOCK};
+        let _lock = SYNC_CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_sync_cancel();
+
+        struct StreamingMockRunner {
+            captured: Arc<Mutex<Vec<Vec<String>>>>,
+            lines: Vec<String>,
+        }
+
+        impl ProcessRunner for StreamingMockRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                _args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                panic!("run_transfer should call run_streaming, not run");
+            }
+
+            fn run_streaming(
+                &self,
+                _program: &Path,
+                args: &[String],
+                _cwd: Option<&Path>,
+                on_line: &mut dyn FnMut(&str),
+            ) -> Result<ProcessOutput, String> {
+                self.captured.lock().unwrap().push(args.to_vec());
+                for line in &self.lines {
+                    on_line(line);
+                }
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout: String::new(),
+                    stderr: self.lines.join("\n"),
+                })
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = StreamingMockRunner {
+            captured: captured.clone(),
+            lines: vec![
+                r#"{"level":"notice","msg":"stats","stats":{"bytes":256,"totalBytes":1024,"speed":128.0,"eta":6.0,"transferring":[{"name":"620.lua"}]}}"#.to_string(),
+                r#"{"level":"notice","msg":"stats","stats":{"bytes":1024,"totalBytes":1024,"speed":256.0,"eta":0.0,"transferring":[{"name":"620.lua"}]}}"#.to_string(),
+            ],
+        };
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner);
+
+        let mut seen = Vec::new();
+        let mut cb = |p: CloudTransferProgress| seen.push(p);
+        adapter
+            .copy_dir(
+                "C:/staging",
+                "aether-cloud:AetherCloud/aether",
+                None,
+                Some(&mut cb),
+            )
+            .unwrap();
+
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].transferred_bytes, 256);
+        assert_eq!(seen[1].transferred_bytes, 1024);
+
+        let calls = captured.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&"copy".to_string()));
+        assert!(calls[0].contains(&"--transfers=8".to_string()));
+        assert!(calls[0].contains(&"--checkers=16".to_string()));
+        assert!(calls[0].contains(&"--stats=500ms".to_string()));
+        assert!(!calls[0].iter().any(|a| a.starts_with("--timeout")));
+        assert!(!calls[0].iter().any(|a| a.starts_with("--contimeout")));
+    }
+
+    #[test]
+    fn run_transfer_returns_cancelled_when_sync_cancel_flag_is_set() {
+        use crate::cloud::runner::{
+            cancel_active_sync_process, reset_sync_cancel, SYNC_CANCEL_TEST_LOCK,
+        };
+        let _lock = SYNC_CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        struct CancellingRunner;
+        impl ProcessRunner for CancellingRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                _args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                cancel_active_sync_process();
+                Ok(ProcessOutput {
+                    status_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "terminated".to_string(),
+                })
+            }
+        }
+
+        reset_sync_cancel();
+        let tmp = TempDir::new().unwrap();
+        let adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            tmp.path().join("rclone.conf"),
+            CancellingRunner,
+        );
+        let err = adapter
+            .copy_dir("C:/staging", "aether-cloud:AetherCloud/aether", None, None)
+            .unwrap_err();
+        assert_eq!(err, CloudError::Cancelled);
+        reset_sync_cancel();
     }
 }
