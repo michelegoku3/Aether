@@ -8,9 +8,18 @@ import {
   type ExternalToolInstallProgress,
   type ExternalToolStatus,
 } from '../types/externalTools';
-import type { CloudProviderConfig, CloudProviderId, CloudStatusSnapshot } from '../types/cloud';
+import {
+  CLOUD_SYNC_BATCH_PROGRESS_EVENT,
+  CLOUD_TRANSFER_PROGRESS_EVENT,
+  type CloudProviderConfig,
+  type CloudProviderId,
+  type CloudStatusSnapshot,
+  type CloudSyncBatchProgress,
+  type CloudTransferProgress,
+} from '../types/cloud';
 import {
   cloudCancelAuth,
+  cloudCancelSync,
   cloudConfigureProvider,
   cloudGetStatus,
   cloudSyncAll,
@@ -57,6 +66,20 @@ function providerDisplayLabel(raw: string): string {
   return PROVIDER_OPTIONS.find((opt) => opt.id === normalized)?.label ?? raw;
 }
 
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatSpeed(bps: number): string {
+  if (bps >= 1024 * 1024) {
+    return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+  if (bps >= 1024) {
+    return `${(bps / 1024).toFixed(0)} KB/s`;
+  }
+  return `${bps} B/s`;
+}
+
 export const BackupView = memo(function BackupView({ onSettingsUpdated }: BackupViewProps) {
   const [status, setStatus] = useState<CloudStatusSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -67,6 +90,9 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const [authorizing, setAuthorizing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [cancellingSync, setCancellingSync] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<CloudSyncBatchProgress | null>(null);
+  const [transferProgress, setTransferProgress] = useState<CloudTransferProgress | null>(null);
   const [savingSetting, setSavingSetting] = useState(false);
   const userEditedProviderRef = useRef(false);
 
@@ -97,7 +123,12 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const refreshAll = useCallback(async () => {
     const [statusResult, settingsResult] = await Promise.allSettled([cloudGetStatus(), getSettings()]);
     if (statusResult.status === 'fulfilled') {
-      setStatus(statusResult.value);
+      const snap = statusResult.value;
+      setStatus(snap);
+      if (snap.activeBatch?.active) {
+        setSyncingAll(true);
+        setBatchProgress(snap.activeBatch);
+      }
     }
     if (settingsResult.status === 'fulfilled') {
       const loaded = settingsResult.value;
@@ -120,24 +151,50 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | null = null;
-    void listen<ExternalToolInstallProgress>(EXTERNAL_TOOL_PROGRESS_EVENT, (event) => {
-      if (!active) return;
-      if (event.payload.toolId === 'ludusavi' || event.payload.toolId === 'rclone') {
-        setInstallProgress(event.payload);
-      }
-    })
-      .then((fn) => {
-        if (active) unlisten = fn;
-        else fn();
+    const unlisteners: Array<() => void> = [];
+
+    const register = <T,>(eventName: string, handler: (payload: T) => void) => {
+      void listen<T>(eventName, (event) => {
+        if (!active) return;
+        handler(event.payload);
       })
-      .catch(() => {});
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+    };
+
+    register<ExternalToolInstallProgress>(EXTERNAL_TOOL_PROGRESS_EVENT, (payload) => {
+      if (payload.toolId === 'ludusavi' || payload.toolId === 'rclone') {
+        setInstallProgress(payload);
+      }
+    });
+
+    register<CloudSyncBatchProgress>(CLOUD_SYNC_BATCH_PROGRESS_EVENT, (payload) => {
+      if (payload.active) {
+        setSyncingAll(true);
+        setBatchProgress(payload);
+      } else {
+        setSyncingAll(false);
+        setCancellingSync(false);
+        setBatchProgress(null);
+        setTransferProgress(null);
+        void refreshAll();
+      }
+    });
+
+    register<CloudTransferProgress>(CLOUD_TRANSFER_PROGRESS_EVENT, (payload) => {
+      setTransferProgress(payload);
+    });
 
     return () => {
       active = false;
-      if (unlisten) unlisten();
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
-  }, []);
+  }, [refreshAll]);
 
   const persistCloudPatch = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -261,8 +318,21 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     }
   };
 
+  const handleCancelSync = async () => {
+    setCancellingSync(true);
+    try {
+      await cloudCancelSync();
+      showToast('Cloud sync cancelled.', 'info');
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+      setCancellingSync(false);
+    }
+  };
+
   const handleSyncAll = async () => {
     setSyncingAll(true);
+    setCancellingSync(false);
+    setTransferProgress(null);
     try {
       const results = await cloudSyncAll();
       await refreshAll();
@@ -279,9 +349,17 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         }
       }
     } catch (err) {
+      if (isCancelledError(err)) {
+        showToast('Cloud sync cancelled.', 'info');
+        await refreshAll();
+        return;
+      }
       showToast(toErrorMessage(err), 'error');
     } finally {
       setSyncingAll(false);
+      setCancellingSync(false);
+      setBatchProgress(null);
+      setTransferProgress(null);
     }
   };
 
@@ -357,16 +435,90 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               {configuredProvider ? ` (${remotePath || 'AetherCloud'})` : ''}
               {syncedAppsCount > 0 ? ` — ${syncedAppsCount} synced game(s)` : ''}
             </span>
-            <button
-              type="button"
-              className="action-btn"
-              disabled={syncingAll || authorizing || !configuredProvider || !toolsReady}
-              title={testDisabledTitle}
-              onClick={() => void handleSyncAll()}
-            >
-              {syncingAll ? 'Syncing...' : 'Sync all'}
-            </button>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="action-btn"
+                disabled={syncingAll || authorizing || !configuredProvider || !toolsReady}
+                title={testDisabledTitle}
+                onClick={() => void handleSyncAll()}
+              >
+                {syncingAll ? 'Syncing...' : 'Sync all'}
+              </button>
+              {syncingAll && (
+                <button
+                  type="button"
+                  className="action-btn"
+                  disabled={cancellingSync}
+                  onClick={() => void handleCancelSync()}
+                >
+                  {cancellingSync ? 'Cancelling...' : 'Cancel'}
+                </button>
+              )}
+            </div>
           </div>
+
+          {syncingAll && (
+            <div style={{ margin: '6px 0 10px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  fontSize: '12px',
+                  color: 'var(--color-muted)',
+                  marginBottom: '6px',
+                }}
+              >
+                <span>
+                  {batchProgress
+                    ? `Syncing ${batchProgress.completed}/${batchProgress.total}` +
+                      (batchProgress.currentAppId ? ` — App ${batchProgress.currentAppId}` : '') +
+                      ` · ${batchProgress.currentStage}`
+                    : 'Syncing to cloud...'}
+                </span>
+                {transferProgress && transferProgress.totalBytes > 0 && (
+                  <span>
+                    {formatMegabytes(transferProgress.transferredBytes)} /{' '}
+                    {formatMegabytes(transferProgress.totalBytes)}
+                    {transferProgress.speedBps > 0 ? ` · ${formatSpeed(transferProgress.speedBps)}` : ''}
+                  </span>
+                )}
+              </div>
+              {transferProgress?.currentFile && (
+                <div
+                  style={{
+                    fontSize: '11.5px',
+                    opacity: 0.75,
+                    marginBottom: '6px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={transferProgress.currentFile}
+                >
+                  {transferProgress.currentFile}
+                </div>
+              )}
+              <div className="tool-install-progress-track">
+                <div
+                  className="tool-install-progress-bar"
+                  style={{
+                    width: `${
+                      transferProgress && transferProgress.totalBytes > 0
+                        ? Math.min(
+                            100,
+                            Math.round((transferProgress.transferredBytes / transferProgress.totalBytes) * 100)
+                          )
+                        : batchProgress && batchProgress.total > 0
+                          ? Math.min(100, Math.round((batchProgress.completed / batchProgress.total) * 100))
+                          : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="settings-toggle-row" title="Enable Cloud Saves sync controls and automatic exit backup">
             <span className="settings-toggle-text">Enable Cloud Saves</span>

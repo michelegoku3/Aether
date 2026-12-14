@@ -24,6 +24,10 @@ export function cloudCancelAuth(): Promise<boolean> {
   return invoke<boolean>('cloud_cancel_auth');
 }
 
+export function cloudCancelSync(): Promise<boolean> {
+  return invoke<boolean>('cloud_cancel_sync');
+}
+
 export function cloudTestConnection(): Promise<boolean> {
   return invoke<boolean>('cloud_test_connection');
 }

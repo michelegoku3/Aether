@@ -337,6 +337,7 @@ fn main() {
             commands::cloud::cloud_get_status,
             commands::cloud::cloud_configure_provider,
             commands::cloud::cloud_cancel_auth,
+            commands::cloud::cloud_cancel_sync,
             commands::cloud::cloud_test_connection,
             commands::cloud::cloud_backup_game,
             commands::cloud::cloud_restore_game,

@@ -178,4 +178,57 @@ describe('BackupView', () => {
     fireEvent.click(syncAllBtn);
     await waitFor(() => expect(syncAllSpy).toHaveBeenCalledOnce());
   });
+
+  it('restores active sync batch progress on mount and cancels via cloudCancelSync', async () => {
+    vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue({
+      ...makeStatus(true, 'onedrive'),
+      activeBatch: {
+        active: true,
+        completed: 6,
+        total: 18,
+        currentAppId: 1091500,
+        currentStage: 'Checking saves...',
+        synced: 5,
+        conflicts: 0,
+        failed: 0,
+        cancelled: false,
+      },
+    });
+    const cancelSyncSpy = vi.spyOn(cloudApi, 'cloudCancelSync').mockResolvedValue(true);
+    const toastSpy = vi.spyOn(toast, 'show');
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'get_settings') return makeSettings({ cloud_provider: 'onedrive', cloud_saves_enabled: true });
+      return undefined;
+    });
+
+    render(<BackupView />);
+
+    expect(await screen.findByText(/Syncing 6\/18 — App 1091500 · Checking saves\.\.\./)).toBeTruthy();
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => expect(cancelSyncSpy).toHaveBeenCalledOnce());
+    expect(toastSpy).toHaveBeenCalledWith('Cloud sync cancelled.', 'info', expect.anything());
+  });
+
+  it('shows an info toast instead of error when Sync all is cancelled', async () => {
+    vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue(makeStatus(true, 'onedrive'));
+    vi.spyOn(cloudApi, 'cloudSyncAll').mockRejectedValue('CANCELLED: Operation cancelled by user.');
+    const toastSpy = vi.spyOn(toast, 'show');
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'get_settings') return makeSettings({ cloud_provider: 'onedrive', cloud_saves_enabled: true });
+      return undefined;
+    });
+
+    render(<BackupView />);
+
+    const syncAllBtn = await screen.findByRole('button', { name: 'Sync all' });
+    await waitFor(() => expect(syncAllBtn).toBeEnabled());
+    fireEvent.click(syncAllBtn);
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith('Cloud sync cancelled.', 'info', expect.anything());
+    });
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.stringContaining('CANCELLED'), 'error', expect.anything());
+  });
 });

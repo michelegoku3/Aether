@@ -65,6 +65,18 @@ export interface AppCloudState {
   pendingConflict: CloudConflictInfo | null;
 }
 
+export interface CloudSyncBatchProgress {
+  active: boolean;
+  completed: number;
+  total: number;
+  currentAppId: number | null;
+  currentStage: string;
+  synced: number;
+  conflicts: number;
+  failed: number;
+  cancelled: boolean;
+}
+
 export interface CloudStatusSnapshot {
   setupState: CloudSetupState;
   enabled: boolean;
@@ -76,6 +88,7 @@ export interface CloudStatusSnapshot {
   ludusavi: ExternalToolStatus;
   rclone: ExternalToolStatus;
   apps: AppCloudState[];
+  activeBatch?: CloudSyncBatchProgress | null;
 }
 
 export interface CloudTransferProgress {
@@ -104,6 +117,7 @@ export interface SafetyBackupInfo {
 }
 
 export const CLOUD_TRANSFER_PROGRESS_EVENT = 'cloud-transfer-progress';
+export const CLOUD_SYNC_BATCH_PROGRESS_EVENT = 'cloud-sync-batch-progress';
 
 export type CloudConfigureProviderArgs = {
   config: CloudProviderConfig;

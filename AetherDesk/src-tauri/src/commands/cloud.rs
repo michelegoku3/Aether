@@ -22,7 +22,9 @@ use crate::cloud::rclone::{
     cancel_active_oauth, remote_spec, sanitize_rclone_output, CloudProviderConfig, RcloneAdapter,
 };
 use crate::cloud::redirects::build_redirects;
-use crate::cloud::runner::{is_sync_cancelled, reset_sync_cancel, SystemProcessRunner};
+use crate::cloud::runner::{
+    cancel_active_sync_process, is_sync_cancelled, reset_sync_cancel, SystemProcessRunner,
+};
 use crate::cloud::safety::{
     create_safety_snapshot, list_safety_snapshots, restore_safety_snapshot_files, SafetyBackupInfo,
     SafetySnapshotSources,
@@ -287,6 +289,13 @@ pub async fn cloud_configure_provider(
 pub fn cloud_cancel_auth() -> Result<bool, String> {
     let cancelled = cancel_active_oauth();
     crate::desk_log_info!("cloud", "cloud_cancel_auth requested (killed={cancelled})");
+    Ok(cancelled)
+}
+
+#[tauri::command]
+pub fn cloud_cancel_sync() -> Result<bool, String> {
+    let cancelled = cancel_active_sync_process();
+    crate::desk_log_info!("cloud", "cloud_cancel_sync requested (killed={cancelled})");
     Ok(cancelled)
 }
 
