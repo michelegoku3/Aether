@@ -533,3 +533,44 @@ describe('AetherView Steam update advisory indicator', () => {
     showSpy.mockRestore();
   });
 });
+
+describe('AetherView Steam build badge', () => {
+  const steamMetaText = () => {
+    const steamPanel = screen.getByText('Steam', { selector: '.panel-title' }).closest('.aether-panel') as HTMLElement;
+    return steamPanel.querySelector('.panel-meta')?.textContent ?? null;
+  };
+
+  it('shows s<build> for stable channel and b<build> for beta channel', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    const { rerender } = render(
+      <AetherView {...baseProps()} steamUpdateAdvisory={makeAdvisory({ channel: 'stable', localBuild: 1794536281 })} />
+    );
+    await act(async () => {});
+    expect(steamMetaText()).toBe('s1794536281');
+
+    rerender(
+      <AetherView {...baseProps()} steamUpdateAdvisory={makeAdvisory({ channel: 'beta', localBuild: 1797035034 })} />
+    );
+    await act(async () => {});
+    expect(steamMetaText()).toBe('b1797035034');
+  });
+
+  it('shows ellipsis while resolving and N/A when channel or build is unknown', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    const { rerender } = render(<AetherView {...baseProps()} steamUpdateAdvisory={null} />);
+    await act(async () => {});
+    expect(steamMetaText()).toBe('…');
+
+    rerender(
+      <AetherView {...baseProps()} steamUpdateAdvisory={makeAdvisory({ channel: 'unknown', localBuild: 1794536281 })} />
+    );
+    await act(async () => {});
+    expect(steamMetaText()).toBe('N/A');
+
+    rerender(
+      <AetherView {...baseProps()} steamUpdateAdvisory={makeAdvisory({ channel: 'stable', localBuild: null })} />
+    );
+    await act(async () => {});
+    expect(steamMetaText()).toBe('N/A');
+  });
+});

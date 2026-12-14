@@ -427,6 +427,14 @@ export const AetherView = memo(function AetherView({
     await requestSteamGatedAction({ kind: 'resetPath' });
   };
 
+  const formatSteamBuild = (advisory: SteamUpdateAdvisory | null) => {
+    if (advisory === null) return '…';
+    if (advisory.localBuild == null) return 'N/A';
+    if (advisory.channel === 'stable') return `s${advisory.localBuild}`;
+    if (advisory.channel === 'beta') return `b${advisory.localBuild}`;
+    return 'N/A';
+  };
+
   const showSteamSafeDot = dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'update-safe';
   const showUnblockedReminder =
     !dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'unblocked-waiting-for-update';
@@ -527,6 +535,7 @@ export const AetherView = memo(function AetherView({
       <div className="aether-panel">
         <div className="panel-header">
           <span className="panel-title">Steam</span>
+          <span className="panel-meta">{formatSteamBuild(steamUpdateAdvisory)}</span>
         </div>
         <div className="panel-actions">
           <button
