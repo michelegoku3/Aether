@@ -132,6 +132,22 @@ pub fn is_steam_blocked(app: tauri::AppHandle) -> Result<bool, String> {
     SteamUpdateGuard::new(steam_path).is_blocked()
 }
 
+#[tauri::command]
+pub async fn check_steam_client_update(
+    app: tauri::AppHandle,
+    force_refresh: Option<bool>,
+) -> Result<crate::steam::update_advisory::SteamUpdateAdvisory, String> {
+    let steam_path = configured_steam_path(&app).unwrap_or_default();
+    if steam_path.trim().is_empty() {
+        return Ok(crate::steam::update_advisory::SteamUpdateAdvisory::unknown());
+    }
+    Ok(crate::steam::update_advisory::check_steam_client_advisory(
+        &steam_path,
+        force_refresh.unwrap_or(false),
+    )
+    .await)
+}
+
 /// Steam must not be running while Aether rewrites or removes its bootstrapper
 /// config. The gate refuses without the user's YES from the "Close Steam?"
 /// popup, so a stale or hostile client can never make AetherDesk terminate

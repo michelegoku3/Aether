@@ -885,6 +885,7 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("check_aether_dll_update", &[]),
         ("is_dll_installed", &[]),
         ("is_steam_blocked", &[]),
+        ("check_steam_client_update", &["forceRefresh"]),
         ("block_steam_updates", &["allowSteamKill"]),
         ("unblock_steam_updates", &["allowSteamKill"]),
         // Stable contracts (see docs/shared_contracts.md §7 for the wire-key table).
@@ -945,6 +946,10 @@ fn documented_command_contracts_have_the_expected_keys() {
 /// When a new command shows up in this list the test fails: it signals either
 /// a missing UI wiring or a command to remove.
 const DOCUMENTED_UNUSED_COMMANDS: &[(&str, &str)] = &[
+    (
+        "check_steam_client_update",
+        "pending frontend wiring into useUpdateCoordinator",
+    ),
     (
         "generate_hubcap_workshop_manifest",
         "the synchronizer's Workshop lane generates manifests on its own; no manual UI",
