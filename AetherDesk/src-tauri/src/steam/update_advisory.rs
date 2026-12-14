@@ -150,10 +150,37 @@ pub fn detect_local_steam_channel(steam_dir: &Path) -> SteamChannel {
 
 /// Detects the local Steam client build ID from on-disk manifests, falling back
 /// to `aethercore/status.json` when the package manifests are unavailable.
+///
+/// On 64-bit Steam installations (`steam_client_win64.installed` present), a
+/// missing `steam_client_win64.manifest` (for example after a blocked channel
+/// switch) must never fall back to a stale legacy `steam_client_win32.manifest`.
 pub fn detect_local_steam_build(steam_dir: &Path) -> Option<u64> {
+    let channel = detect_local_steam_channel(steam_dir);
+    detect_local_steam_build_for_channel(steam_dir, channel)
+}
+
+fn detect_local_steam_build_for_channel(steam_dir: &Path, channel: SteamChannel) -> Option<u64> {
     let package_dir = steam_dir.join("package");
-    parse_kv1_manifest_version(&package_dir.join("steam_client_win64.manifest"))
-        .or_else(|| parse_kv1_manifest_version(&package_dir.join("steam_client_win32.manifest")))
+    let manifest_build = match channel {
+        SteamChannel::Beta => {
+            parse_kv1_manifest_version(&package_dir.join("steam_client_publicbeta_win64.manifest"))
+                .or_else(|| {
+                    parse_kv1_manifest_version(&package_dir.join("steam_client_win64.manifest"))
+                })
+        }
+        SteamChannel::Stable | SteamChannel::Unknown => {
+            parse_kv1_manifest_version(&package_dir.join("steam_client_win64.manifest"))
+        }
+    };
+
+    manifest_build
+        .or_else(|| {
+            if package_dir.join("steam_client_win64.installed").is_file() {
+                None
+            } else {
+                parse_kv1_manifest_version(&package_dir.join("steam_client_win32.manifest"))
+            }
+        })
         .or_else(|| parse_status_json_build(&steam_dir.join("aethercore").join("status.json")))
 }
 
@@ -388,7 +415,12 @@ async fn fetch_remote_policy() -> Result<RemoteSteamUpdatePolicy, String> {
     let client =
         crate::updater::http::update_client_with(REMOTE_REQUEST_TIMEOUT, REMOTE_REQUEST_TIMEOUT);
 
-    let policy_raw = fetch_text(&client, REMOTE_POLICY_URL).await?;
+    let epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let url = format!("{}?t={}", REMOTE_POLICY_URL, epoch_secs);
+    let policy_raw = fetch_text(&client, &url).await?;
     parse_remote_policy(&policy_raw)
 }
 
@@ -840,5 +872,41 @@ mod tests {
 
         let bypassed = cache.get_fresh(t0 + Duration::from_secs(1), true);
         assert_eq!(bypassed, None);
+    }
+
+    #[test]
+    fn detect_build_skips_stale_win32_manifest_when_win64_installed_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("package");
+        fs::create_dir_all(&pkg).expect("package dir");
+        fs::write(pkg.join("steam_client_win64.installed"), b"installed\n")
+            .expect("win64.installed");
+        fs::write(
+            pkg.join("steam_client_win32.manifest"),
+            "\"win32\"\n{\n\t\"version\"\t\t\"1769731672\"\n}\n",
+        )
+        .expect("win32.manifest");
+
+        assert_eq!(detect_local_steam_build(dir.path()), None);
+    }
+
+    #[test]
+    fn detect_build_prefers_publicbeta_win64_manifest_on_beta_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("package");
+        fs::create_dir_all(&pkg).expect("package dir");
+        fs::write(pkg.join("beta"), "publicbeta\n").expect("beta");
+        fs::write(
+            pkg.join("steam_client_publicbeta_win64.manifest"),
+            "\"win64\"\n{\n\t\"version\"\t\t\"1797035034\"\n}\n",
+        )
+        .expect("publicbeta manifest");
+        fs::write(
+            pkg.join("steam_client_win64.manifest"),
+            "\"win64\"\n{\n\t\"version\"\t\t\"1794536281\"\n}\n",
+        )
+        .expect("stable manifest");
+
+        assert_eq!(detect_local_steam_build(dir.path()), Some(1797035034));
     }
 }
