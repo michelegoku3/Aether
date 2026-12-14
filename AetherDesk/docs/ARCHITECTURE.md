@@ -167,7 +167,7 @@ uses the same wait before replacing files in the Steam folder.
 - **Settings and UI.** Opt-out inclusion toggles (`cloud_include_saves`,
   `cloud_include_achievements`, `cloud_include_playtime`,
   `cloud_include_lua_manifests`) and `cloud_auto_sync_on_exit` live in
-  `AppSettings` and are configured in `SettingsCloudSection.tsx`; per-game
+  `AppSettings` and are configured in `BackupView.tsx`; per-game
   sync, safety backup restore and Steam-close confirmation flow through
   `useCloudSaves.ts` and `LibraryGameActionsModal.tsx`.
 

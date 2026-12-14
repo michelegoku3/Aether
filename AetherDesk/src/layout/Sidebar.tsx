@@ -1,11 +1,10 @@
 import { memo } from 'react';
 
-export type TabType = 'aether' | 'home' | 'store' | 'library' | 'settings' | 'log';
+export type TabType = 'aether' | 'home' | 'store' | 'library' | 'backup' | 'settings' | 'log';
 
 interface SidebarProps {
   activeTab: TabType;
   onTabChange: (tab: TabType) => void;
-  onBackupClick: () => void;
   onSteamAction: () => void;
   // Steam state from the shared monitor (core::steam_monitor): null = waiting
   // for the first read. Drives the Start/Restart label.
@@ -21,7 +20,6 @@ interface SidebarProps {
 export const Sidebar = memo(function Sidebar({
   activeTab,
   onTabChange,
-  onBackupClick,
   onSteamAction,
   steamRunning,
   steamBusy,
@@ -59,7 +57,11 @@ export const Sidebar = memo(function Sidebar({
           Library
         </button>
 
-        <button type="button" className="nav-item" onClick={onBackupClick}>
+        <button
+          type="button"
+          className={`nav-item ${activeTab === 'backup' ? 'active' : ''}`}
+          onClick={() => onTabChange('backup')}
+        >
           Backup
         </button>
 

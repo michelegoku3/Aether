@@ -5,6 +5,7 @@ import { SettingsView, type SettingsGuard } from '../views/SettingsView';
 import { AetherView } from '../views/AetherView';
 import { LibraryView } from '../views/LibraryView';
 import { HomeView } from '../views/HomeView';
+import { BackupView } from '../views/BackupView';
 import { LogView } from '../views/LogView';
 import { DllStatusInfo } from '../types/ui';
 
@@ -75,6 +76,14 @@ export const MainContent = memo(function MainContent({
       return (
         <main className="main-content">
           <HomeView />
+        </main>
+      );
+    }
+
+    if (activeTab === 'backup') {
+      return (
+        <main className="main-content">
+          <BackupView />
         </main>
       );
     }

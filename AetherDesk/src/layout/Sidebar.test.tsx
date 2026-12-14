@@ -8,7 +8,6 @@ const renderSidebar = (overrides: Partial<React.ComponentProps<typeof Sidebar>> 
     <Sidebar
       activeTab="home"
       onTabChange={vi.fn()}
-      onBackupClick={vi.fn()}
       onSteamAction={vi.fn()}
       steamRunning={false}
       dllUpdateAvailable={false}
@@ -18,18 +17,29 @@ const renderSidebar = (overrides: Partial<React.ComponentProps<typeof Sidebar>> 
   );
 
 describe('Sidebar', () => {
-  it('invokes onBackupClick without switching tabs when Backup is clicked', async () => {
+  it('switches to the backup tab when Backup is clicked and highlights it when active', async () => {
     const user = userEvent.setup();
     const onTabChange = vi.fn();
-    const onBackupClick = vi.fn();
-    renderSidebar({ onTabChange, onBackupClick });
+    const { rerender } = renderSidebar({ onTabChange });
 
     const backup = screen.getByRole('button', { name: 'Backup' });
     expect(backup).toBeEnabled();
+    expect(backup.className).not.toContain('active');
 
     await user.click(backup);
 
-    expect(onBackupClick).toHaveBeenCalledOnce();
-    expect(onTabChange).not.toHaveBeenCalled();
+    expect(onTabChange).toHaveBeenCalledWith('backup');
+
+    rerender(
+      <Sidebar
+        activeTab="backup"
+        onTabChange={onTabChange}
+        onSteamAction={vi.fn()}
+        steamRunning={false}
+        dllUpdateAvailable={false}
+        updateIsTest={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Backup' }).className).toContain('active');
   });
 });

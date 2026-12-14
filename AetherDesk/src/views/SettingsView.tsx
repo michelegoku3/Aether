@@ -5,7 +5,6 @@ import { SettingsAetherSection } from './settings/SettingsAetherSection';
 import { SettingsSteamSection } from './settings/SettingsSteamSection';
 import { SettingsProvidersSection } from './settings/SettingsProvidersSection';
 import { SettingsStoreSection } from './settings/SettingsStoreSection';
-import { SettingsCloudSection } from './settings/SettingsCloudSection';
 import { SettingsAppearanceSection } from './settings/SettingsAppearanceSection';
 import { LuaToolsLoginModal } from './settings/LuaToolsLoginModal';
 import type { SettingsGuard } from './settings/types';
@@ -142,28 +141,6 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           setStoreFrontFilter={(value) => c.setField('storeFrontFilter', value)}
           storeCurrency={form.storeCurrency}
           setStoreCurrency={(value) => c.setField('storeCurrency', value)}
-        />
-        <div className="settings-separator"></div>
-
-        <SettingsCloudSection
-          cloudSavesEnabled={form.cloudSavesEnabled}
-          setCloudSavesEnabled={(value) => c.setField('cloudSavesEnabled', value)}
-          cloudProvider={form.cloudProvider}
-          setCloudProvider={(value) => c.setField('cloudProvider', value)}
-          cloudRemoteName={form.cloudRemoteName}
-          cloudRemotePath={form.cloudRemotePath}
-          setCloudRemotePath={(value) => c.setField('cloudRemotePath', value)}
-          cloudAutoSyncOnExit={form.cloudAutoSyncOnExit}
-          setCloudAutoSyncOnExit={(value) => c.setField('cloudAutoSyncOnExit', value)}
-          cloudIncludeSaves={form.cloudIncludeSaves}
-          setCloudIncludeSaves={(value) => c.setField('cloudIncludeSaves', value)}
-          cloudIncludeAchievements={form.cloudIncludeAchievements}
-          setCloudIncludeAchievements={(value) => c.setField('cloudIncludeAchievements', value)}
-          cloudIncludePlaytime={form.cloudIncludePlaytime}
-          setCloudIncludePlaytime={(value) => c.setField('cloudIncludePlaytime', value)}
-          cloudIncludeLuaManifests={form.cloudIncludeLuaManifests}
-          setCloudIncludeLuaManifests={(value) => c.setField('cloudIncludeLuaManifests', value)}
-          showStatus={c.showStatus}
         />
         <div className="settings-separator"></div>
 

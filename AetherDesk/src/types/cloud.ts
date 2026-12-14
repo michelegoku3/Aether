@@ -23,7 +23,7 @@ export type AppSyncPhase =
 export type CloudProviderId = 'drive' | 'oneDrive' | 'dropbox' | 's3' | 'webdav' | 'local';
 
 export type CloudProviderConfig =
-  | { provider: 'drive' }
+  | { provider: 'drive'; clientId?: string; clientSecret?: string }
   | { provider: 'oneDrive' }
   | { provider: 'dropbox' }
   | {

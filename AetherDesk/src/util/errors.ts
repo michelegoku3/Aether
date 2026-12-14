@@ -42,7 +42,11 @@ const ErrorCodes = {
   HUBCAP_KEY_REQUIRED_FOR_UPDATES: 'HUBCAP_KEY_REQUIRED_FOR_UPDATES',
   CONFIG_CONFLICT: 'CONFIG_CONFLICT',
   GAME_BUSY: 'GAME_BUSY',
+  CANCELLED: 'CANCELLED',
 } as const;
+
+/** True when the backend reports a user-cancelled operation (e.g. OAuth cancel). */
+export const isCancelledError = (err: unknown): boolean => getErrorCode(err) === ErrorCodes.CANCELLED;
 
 /** True when the backend reports a concurrent settings change. */
 export const isSettingsConflict = (err: unknown): boolean => getErrorCode(err) === ErrorCodes.SETTINGS_CONFLICT;
