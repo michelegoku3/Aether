@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { buildHeroUrls } from '../ui/GameHeroImage';
 import { ModalShell } from '../ui/ModalShell';
 import { RefreshIcon } from '../ui/icons';
 import { StatusType } from '../types/ui';
@@ -10,6 +11,7 @@ export interface BulkUpdateGame {
   appId: string;
   name: string;
   imageUrl?: string;
+  heroImageUrl?: string;
 }
 
 export interface LuaGameUpdateStateEntry {
@@ -67,7 +69,7 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
   const [filter, setFilter] = useState<UpdatesFilter>('all');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [busy, setBusy] = useState<BulkProgress | null>(null);
-  const [failedImages, setFailedImages] = useState<Record<number, true>>({});
+  const [thumbIndexById, setThumbIndexById] = useState<Record<number, number>>({});
 
   const appIds = useMemo(
     () => games.map((g) => Number(g.appId)).filter((id) => Number.isFinite(id) && id > 0),
@@ -115,7 +117,8 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
       games.map((game) => {
         const id = Number(game.appId);
         const state = statesByAppId[id] ?? { appId: id, updatesEnabled: false, hasPins: false };
-        return { game, id, ...state };
+        const thumbUrls = buildHeroUrls(String(game.appId), game.heroImageUrl || game.imageUrl);
+        return { game, id, thumbUrls, ...state };
       }),
     [games, statesByAppId]
   );
@@ -287,6 +290,7 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
                     ? 'dlc-status-pill--installed'
                     : 'dlc-status-pill--missing';
                 const pillText = !row.hasPins ? 'No pins' : row.updatesEnabled ? 'On' : 'Blocked';
+                const thumbUrl = row.thumbUrls[thumbIndexById[row.id] ?? 0];
                 return (
                   <div
                     key={row.id}
@@ -294,13 +298,18 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
                     onClick={() => toggleSelect(row.id, row.hasPins)}
                     title={!row.hasPins ? 'This Lua file has no manifest pins to toggle.' : undefined}
                   >
-                    {row.game.imageUrl && !failedImages[row.id] ? (
+                    {thumbUrl ? (
                       <img
                         className="dlc-row-thumb"
-                        src={row.game.imageUrl}
+                        src={thumbUrl}
                         alt=""
                         loading="lazy"
-                        onError={() => setFailedImages((prev) => ({ ...prev, [row.id]: true }))}
+                        onError={() =>
+                          setThumbIndexById((prev) => ({
+                            ...prev,
+                            [row.id]: (prev[row.id] ?? 0) + 1,
+                          }))
+                        }
                       />
                     ) : (
                       <div className="dlc-row-thumb dlc-row-thumb--empty">LUA</div>

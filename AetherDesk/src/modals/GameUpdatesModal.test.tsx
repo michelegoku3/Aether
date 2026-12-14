@@ -50,4 +50,53 @@ describe('GameUpdatesModal', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(onStatus).toHaveBeenCalledWith('Unblocked updates for 1 of 1 game.', 'success');
   });
+
+  it('uses landscape header URLs instead of portrait library_600x900 and advances on error to LUA fallback', async () => {
+    localStorage.clear();
+    const portraitUrl = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/480/library_600x900_2x.jpg';
+    const customHeroUrl = 'https://cdn.example.test/steam/apps/730/library_hero.jpg';
+    const gamesWithArt: BulkUpdateGame[] = [
+      { appId: '480', name: 'Spacewar', imageUrl: portraitUrl },
+      { appId: '730', name: 'Counter-Strike 2', imageUrl: portraitUrl, heroImageUrl: customHeroUrl },
+    ];
+    mockInvokeCommands({
+      get_lua_game_update_states: [
+        { appId: 480, updatesEnabled: true, hasPins: true },
+        { appId: 730, updatesEnabled: false, hasPins: true },
+      ],
+    });
+
+    const { container } = render(
+      <GameUpdatesModal games={gamesWithArt} onStatus={vi.fn()} onRefresh={vi.fn()} onClose={vi.fn()} />
+    );
+
+    await screen.findByText('Spacewar');
+
+    const imgs = () => Array.from(container.querySelectorAll('img.dlc-row-thumb')) as HTMLImageElement[];
+    expect(imgs()).toHaveLength(2);
+
+    // Row 1 (no heroImageUrl, only portrait imageUrl) skips library_600x900 and starts on landscape library_header.jpg.
+    const firstInitialSrc = imgs()[0].getAttribute('src') ?? '';
+    expect(firstInitialSrc).not.toContain('library_600x900');
+    expect(firstInitialSrc).toContain('/480/library_header.jpg');
+
+    // Row 2 prefers its landscape heroImageUrl.
+    expect(imgs()[1].getAttribute('src')).toBe(customHeroUrl);
+
+    // Firing error on Row 1 advances to the next landscape candidate.
+    fireEvent.error(imgs()[0]);
+    const secondCandidateSrc = imgs()[0].getAttribute('src') ?? '';
+    expect(secondCandidateSrc).not.toBe(firstInitialSrc);
+    expect(secondCandidateSrc).toContain('/480/');
+
+    // Exhausting all candidates on Row 1 falls back to the LUA placeholder.
+    for (let i = 0; i < 20; i += 1) {
+      const current = container.querySelector('.dlc-row img.dlc-row-thumb');
+      if (!current || current.getAttribute('src') === customHeroUrl) break;
+      fireEvent.error(current);
+    }
+
+    expect(container.querySelectorAll('.dlc-row-thumb--empty')).toHaveLength(1);
+    expect(container.querySelector('.dlc-row-thumb--empty')?.textContent).toBe('LUA');
+  });
 });

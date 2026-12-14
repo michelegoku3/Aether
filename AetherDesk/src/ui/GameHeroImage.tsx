@@ -75,7 +75,7 @@ const isLandscapeCandidateUrl = (url?: string | null) => {
   );
 };
 
-const buildHeroUrls = (appId: string, canonicalUrl?: string) => {
+export const buildHeroUrls = (appId: string, canonicalUrl?: string) => {
   const seen = new Set<string>();
   const urls: string[] = [];
   const push = (url?: string | null) => {
