@@ -78,6 +78,15 @@ export interface CloudStatusSnapshot {
   apps: AppCloudState[];
 }
 
+export interface CloudTransferProgress {
+  appId: number | null;
+  transferredBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  etaSecs: number | null;
+  currentFile: string | null;
+}
+
 export interface SyncRunResult {
   appId: number;
   phase: AppSyncPhase;
@@ -93,6 +102,8 @@ export interface SafetyBackupInfo {
   createdAt: number;
   sizeBytes: number;
 }
+
+export const CLOUD_TRANSFER_PROGRESS_EVENT = 'cloud-transfer-progress';
 
 export type CloudConfigureProviderArgs = {
   config: CloudProviderConfig;

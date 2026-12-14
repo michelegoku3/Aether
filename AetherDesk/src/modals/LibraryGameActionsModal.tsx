@@ -8,7 +8,10 @@ import { AchievementsModal } from './AchievementsModal';
 import { OnlinePanel, type OnlineStatus } from './OnlinePanel';
 import { OnlineChoiceModal, type AppPresenceMode } from './OnlineChoiceModal';
 import { CleanupModal } from './CleanupModal';
+import { CloudConflictModal } from './CloudConflictModal';
 import { ExternalToolInstallModal } from './ExternalToolInstallModal';
+import { SteamCloseConfirmModal } from './SteamCloseConfirmModal';
+import { useCloudSaves } from '../hooks/useCloudSaves';
 import { resolveEffectivePresenceMode } from './onlineChoiceState';
 import type { ExternalToolStatus } from '../types/externalTools';
 import type { OnlineActionResult, PresenceToggleArgs } from '../types/online';
@@ -227,6 +230,10 @@ export const LibraryGameActionsModal = ({
   // Installed games get the ownership warning before their Lua is deleted;
   // Lua-only games (nothing on disk to break) remove immediately.
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
+  const [showSafetyDrawer, setShowSafetyDrawer] = useState(false);
+  const cloud = useCloudSaves(onStatus);
+  const cloudAppState = cloud.getAppState(game.id);
+  const cloudReady = cloud.status?.enabled && cloud.status.setupState === 'ready';
   const [uco2InstallStatus, setUco2InstallStatus] = useState<ExternalToolStatus | null>(null);
   const disabled = isProcessing || isBusy || onlineBusy || cleanBusy;
   // An open child popup (online choice / UCO2 panel / cleanup / remove
@@ -618,6 +625,70 @@ export const LibraryGameActionsModal = ({
               </span>
             </span>
           </div>
+          {cloudReady && (
+            <div className="cloud-game-controls">
+              <div className="cloud-game-controls-row">
+                <span className="cloud-game-status-badge">
+                  {cloud.busy && cloud.progress?.totalBytes
+                    ? `Syncing ${Math.round((cloud.progress.transferredBytes / cloud.progress.totalBytes) * 100)}%`
+                    : cloudAppState?.lastSyncedAt
+                      ? `Cloud synced: ${new Date(cloudAppState.lastSyncedAt * 1000).toLocaleString()}`
+                      : 'Cloud: not synced yet'}
+                </span>
+                <button
+                  type="button"
+                  className="game-action-btn"
+                  disabled={disabled || cloud.busy}
+                  onClick={() => void cloud.backupGame(game.id)}
+                >
+                  Backup now
+                </button>
+                <button
+                  type="button"
+                  className="game-action-btn"
+                  disabled={disabled || cloud.busy}
+                  onClick={() => void cloud.restoreGame(game.id)}
+                >
+                  Restore from cloud
+                </button>
+                <button
+                  type="button"
+                  className="game-action-btn"
+                  disabled={disabled || cloud.busy}
+                  onClick={() => {
+                    const next = !showSafetyDrawer;
+                    setShowSafetyDrawer(next);
+                    if (next) void cloud.loadSafetyBackups(game.id);
+                  }}
+                >
+                  Safety backups
+                </button>
+              </div>
+              {showSafetyDrawer && (
+                <div className="cloud-safety-drawer">
+                  {cloud.safetyBackups.length === 0 ? (
+                    <span className="cloud-safety-empty">No pre-restore safety backups yet.</span>
+                  ) : (
+                    cloud.safetyBackups.map((snap) => (
+                      <div key={snap.snapshotId} className="cloud-safety-row">
+                        <span>
+                          {snap.snapshotId} ({new Date(snap.createdAt * 1000).toLocaleString()})
+                        </span>
+                        <button
+                          type="button"
+                          className="game-action-btn"
+                          disabled={cloud.busy}
+                          onClick={() => void cloud.restoreSafetyBackup(game.id, snap.snapshotId)}
+                        >
+                          Restore snapshot
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -674,6 +745,18 @@ export const LibraryGameActionsModal = ({
           onInstalled={() => setUco2InstallStatus(null)}
           onCancel={() => setUco2InstallStatus(null)}
         />
+      )}
+      {cloud.conflict && (
+        <CloudConflictModal
+          gameName={liveGame.name}
+          conflict={cloud.conflict}
+          busy={cloud.busy}
+          onResolve={(resolution) => void cloud.resolveConflict(resolution)}
+          onClose={cloud.dismissConflict}
+        />
+      )}
+      {cloud.pendingSteamClose && (
+        <SteamCloseConfirmModal onConfirm={() => void cloud.confirmSteamClose()} onCancel={cloud.cancelSteamClose} />
       )}
     </div>
   );
