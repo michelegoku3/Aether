@@ -385,6 +385,57 @@ struct RcloneConfigOption {
 struct RcloneConfigExample {
     #[serde(rename = "Value", default)]
     value: String,
+    #[serde(rename = "Help", default)]
+    help: String,
+}
+
+fn is_personal_onedrive_candidate(value: &str, help: &str) -> bool {
+    let help_lower = help.to_ascii_lowercase();
+    help_lower.contains("personal") || !value.starts_with("b!")
+}
+
+fn ordered_onedrive_drive_candidates(opt: &RcloneConfigOption) -> Vec<String> {
+    let mut personal = Vec::new();
+    let mut other = Vec::new();
+    let mut push_unique = |val: String, is_personal: bool| {
+        if val.is_empty() || personal.contains(&val) || other.contains(&val) {
+            return;
+        }
+        if is_personal {
+            personal.push(val);
+        } else {
+            other.push(val);
+        }
+    };
+
+    for example in &opt.examples {
+        let trimmed = example.value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_pers = is_personal_onedrive_candidate(trimmed, &example.help);
+        push_unique(trimmed.to_string(), is_pers);
+    }
+
+    if let Some(def) = option_default_string(opt) {
+        let is_pers = is_personal_onedrive_candidate(&def, "");
+        push_unique(def, is_pers);
+    }
+
+    personal.extend(other);
+    personal
+}
+
+fn format_oauth_error_detail(provider_id: &str, clean_err: String) -> String {
+    if provider_id == "onedrive"
+        && (clean_err.contains("ObjectHandle is Invalid")
+            || clean_err.contains("Failed to query root for drive"))
+    {
+        return format!(
+            "{clean_err} — The signed-in Microsoft account's OneDrive drive is unavailable or not provisioned (for example, an inactive work/school account). Sign out of that account in your browser or open onedrive.live.com once, then try Connect again."
+        );
+    }
+    clean_err
 }
 
 fn option_default_string(opt: &RcloneConfigOption) -> Option<String> {
@@ -414,10 +465,9 @@ fn choose_oauth_step_answer(
         "config_is_local" => Ok("true".to_string()),
         "config_type" if provider_id == "onedrive" => Ok("onedrive".to_string()),
         "config_driveid" if provider_id == "onedrive" => {
-            if let Some(def) = option_default_string(opt) {
-                Ok(def)
-            } else if let Some(first) = opt.examples.iter().find(|e| !e.value.trim().is_empty()) {
-                Ok(first.value.clone())
+            let candidates = ordered_onedrive_drive_candidates(opt);
+            if let Some(first) = candidates.into_iter().next() {
+                Ok(first)
             } else {
                 Err(CloudError::ProcessFailed {
                     tool: "rclone".to_string(),
@@ -594,6 +644,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         );
 
         let mut step_args = build_oauth_create_args(remote_name, cfg);
+        let mut pending_drive_retry: Option<(String, Vec<String>)> = None;
         let flow_result = (|| -> Result<(), CloudError> {
             for step_idx in 0..MAX_OAUTH_STEPS {
                 let output = run_step(&step_args)?;
@@ -651,13 +702,35 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
 
                 if !resp.error.trim().is_empty() {
                     let clean_err = sanitize_rclone_output(resp.error.trim());
+                    if provider_id == "onedrive" {
+                        if let Some((retry_state, mut remaining)) = pending_drive_retry.take() {
+                            if !remaining.is_empty() {
+                                let next_drive = remaining.remove(0);
+                                crate::desk_log_warn!(
+                                    "cloud",
+                                    "OneDrive drive candidate failed ({clean_err}); retrying next candidate ({} remaining)",
+                                    remaining.len()
+                                );
+                                if !remaining.is_empty() {
+                                    pending_drive_retry = Some((retry_state.clone(), remaining));
+                                }
+                                step_args = build_oauth_continue_args(
+                                    remote_name,
+                                    &retry_state,
+                                    &next_drive,
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    let detail = format_oauth_error_detail(provider_id, clean_err);
                     crate::desk_log_warn!(
                         "cloud",
-                        "rclone reported OAuth error for '{provider_id}': {clean_err}"
+                        "rclone reported OAuth error for '{provider_id}': {detail}"
                     );
                     return Err(CloudError::ProcessFailed {
                         tool: "rclone".to_string(),
-                        detail: clean_err,
+                        detail,
                     });
                 }
 
@@ -681,7 +754,44 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
                     step_idx + 1
                 );
 
-                let answer = choose_oauth_step_answer(provider_id, resp.option.as_ref())?;
+                let answer = if provider_id == "onedrive" && option_name == "config_driveid" {
+                    let opt = resp
+                        .option
+                        .as_ref()
+                        .ok_or_else(|| CloudError::ProcessFailed {
+                            tool: "rclone".to_string(),
+                            detail: "OneDrive did not return a selectable drive ID.".to_string(),
+                        })?;
+                    let labels: Vec<&str> = opt
+                        .examples
+                        .iter()
+                        .map(|e| e.help.trim())
+                        .filter(|h| !h.is_empty())
+                        .collect();
+                    let mut candidates = ordered_onedrive_drive_candidates(opt);
+                    crate::desk_log_info!(
+                        "cloud",
+                        "OneDrive returned {} drive candidate(s): [{}]",
+                        candidates.len(),
+                        labels.join(", ")
+                    );
+                    if candidates.is_empty() {
+                        return Err(CloudError::ProcessFailed {
+                            tool: "rclone".to_string(),
+                            detail: "OneDrive did not return a selectable drive ID.".to_string(),
+                        });
+                    }
+                    let first = candidates.remove(0);
+                    pending_drive_retry = if candidates.is_empty() {
+                        None
+                    } else {
+                        Some((resp.state.clone(), candidates))
+                    };
+                    first
+                } else {
+                    pending_drive_retry = None;
+                    choose_oauth_step_answer(provider_id, resp.option.as_ref())?
+                };
                 step_args = build_oauth_continue_args(remote_name, &resp.state, &answer);
             }
 
@@ -1312,5 +1422,76 @@ mod tests {
             CloudError::Cancelled.to_string(),
             "CANCELLED: Operation cancelled by user."
         );
+    }
+
+    #[test]
+    fn onedrive_prefers_personal_drive_and_retries_fallback_candidate() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner);
+
+        let mut step = 0usize;
+        let mut chosen_ids = Vec::new();
+        adapter
+            .configure_oauth_with_step_runner("aether-cloud", &CloudProviderConfig::OneDrive, |args| {
+                step += 1;
+                if let Some(pos) = args.iter().position(|a| a == "--result") {
+                    if let Some(val) = args.get(pos + 1) {
+                        chosen_ids.push(val.clone());
+                    }
+                }
+                let stdout = match step {
+                    1 => r#"{"State":"driveid","Option":{"Name":"config_driveid","Default":"b!broken-business","Examples":[{"Value":"b!broken-business","Help":"OneDrive (business)"},{"Value":"1234567890abcdef","Help":"OneDrive (personal)"}]},"Error":""}"#.to_string(),
+                    2 => r#"{"State":"driveid","Option":null,"Error":"Failed to query root for drive: ObjectHandle is Invalid"}"#.to_string(),
+                    3 => r#"{"State":"","Option":null,"Error":""}"#.to_string(),
+                    _ => panic!("unexpected step {step}"),
+                };
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+            .unwrap();
+
+        assert_eq!(chosen_ids, vec!["1234567890abcdef", "b!broken-business"]);
+    }
+
+    #[test]
+    fn onedrive_object_handle_invalid_adds_actionable_hint() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner);
+
+        let mut step = 0usize;
+        let err = adapter
+            .configure_oauth_with_step_runner("aether-cloud", &CloudProviderConfig::OneDrive, |_| {
+                step += 1;
+                let stdout = match step {
+                    1 => r#"{"State":"driveid","Option":{"Name":"config_driveid","Default":"b!only-drive","Examples":[{"Value":"b!only-drive","Help":"OneDrive (business)"}]},"Error":""}"#.to_string(),
+                    2 => r#"{"State":"driveid","Option":null,"Error":"Failed to query root for drive \"b!only-drive\": ObjectHandle is Invalid"}"#.to_string(),
+                    _ => panic!("unexpected step {step}"),
+                };
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+            .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains("ObjectHandle is Invalid"));
+        assert!(msg.contains("onedrive.live.com"));
     }
 }
