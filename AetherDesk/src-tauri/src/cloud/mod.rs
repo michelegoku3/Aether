@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod artifacts;
 pub mod ludusavi;
 pub mod playtime;
 pub mod rclone;
