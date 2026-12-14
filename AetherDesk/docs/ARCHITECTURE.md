@@ -35,7 +35,7 @@ invariants
 | `commands/` | The `#[tauri::command]` IPC surface, one module per area. Glue only. |
 | `core/` | Cross-cutting infrastructure: settings and their repository/journal, `AetherData` paths, `GameBackup`, per-game mutations, state IO, logger, migrations, library events, Steam process/monitor, secure storage (DPAPI). |
 | `manifest/` | Lua pin model, parser, editor (`pins/`), local-first resolver, provider package extraction, manifest identity check, pin-refresh lane. |
-| `steam/` | Steam installation: path resolution, ACF/library scan, compat install (`install_lua_and_manifest_files`), launch options, update guard, app names and store metadata. |
+| `steam/` | Steam installation: path resolution, ACF/library scan, compat install (`install_lua_and_manifest_files`), launch options, update guard, Steam client update advisory (`update_advisory.rs`), app names and store metadata. |
 | `providers/` | Remote sources: Hubcap (auth, catalog, generation, packages), LuaTools (+ auth), Ryuu, DepotBox (remote job + polling), the shared HTTP client and the `ManifestSource` trait. |
 | `application/` | Store use cases: latest and specific version download, package completion, installation, source ranking, concurrency. Must not depend on `commands`. |
 | `store/` | Store catalog model: search cache, aliases, mapping, normalization, DRM flags. |
@@ -313,6 +313,14 @@ which refuses while Steam runs, renames `<steam>/appcache/appinfo.vdf` to
 `appinfo.vdf.bak-<YYYYmmdd-HHmmss>` and reports the backup path. Steam rebuilds
 the cache on the next start; the command never edits the file, because Steam
 rewrites it on exit and while an update runs.
+
+### Steam client update advisory
+
+`steam/update_advisory.rs` compares the local Steam client (channel from `<steam>/package/beta`, build ID from `<steam>/package/steam_client_win64.manifest` with fallbacks to `steam_client_win32.manifest` and `aethercore/status.json`, plus `SteamUpdateGuard::is_blocked()`) against the manual approval gate published on `MigoReleases` (`pattern` branch: `state/steam_update.json` and `state/stable.txt` / `state/beta.txt`).
+
+- Local disk reads are always fresh; remote policy and latest-build fetches are cached in memory for 15 minutes (bypassed when `forceRefresh` is true).
+- The evaluator is fail-closed: any missing local input, unknown beta branch, network failure, unsupported `schema_version`, or mismatch where `latest != approved_build` suppresses the safe-update signal.
+- `check_steam_client_update` feeds `useUpdateCoordinator.ts`, which drives the pulsing green indicator on `Unlock Update` in `AetherView.tsx` (and the `Sidebar.tsx` Aether tab dot when no Desk/DLL update is pending) whenever `state === 'update-safe'` and updates are blocked.
 
 ## Where to add…
 
