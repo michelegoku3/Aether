@@ -151,6 +151,26 @@ pub fn record_sync_checkpoint(
     entry.pending_conflict = None;
 }
 
+/// Records a sync checkpoint for Aether-only artifacts without overwriting
+/// the last synced save hash.
+pub fn record_artifact_sync_checkpoint(
+    state: &mut CloudSyncState,
+    app_id: u32,
+    ludusavi_game_name: Option<String>,
+    synced_at: u64,
+    direction: CloudSyncDirection,
+) {
+    let entry = state.apps.entry(app_id).or_insert_with(|| AppCloudState {
+        app_id,
+        ..Default::default()
+    });
+    if ludusavi_game_name.is_some() {
+        entry.ludusavi_game_name = ludusavi_game_name;
+    }
+    entry.last_synced_at = Some(synced_at);
+    entry.last_direction = Some(direction);
+}
+
 /// Records a pending conflict in `CloudSyncState` so the UI can surface it.
 pub fn record_pending_conflict(state: &mut CloudSyncState, conflict: CloudConflictInfo) {
     let app_id = conflict.app_id;
@@ -203,6 +223,24 @@ pub fn plan_conflict_resolution(
             Ok((CloudSyncDirection::Restore, sha))
         }
     }
+}
+
+/// Returns `true` if `dir` exists and contains at least one regular file
+/// anywhere in its subtree.
+pub fn dir_has_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            return true;
+        }
+        if path.is_dir() && dir_has_files(&path) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Computes a deterministic SHA-256 digest over all files inside `dir`
@@ -404,5 +442,40 @@ mod tests {
             Some("sha2")
         );
         assert!(use_remote_state.apps[&620].pending_conflict.is_none());
+    }
+
+    #[test]
+    fn dir_has_files_detects_missing_empty_and_populated_trees() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("missing");
+        assert!(!dir_has_files(&missing));
+
+        let empty_dir = tmp.path().join("empty");
+        fs::create_dir_all(empty_dir.join("nested")).unwrap();
+        assert!(!dir_has_files(&empty_dir));
+
+        fs::write(empty_dir.join("nested").join("save.zip"), b"data").unwrap();
+        assert!(dir_has_files(&empty_dir));
+    }
+
+    #[test]
+    fn record_artifact_sync_checkpoint_preserves_existing_save_sha() {
+        let tmp = TempDir::new().unwrap();
+        let mut state = load_or_init_state(tmp.path()).unwrap();
+        record_sync_checkpoint(
+            &mut state,
+            620,
+            Some("Portal 2".to_string()),
+            "save-sha-1".to_string(),
+            1000,
+            CloudSyncDirection::Backup,
+        );
+
+        record_artifact_sync_checkpoint(&mut state, 620, None, 2000, CloudSyncDirection::Backup);
+
+        let app = &state.apps[&620];
+        assert_eq!(app.last_synced_sha.as_deref(), Some("save-sha-1"));
+        assert_eq!(app.last_synced_at, Some(2000));
+        assert_eq!(app.ludusavi_game_name.as_deref(), Some("Portal 2"));
     }
 }

@@ -154,6 +154,7 @@ pub struct LudusaviAdapter<R: ProcessRunner> {
     exe_path: PathBuf,
     config_dir: PathBuf,
     runner: R,
+    skip_manifest_update: bool,
 }
 
 impl<R: ProcessRunner> LudusaviAdapter<R> {
@@ -162,17 +163,37 @@ impl<R: ProcessRunner> LudusaviAdapter<R> {
             exe_path,
             config_dir,
             runner,
+            skip_manifest_update: false,
         }
     }
 
-    fn base_args(&self) -> Vec<String> {
-        vec![
-            "--config".to_string(),
-            self.config_dir.to_string_lossy().into_owned(),
-        ]
+    /// Configures whether `--no-manifest-update` is passed to Ludusavi.
+    pub fn with_skip_manifest_update(mut self, skip: bool) -> Self {
+        self.skip_manifest_update = skip;
+        self
     }
 
-    fn run_api(&self, sub_args: &[String]) -> Result<LudusaviApiResponse, CloudError> {
+    /// Updates whether subsequent Ludusavi invocations pass `--no-manifest-update`.
+    pub fn set_skip_manifest_update(&mut self, skip: bool) {
+        self.skip_manifest_update = skip;
+    }
+
+    fn base_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--config".to_string(),
+            self.config_dir.to_string_lossy().into_owned(),
+        ];
+        if self.skip_manifest_update {
+            args.push("--no-manifest-update".to_string());
+        }
+        args
+    }
+
+    fn run_api(
+        &self,
+        sub_args: &[String],
+        allow_unknown_games: bool,
+    ) -> Result<LudusaviApiResponse, CloudError> {
         let mut args = self.base_args();
         args.extend(sub_args.iter().cloned());
 
@@ -222,6 +243,16 @@ impl<R: ProcessRunner> LudusaviAdapter<R> {
         }
 
         if !output.success() {
+            // `ludusavi find --api --steam-id <id>` exits with status 1 and
+            // populates `errors.unknownGames` when the Steam AppID is not
+            // present in Ludusavi's manifest. Treat that as a clean miss so
+            // callers can still sync Aether artifacts.
+            if allow_unknown_games
+                && parsed.games.is_empty()
+                && !parsed.errors.unknown_games.is_empty()
+            {
+                return Ok(parsed);
+            }
             let detail = if output.stderr.trim().is_empty() {
                 format!("ludusavi exited with status {:?}", output.status_code)
             } else {
@@ -244,7 +275,7 @@ impl<R: ProcessRunner> LudusaviAdapter<R> {
             "--steam-id".to_string(),
             app_id.to_string(),
         ];
-        let resp = self.run_api(&args)?;
+        let resp = self.run_api(&args, true)?;
         let mut names: Vec<String> = resp.games.into_keys().collect();
         names.sort();
         Ok(names.into_iter().next())
@@ -263,7 +294,7 @@ impl<R: ProcessRunner> LudusaviAdapter<R> {
             args.push("--force".to_string());
         }
         args.push(game_name.to_string());
-        self.run_api(&args)
+        self.run_api(&args, false)
     }
 
     /// Runs `ludusavi restore --api [--preview] --force <game_name>`.
@@ -279,7 +310,7 @@ impl<R: ProcessRunner> LudusaviAdapter<R> {
             args.push("--force".to_string());
         }
         args.push(game_name.to_string());
-        self.run_api(&args)
+        self.run_api(&args, false)
     }
 }
 
@@ -357,6 +388,41 @@ mod tests {
             LudusaviAdapter::new(PathBuf::from("ludusavi.exe"), PathBuf::from("cfg"), runner);
 
         assert_eq!(adapter.find_by_steam_id(999_999).unwrap(), None);
+    }
+
+    #[test]
+    fn find_by_steam_id_returns_none_when_ludusavi_reports_unknown_game_with_exit_1() {
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(1),
+            stdout: r#"{"errors":{"unknownGames":["431960"]},"games":{}}"#.to_string(),
+            stderr: "No info for these games:\n  - 431960".to_string(),
+        });
+        let adapter =
+            LudusaviAdapter::new(PathBuf::from("ludusavi.exe"), PathBuf::from("cfg"), runner);
+
+        assert_eq!(adapter.find_by_steam_id(431_960).unwrap(), None);
+    }
+
+    #[test]
+    fn skip_manifest_update_passes_global_flag_before_subcommand() {
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: r#"{"errors":{},"overall":{"totalGames":1},"games":{"Portal 2":{"decision":"Processed"}}}"#.to_string(),
+            stderr: String::new(),
+        });
+        let adapter = LudusaviAdapter::new(
+            PathBuf::from("ludusavi.exe"),
+            PathBuf::from("cfg"),
+            runner.clone(),
+        )
+        .with_skip_manifest_update(true);
+
+        let _ = adapter.find_by_steam_id(620).unwrap();
+        let calls = runner.calls();
+        assert_eq!(calls[0][0], "--config");
+        assert_eq!(calls[0][1], "cfg");
+        assert_eq!(calls[0][2], "--no-manifest-update");
+        assert_eq!(calls[0][3], "find");
     }
 
     #[test]

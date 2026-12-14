@@ -990,6 +990,25 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         Ok(())
     }
 
+    /// Probes and copies a single optional remote file with `--retries 1`.
+    ///
+    /// Returns `Ok(true)` if the file was copied, `Ok(false)` if it was not
+    /// available, or `Err(CloudError::AuthExpired(..))` when credentials expire.
+    pub fn copy_file_optional(&self, source: &str, destination: &str) -> Result<bool, CloudError> {
+        let args = vec![
+            "copyto".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--retries".to_string(),
+            "1".to_string(),
+        ];
+        match self.run_checked(&args) {
+            Ok(_) => Ok(true),
+            Err(CloudError::AuthExpired(msg)) => Err(CloudError::AuthExpired(msg)),
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Lists entries at `remote_target` as structured JSON (`rclone lsjson`).
     pub fn list_remote_json(
         &self,
@@ -1493,5 +1512,26 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("ObjectHandle is Invalid"));
         assert!(msg.contains("onedrive.live.com"));
+    }
+
+    #[test]
+    fn copy_file_optional_uses_single_retry_and_returns_false_when_missing() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(3),
+            stdout: String::new(),
+            stderr: "Failed to copyto: object not found".to_string(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner.clone());
+
+        let found = adapter
+            .copy_file_optional("remote:saves/.aether_meta/620.json", "meta.json")
+            .unwrap();
+        assert!(!found);
+
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].windows(2).any(|w| w == ["--retries", "1"]));
     }
 }
