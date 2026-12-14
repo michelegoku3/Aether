@@ -7,6 +7,7 @@ use tauri::Manager;
 
 mod achievements;
 mod application;
+mod cloud;
 mod commands;
 mod core;
 mod crack;

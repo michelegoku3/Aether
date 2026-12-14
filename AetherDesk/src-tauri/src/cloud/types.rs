@@ -1,0 +1,120 @@
+//! Shared data types and error definitions for Cloud Saves.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Typed errors produced by Cloud Saves operations.
+///
+/// The `Display` format preserves machine-parseable prefixes (`STEAM_RUNNING:`,
+/// `TOOL_UNAVAILABLE:`, `AUTH_EXPIRED:`, `CONFLICT:`, `GAME_RUNNING:`) expected
+/// by the frontend and IPC contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudError {
+    ToolUnavailable { tool: String, detail: String },
+    AuthExpired(String),
+    GameRunning { app_id: u32, detail: String },
+    SteamRunning(String),
+    Conflict(String),
+    Cancelled,
+    ProcessFailed { tool: String, detail: String },
+    InvalidData(String),
+    Io(String),
+}
+
+impl fmt::Display for CloudError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ToolUnavailable { tool, detail } => {
+                write!(f, "TOOL_UNAVAILABLE:{tool}: {detail}")
+            }
+            Self::AuthExpired(detail) => write!(f, "AUTH_EXPIRED:{detail}"),
+            Self::GameRunning { app_id, detail } => {
+                write!(f, "GAME_RUNNING:{app_id}: {detail}")
+            }
+            Self::SteamRunning(detail) => write!(f, "STEAM_RUNNING:{detail}"),
+            Self::Conflict(detail) => write!(f, "CONFLICT:{detail}"),
+            Self::Cancelled => write!(f, "CANCELLED:Operation cancelled by user."),
+            Self::ProcessFailed { tool, detail } => write!(f, "{tool} failed: {detail}"),
+            Self::InvalidData(detail) => write!(f, "Invalid cloud data: {detail}"),
+            Self::Io(detail) => write!(f, "Cloud I/O error: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for CloudError {}
+
+impl From<CloudError> for String {
+    fn from(err: CloudError) -> Self {
+        err.to_string()
+    }
+}
+
+/// Origin metadata stored alongside each game's cloud save backup
+/// (`saves/.aether_meta/<app_id>.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMachineMeta {
+    pub app_id: u32,
+    pub ludusavi_game_name: Option<String>,
+    pub source_user_profile: String,
+    pub source_steam_root: String,
+    pub source_account_id: Option<String>,
+    pub updated_at: u64,
+    pub content_sha256: String,
+    pub machine_id: String,
+}
+
+/// Local machine paths and active Steam account used to synthesize redirects
+/// when restoring saves created on another PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalMachineContext {
+    pub user_profile: String,
+    pub steam_root: String,
+    pub account_id: Option<String>,
+}
+
+/// Streaming transfer progress parsed from `rclone --use-json-log --stats=100ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTransferProgress {
+    pub app_id: Option<u32>,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_secs: Option<u64>,
+    pub current_file: Option<String>,
+}
+
+/// Direction of a completed or pending sync operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudSyncDirection {
+    Backup,
+    Restore,
+}
+
+/// User-selected conflict resolution strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudConflictResolution {
+    KeepLocal,
+    UseRemote,
+}
+
+/// Explicit per-app sync state machine phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppSyncPhase {
+    Idle,
+    CheckingGuards,
+    BlockedGameRunning,
+    BlockedSteamRunning,
+    SafetySnapshot,
+    PreparingLocal,
+    CheckingConflict,
+    Conflict,
+    Transferring,
+    ApplyingLocal,
+    Synced,
+    Failed,
+}
