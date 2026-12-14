@@ -18,10 +18,6 @@ const MAX_BETA_BRANCH_BYTES: u64 = 64;
 
 const REMOTE_POLICY_URL: &str =
     "https://raw.githubusercontent.com/michelegoku3/MigoReleases/pattern/state/steam_update.json";
-const REMOTE_STABLE_LATEST_URL: &str =
-    "https://raw.githubusercontent.com/michelegoku3/MigoReleases/pattern/state/stable.txt";
-const REMOTE_BETA_LATEST_URL: &str =
-    "https://raw.githubusercontent.com/michelegoku3/MigoReleases/pattern/state/beta.txt";
 
 const REMOTE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const REMOTE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,9 +44,11 @@ pub enum SteamUpdateState {
     LocalAhead,
 }
 
-/// Per-channel manual approval entry in `state/steam_update.json`.
+/// Per-channel state and manual approval entry in `state/steam_update.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteChannelPolicy {
+    #[serde(default)]
+    pub latest_build: Option<u64>,
     pub approved_build: u64,
     pub min_dll: Option<String>,
 }
@@ -260,19 +258,6 @@ pub fn parse_remote_policy(raw: &str) -> Result<RemoteSteamUpdatePolicy, String>
     Ok(policy)
 }
 
-/// Parses `state/stable.txt` or `state/beta.txt` into a positive Steam build ID.
-pub fn parse_latest_build(raw: &str) -> Result<u64, String> {
-    let trimmed = raw.trim();
-    let cleaned = trimmed.strip_prefix('\u{FEFF}').unwrap_or(trimmed).trim();
-    let build = cleaned
-        .parse::<u64>()
-        .map_err(|err| format!("Invalid Steam latest build '{}': {}", cleaned, err))?;
-    if build == 0 {
-        return Err("Steam latest build must be greater than zero".to_string());
-    }
-    Ok(build)
-}
-
 /// Pure fail-closed state machine evaluating whether updating Steam is safe.
 pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
     let dll_update_recommended = match (
@@ -338,9 +323,7 @@ pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
 #[derive(Debug, Clone)]
 pub(crate) struct CachedRemoteEntry {
     pub fetched_at: Instant,
-    pub channel: SteamChannel,
     pub policy: RemoteSteamUpdatePolicy,
-    pub latest_build: u64,
 }
 
 pub(crate) struct RemoteCache {
@@ -355,36 +338,24 @@ impl RemoteCache {
 
     pub(crate) fn get_fresh(
         &self,
-        channel: SteamChannel,
         now: Instant,
         force_refresh: bool,
-    ) -> Option<(RemoteSteamUpdatePolicy, u64)> {
+    ) -> Option<RemoteSteamUpdatePolicy> {
         if force_refresh {
             return None;
         }
         let entry = self.entry.as_ref()?;
-        if entry.channel != channel {
-            return None;
-        }
         if now.saturating_duration_since(entry.fetched_at) < self.ttl {
-            Some((entry.policy.clone(), entry.latest_build))
+            Some(entry.policy.clone())
         } else {
             None
         }
     }
 
-    pub(crate) fn store(
-        &mut self,
-        channel: SteamChannel,
-        policy: RemoteSteamUpdatePolicy,
-        latest_build: u64,
-        now: Instant,
-    ) {
+    pub(crate) fn store(&mut self, policy: RemoteSteamUpdatePolicy, now: Instant) {
         self.entry = Some(CachedRemoteEntry {
             fetched_at: now,
-            channel,
             policy,
-            latest_build,
         });
     }
 }
@@ -392,14 +363,6 @@ impl RemoteCache {
 fn global_remote_cache() -> &'static Mutex<RemoteCache> {
     static CACHE: OnceLock<Mutex<RemoteCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(RemoteCache::new(REMOTE_CACHE_TTL)))
-}
-
-fn latest_build_url(channel: SteamChannel) -> Option<&'static str> {
-    match channel {
-        SteamChannel::Stable => Some(REMOTE_STABLE_LATEST_URL),
-        SteamChannel::Beta => Some(REMOTE_BETA_LATEST_URL),
-        SteamChannel::Unknown => None,
-    }
 }
 
 async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
@@ -421,48 +384,35 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Strin
         .map_err(|err| format!("Failed to read response body from {}: {}", url, err))
 }
 
-async fn fetch_remote_state(
-    channel: SteamChannel,
-) -> Result<(RemoteSteamUpdatePolicy, u64), String> {
-    let latest_url = latest_build_url(channel)
-        .ok_or_else(|| "Cannot fetch latest Steam build for unknown channel".to_string())?;
+async fn fetch_remote_policy() -> Result<RemoteSteamUpdatePolicy, String> {
     let client =
         crate::updater::http::update_client_with(REMOTE_REQUEST_TIMEOUT, REMOTE_REQUEST_TIMEOUT);
 
-    let (policy_raw, latest_raw) = tokio::try_join!(
-        fetch_text(&client, REMOTE_POLICY_URL),
-        fetch_text(&client, latest_url)
-    )?;
-
-    let policy = parse_remote_policy(&policy_raw)?;
-    let latest_build = parse_latest_build(&latest_raw)?;
-    Ok((policy, latest_build))
+    let policy_raw = fetch_text(&client, REMOTE_POLICY_URL).await?;
+    parse_remote_policy(&policy_raw)
 }
 
-async fn resolve_remote_state(
-    channel: SteamChannel,
-    force_refresh: bool,
-) -> Result<(RemoteSteamUpdatePolicy, u64), String> {
+async fn resolve_remote_policy(force_refresh: bool) -> Result<RemoteSteamUpdatePolicy, String> {
     let now = Instant::now();
     if let Ok(guard) = global_remote_cache().lock() {
-        if let Some(cached) = guard.get_fresh(channel, now, force_refresh) {
+        if let Some(cached) = guard.get_fresh(now, force_refresh) {
             return Ok(cached);
         }
     }
 
-    let (policy, latest_build) = fetch_remote_state(channel).await?;
+    let policy = fetch_remote_policy().await?;
     if let Ok(mut guard) = global_remote_cache().lock() {
-        guard.store(channel, policy.clone(), latest_build, Instant::now());
+        guard.store(policy.clone(), Instant::now());
     }
-    Ok((policy, latest_build))
+    Ok(policy)
 }
 
 /// Evaluates the Steam client update advisory for the configured Steam root.
 ///
 /// Local disk state (channel, build ID, update block, installed DLL version) is
-/// always read fresh; remote policy and latest build are cached in memory for
-/// 15 minutes unless `force_refresh` is true. Any network, HTTP, or parse error
-/// degrades silently to `SteamUpdateState::Unknown`.
+/// always read fresh; the unified remote policy (`state/steam_update.json`) is
+/// cached in memory for 15 minutes unless `force_refresh` is true. Any network,
+/// HTTP, or parse error degrades silently to `SteamUpdateState::Unknown`.
 pub async fn check_steam_client_advisory(
     steam_path: &str,
     force_refresh: bool,
@@ -491,7 +441,7 @@ pub async fn check_steam_client_advisory(
         });
     }
 
-    let (policy, latest_build) = match resolve_remote_state(channel, force_refresh).await {
+    let policy = match resolve_remote_policy(force_refresh).await {
         Ok(remote) => remote,
         Err(err) => {
             crate::desk_log_warn!("steam", "Steam client update advisory unavailable: {}", err);
@@ -511,7 +461,9 @@ pub async fn check_steam_client_advisory(
     evaluate_advisory(&AdvisoryInput {
         channel,
         local_build,
-        latest_build: Some(latest_build),
+        latest_build: channel_policy
+            .and_then(|p| p.latest_build)
+            .filter(|&b| b > 0),
         approved_build: channel_policy.map(|p| p.approved_build),
         min_dll: channel_policy.and_then(|p| p.min_dll.clone()),
         installed_dll_version,
@@ -672,29 +624,32 @@ mod tests {
     fn parse_remote_policy_accepts_v1_and_rejects_unsupported_schema() {
         let valid = r#"{
             "schema_version": 1,
-            "stable": { "approved_build": 1794536281, "min_dll": "1.1.1" },
-            "beta": { "approved_build": 0, "min_dll": null }
+            "stable": { "latest_build": 1794536281, "approved_build": 1794536281, "min_dll": "1.1.1" },
+            "beta": { "latest_build": 1797035034, "approved_build": 0, "min_dll": null }
         }"#;
         let policy = parse_remote_policy(valid).expect("valid v1 policy");
+        assert_eq!(policy.stable.latest_build, Some(1794536281));
         assert_eq!(policy.stable.approved_build, 1794536281);
         assert_eq!(policy.stable.min_dll.as_deref(), Some("1.1.1"));
+        assert_eq!(policy.beta.latest_build, Some(1797035034));
         assert_eq!(policy.beta.approved_build, 0);
         assert_eq!(policy.beta.min_dll, None);
 
+        let missing_latest = r#"{
+            "schema_version": 1,
+            "stable": { "approved_build": 1794536281, "min_dll": "1.1.1" },
+            "beta": { "latest_build": 0, "approved_build": 0, "min_dll": null }
+        }"#;
+        let parsed = parse_remote_policy(missing_latest).expect("missing latest_build allowed");
+        assert_eq!(parsed.stable.latest_build, None);
+        assert_eq!(parsed.beta.latest_build, Some(0));
+
         let unsupported = r#"{
             "schema_version": 2,
-            "stable": { "approved_build": 1, "min_dll": null },
-            "beta": { "approved_build": 0, "min_dll": null }
+            "stable": { "latest_build": 1, "approved_build": 1, "min_dll": null },
+            "beta": { "latest_build": 0, "approved_build": 0, "min_dll": null }
         }"#;
         assert!(parse_remote_policy(unsupported).is_err());
-    }
-
-    #[test]
-    fn parse_latest_build_trims_whitespace_and_rejects_invalid() {
-        assert_eq!(parse_latest_build("  1794536281\r\n").unwrap(), 1794536281);
-        assert!(parse_latest_build("0\n").is_err());
-        assert!(parse_latest_build("not-a-build").is_err());
-        assert!(parse_latest_build("").is_err());
     }
 
     #[test]
@@ -819,16 +774,40 @@ mod tests {
             is_blocked: true,
         });
         assert_eq!(unknown_channel.state, SteamUpdateState::Unknown);
+
+        let missing_latest = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1700000000),
+            latest_build: None,
+            approved_build: Some(1794536281),
+            min_dll: None,
+            installed_dll_version: None,
+            is_blocked: true,
+        });
+        assert_eq!(missing_latest.state, SteamUpdateState::Unknown);
+
+        let zero_latest = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1700000000),
+            latest_build: Some(0),
+            approved_build: Some(1794536281),
+            min_dll: None,
+            installed_dll_version: None,
+            is_blocked: true,
+        });
+        assert_eq!(zero_latest.state, SteamUpdateState::Unknown);
     }
 
     fn sample_policy() -> RemoteSteamUpdatePolicy {
         RemoteSteamUpdatePolicy {
             schema_version: SUPPORTED_SCHEMA_VERSION,
             stable: RemoteChannelPolicy {
+                latest_build: Some(1794536281),
                 approved_build: 1794536281,
                 min_dll: Some("1.1.1".to_string()),
             },
             beta: RemoteChannelPolicy {
+                latest_build: Some(1797035034),
                 approved_build: 0,
                 min_dll: None,
             },
@@ -842,15 +821,12 @@ mod tests {
         let t0 = Instant::now();
         let policy = sample_policy();
 
-        cache.store(SteamChannel::Stable, policy.clone(), 1794536281, t0);
+        cache.store(policy.clone(), t0);
 
-        let hit = cache.get_fresh(SteamChannel::Stable, t0 + Duration::from_secs(60), false);
-        assert_eq!(hit, Some((policy, 1794536281)));
+        let hit = cache.get_fresh(t0 + Duration::from_secs(60), false);
+        assert_eq!(hit, Some(policy));
 
-        let channel_miss = cache.get_fresh(SteamChannel::Beta, t0 + Duration::from_secs(60), false);
-        assert_eq!(channel_miss, None);
-
-        let expired = cache.get_fresh(SteamChannel::Stable, t0 + ttl, false);
+        let expired = cache.get_fresh(t0 + ttl, false);
         assert_eq!(expired, None);
     }
 
@@ -860,9 +836,9 @@ mod tests {
         let mut cache = RemoteCache::new(ttl);
         let t0 = Instant::now();
 
-        cache.store(SteamChannel::Stable, sample_policy(), 1794536281, t0);
+        cache.store(sample_policy(), t0);
 
-        let bypassed = cache.get_fresh(SteamChannel::Stable, t0 + Duration::from_secs(1), true);
+        let bypassed = cache.get_fresh(t0 + Duration::from_secs(1), true);
         assert_eq!(bypassed, None);
     }
 }

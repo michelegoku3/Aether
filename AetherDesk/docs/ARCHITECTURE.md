@@ -316,9 +316,9 @@ rewrites it on exit and while an update runs.
 
 ### Steam client update advisory
 
-`steam/update_advisory.rs` compares the local Steam client (channel from `<steam>/package/beta`, build ID from `<steam>/package/steam_client_win64.manifest` with fallbacks to `steam_client_win32.manifest` and `aethercore/status.json`, plus `SteamUpdateGuard::is_blocked()`) against the manual approval gate published on `MigoReleases` (`pattern` branch: `state/steam_update.json` and `state/stable.txt` / `state/beta.txt`).
+`steam/update_advisory.rs` compares the local Steam client (channel from `<steam>/package/beta`, build ID from `<steam>/package/steam_client_win64.manifest` with fallbacks to `steam_client_win32.manifest` and `aethercore/status.json`, plus `SteamUpdateGuard::is_blocked()`) against the unified manual approval gate published on `MigoReleases` (`pattern` branch: `state/steam_update.json`, fetched in a single `GET`).
 
-- Local disk reads are always fresh; remote policy and latest-build fetches are cached in memory for 15 minutes (bypassed when `forceRefresh` is true).
+- Local disk reads are always fresh; the remote `steam_update.json` policy (`latest_build`, `approved_build`, `min_dll` per channel) is cached in memory for 15 minutes (bypassed when `forceRefresh` is true).
 - The evaluator is fail-closed: any missing local input, unknown beta branch, network failure, unsupported `schema_version`, or mismatch where `latest != approved_build` suppresses the safe-update signal.
 - `check_steam_client_update` feeds `useUpdateCoordinator.ts`, which drives the pulsing green indicator on `Unlock Update` in `AetherView.tsx` (and the `Sidebar.tsx` Aether tab dot when no Desk/DLL update is pending) whenever `state === 'update-safe'` and updates are blocked.
 
