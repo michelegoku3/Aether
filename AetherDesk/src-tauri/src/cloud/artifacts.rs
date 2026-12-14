@@ -176,17 +176,21 @@ pub fn collect_app_artifacts(
     out
 }
 
-/// Copies collected artifacts into an isolated staging directory before upload.
-pub fn stage_collected_artifacts(
+/// Copies collected artifacts into separate staging roots for immutable
+/// manifests (`manifests_root/apps/<app_id>/manifests/`) and mutable artifacts
+/// (`mutable_root/apps/<app_id>/{lua,achievements}/`, `mutable_root/playtime/`).
+pub fn stage_artifacts_split(
     collected: &CollectedArtifacts,
-    staging_aether_root: &Path,
+    manifests_root: &Path,
+    mutable_root: &Path,
     app_id: u32,
 ) -> Result<usize, CloudError> {
-    let app_root = staging_aether_root.join("apps").join(app_id.to_string());
+    let mutable_app_root = mutable_root.join("apps").join(app_id.to_string());
+    let manifests_app_root = manifests_root.join("apps").join(app_id.to_string());
     let mut staged_count = 0usize;
 
     if let Some(lua_src) = &collected.lua_file {
-        let dst = app_root.join("lua").join(format!("{app_id}.lua"));
+        let dst = mutable_app_root.join("lua").join(format!("{app_id}.lua"));
         let bytes = read_bytes_with_retry(lua_src)?;
         write_atomic(&dst, &bytes)
             .map_err(|e| CloudError::Io(format!("stage {}: {e}", dst.display())))?;
@@ -201,7 +205,7 @@ pub fn stage_collected_artifacts(
         if bytes.is_empty() {
             continue;
         }
-        let dst = app_root.join("manifests").join(file_name);
+        let dst = manifests_app_root.join("manifests").join(file_name);
         write_atomic(&dst, &bytes)
             .map_err(|e| CloudError::Io(format!("stage {}: {e}", dst.display())))?;
         staged_count += 1;
@@ -218,7 +222,7 @@ pub fn stage_collected_artifacts(
             continue;
         };
         let bytes = read_bytes_with_retry(ach_src)?;
-        let dst = app_root.join("achievements").join(file_name);
+        let dst = mutable_app_root.join("achievements").join(file_name);
         write_atomic(&dst, &bytes)
             .map_err(|e| CloudError::Io(format!("stage {}: {e}", dst.display())))?;
         staged_count += 1;
@@ -227,7 +231,7 @@ pub fn stage_collected_artifacts(
     if let Some(playtime_src) = &collected.playtime_json {
         if let Some(file_name) = playtime_src.file_name() {
             let bytes = read_bytes_with_retry(playtime_src)?;
-            let dst = staging_aether_root.join("playtime").join(file_name);
+            let dst = mutable_root.join("playtime").join(file_name);
             write_atomic(&dst, &bytes)
                 .map_err(|e| CloudError::Io(format!("stage {}: {e}", dst.display())))?;
             staged_count += 1;
@@ -235,6 +239,15 @@ pub fn stage_collected_artifacts(
     }
 
     Ok(staged_count)
+}
+
+/// Copies collected artifacts into an isolated staging directory before upload.
+pub fn stage_collected_artifacts(
+    collected: &CollectedArtifacts,
+    staging_aether_root: &Path,
+    app_id: u32,
+) -> Result<usize, CloudError> {
+    stage_artifacts_split(collected, staging_aether_root, staging_aether_root, app_id)
 }
 
 /// Monotone merge of two achievement mirrors: union of unlocked IDs (earliest
@@ -666,5 +679,56 @@ mod tests {
         let pt_err =
             restore_playtime_monotone(&steam_root, &data_root, 100, &pt_json, || true).unwrap_err();
         assert!(pt_err.to_string().starts_with("STEAM_RUNNING:"));
+    }
+
+    #[test]
+    fn stage_artifacts_split_separates_manifests_and_mutable_files() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        seed_backup_tree(&data_root, 620, 100);
+
+        let collected =
+            collect_app_artifacts(&data_root, 620, Some(100), ArtifactSyncOptions::default());
+        let manifests_root = tmp.path().join("batch_manifests");
+        let mutable_root = tmp.path().join("batch_mutable");
+
+        let count = stage_artifacts_split(&collected, &manifests_root, &mutable_root, 620).unwrap();
+        assert_eq!(count, 5);
+
+        assert!(manifests_root
+            .join("apps")
+            .join("620")
+            .join("manifests")
+            .join("621_12345.manifest")
+            .is_file());
+        assert!(!manifests_root.join("apps").join("620").join("lua").exists());
+
+        assert!(mutable_root
+            .join("apps")
+            .join("620")
+            .join("lua")
+            .join("620.lua")
+            .is_file());
+        assert!(mutable_root
+            .join("apps")
+            .join("620")
+            .join("achievements")
+            .join("UserGameStats_100_620.json")
+            .is_file());
+        assert!(mutable_root
+            .join("apps")
+            .join("620")
+            .join("achievements")
+            .join("UserGameStats_100_620.bin")
+            .is_file());
+        assert!(mutable_root
+            .join("playtime")
+            .join("UserPlaytime_100.json")
+            .is_file());
+        assert!(!mutable_root
+            .join("apps")
+            .join("620")
+            .join("manifests")
+            .exists());
     }
 }

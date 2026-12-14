@@ -6,7 +6,8 @@
 use crate::achievements::store::default_steam_gate;
 use crate::cloud::artifacts::{
     collect_app_artifacts, restore_achievements_monotone, restore_lua_and_manifests,
-    restore_playtime_monotone, stage_collected_artifacts, ArtifactSyncOptions,
+    restore_playtime_monotone, stage_artifacts_split, stage_collected_artifacts,
+    ArtifactSyncOptions,
 };
 use crate::cloud::engine::{
     detect_save_conflict, dir_has_files, evaluate_sync_guards, hash_directory_contents,
@@ -21,15 +22,15 @@ use crate::cloud::rclone::{
     cancel_active_oauth, remote_spec, sanitize_rclone_output, CloudProviderConfig, RcloneAdapter,
 };
 use crate::cloud::redirects::build_redirects;
-use crate::cloud::runner::SystemProcessRunner;
+use crate::cloud::runner::{is_sync_cancelled, reset_sync_cancel, SystemProcessRunner};
 use crate::cloud::safety::{
     create_safety_snapshot, list_safety_snapshots, restore_safety_snapshot_files, SafetyBackupInfo,
     SafetySnapshotSources,
 };
 use crate::cloud::state::{load_or_init_state, save_state, AppCloudState};
 use crate::cloud::types::{
-    AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncDirection, CloudTransferProgress,
-    LocalMachineContext, SaveMachineMeta,
+    AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncBatchProgress, CloudSyncDirection,
+    CloudTransferProgress, LocalMachineContext, SaveMachineMeta,
 };
 use crate::commands::command_steam_path;
 use crate::core::paths::LocalAppPaths;
@@ -42,11 +43,16 @@ use crate::external_tools::catalog::{
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 
 pub const CLOUD_TRANSFER_PROGRESS_EVENT: &str = "cloud-transfer-progress";
+pub const CLOUD_SYNC_BATCH_PROGRESS_EVENT: &str = "cloud-sync-batch-progress";
 const PROCESS_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+static ACTIVE_BATCH_PROGRESS: LazyLock<Mutex<Option<CloudSyncBatchProgress>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 /// High-level readiness state of the Cloud Saves subsystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +78,7 @@ pub struct CloudStatusSnapshot {
     pub ludusavi: ExternalToolStatus,
     pub rclone: ExternalToolStatus,
     pub apps: Vec<AppCloudState>,
+    pub active_batch: Option<CloudSyncBatchProgress>,
 }
 
 fn now_secs() -> u64 {
@@ -108,6 +115,10 @@ fn build_status_snapshot(app: &tauri::AppHandle) -> Result<CloudStatusSnapshot, 
 
     let state = load_or_init_state(&LocalAppPaths::state_dir()).map_err(String::from)?;
     let apps = state.apps.into_values().collect();
+    let active_batch = ACTIVE_BATCH_PROGRESS
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
 
     Ok(CloudStatusSnapshot {
         setup_state,
@@ -120,6 +131,7 @@ fn build_status_snapshot(app: &tauri::AppHandle) -> Result<CloudStatusSnapshot, 
         ludusavi,
         rclone,
         apps,
+        active_batch,
     })
 }
 
@@ -159,6 +171,27 @@ fn resolve_active_account_id(steam_root: &Path) -> Option<u32> {
 
 fn emit_progress(app: &tauri::AppHandle, progress: CloudTransferProgress) {
     let _ = app.emit(CLOUD_TRANSFER_PROGRESS_EVENT, progress);
+}
+
+fn emit_batch_progress(app: &tauri::AppHandle, progress: CloudSyncBatchProgress) {
+    if let Ok(mut guard) = ACTIVE_BATCH_PROGRESS.lock() {
+        *guard = if progress.active {
+            Some(progress.clone())
+        } else {
+            None
+        };
+    }
+    let _ = app.emit(CLOUD_SYNC_BATCH_PROGRESS_EVENT, progress);
+}
+
+struct ClearBatchProgressOnDrop;
+
+impl Drop for ClearBatchProgressOnDrop {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = ACTIVE_BATCH_PROGRESS.lock() {
+            *guard = None;
+        }
+    }
 }
 
 #[tauri::command]
@@ -319,6 +352,7 @@ async fn cloud_backup_game_with_options(
     let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_backup")
         .await
         .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
+    reset_sync_cancel();
 
     let app_handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -400,6 +434,11 @@ pub async fn cloud_restore_game(
 #[tauri::command]
 pub async fn cloud_sync_all(app: tauri::AppHandle) -> Result<Vec<SyncRunResult>, String> {
     let steam_root = PathBuf::from(command_steam_path(&app)?);
+    let settings = SettingsManager::new(&app).load();
+    if settings.cloud_provider.trim().is_empty() {
+        return Err("Configure a cloud provider in Settings before syncing.".to_string());
+    }
+
     let plugin_dir = steam_root.join("config").join("stplug-in");
     let mut app_ids = Vec::new();
     if let Ok(entries) = fs::read_dir(&plugin_dir) {
@@ -421,28 +460,545 @@ pub async fn cloud_sync_all(app: tauri::AppHandle) -> Result<Vec<SyncRunResult>,
         }
     }
     app_ids.sort_unstable();
+    app_ids.dedup();
 
-    let mut results = Vec::with_capacity(app_ids.len());
-    for (idx, app_id) in app_ids.into_iter().enumerate() {
-        // Refresh Ludusavi's manifest and upload the shared playtime file at
-        // most once per batch run instead of repeating on every game.
-        let opts = BackupRunOptions {
-            force_keep_local: false,
-            skip_manifest_update: idx > 0,
-            include_playtime_override: if idx > 0 { Some(false) } else { None },
+    if app_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
+    let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
+    reset_sync_cancel();
+
+    let app_handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_sync_all_blocking(&app_handle, &steam_root, &settings, &app_ids)
+    })
+    .await
+    .map_err(|e| format!("Cloud sync-all task failed: {e}"))?;
+
+    if let Err(err) = &result {
+        if !matches!(err, CloudError::Cancelled) {
+            let clean = sanitize_rclone_output(&err.to_string());
+            crate::desk_log_warn!("cloud", "Cloud sync-all failed: {clean}");
+        }
+    }
+    result.map_err(String::from)
+}
+
+fn run_sync_all_blocking(
+    app: &tauri::AppHandle,
+    steam_root: &Path,
+    settings: &crate::core::settings::AppSettings,
+    app_ids: &[u32],
+) -> Result<Vec<SyncRunResult>, CloudError> {
+    let _proc_lock =
+        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)?;
+    let _batch_guard = ClearBatchProgressOnDrop;
+
+    let rclone_exe = require_tool_ready(ExternalToolId::Rclone)?;
+    let rclone = RcloneAdapter::new(
+        rclone_exe,
+        LocalAppPaths::cloud_rclone_config_path(),
+        SystemProcessRunner,
+    );
+
+    let data_root = LocalAppPaths::data_root();
+    let state_dir = LocalAppPaths::state_dir();
+    let staging_root = LocalAppPaths::cloud_staging_dir();
+    let staging_saves = staging_root.join("saves");
+    let batch_manifests = staging_root.join("batch_manifests");
+    let batch_mutable = staging_root.join("batch_mutable");
+
+    fs::create_dir_all(&staging_saves)
+        .map_err(|e| CloudError::Io(format!("create {}: {e}", staging_saves.display())))?;
+    let _ = fs::remove_dir_all(&batch_manifests);
+    let _ = fs::remove_dir_all(&batch_mutable);
+    fs::create_dir_all(&batch_manifests)
+        .map_err(|e| CloudError::Io(format!("create {}: {e}", batch_manifests.display())))?;
+    fs::create_dir_all(&batch_mutable)
+        .map_err(|e| CloudError::Io(format!("create {}: {e}", batch_mutable.display())))?;
+
+    let mut ludusavi = if settings.cloud_include_saves {
+        let ludusavi_exe = require_tool_ready(ExternalToolId::Ludusavi)?;
+        let ludusavi_cfg_dir = LocalAppPaths::cloud_ludusavi_config_dir();
+        let cfg = LudusaviConfig {
+            backup_path: staging_saves.clone(),
+            format: LudusaviBackupFormat::Zip,
+            redirects: Vec::new(),
+            steam_root: Some(steam_root.to_path_buf()),
         };
-        match cloud_backup_game_with_options(app.clone(), app_id, opts).await {
-            Ok(res) => results.push(res),
-            Err(err) => results.push(SyncRunResult {
+        write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
+        Some(LudusaviAdapter::new(
+            ludusavi_exe,
+            ludusavi_cfg_dir,
+            SystemProcessRunner,
+        ))
+    } else {
+        None
+    };
+
+    let mut sync_state = load_or_init_state(&state_dir)?;
+    let remote_base = remote_spec(&settings.cloud_remote_name, &settings.cloud_remote_path);
+    let account_id = resolve_active_account_id(steam_root);
+    let total = app_ids.len();
+
+    let mut results = Vec::with_capacity(total);
+    let mut pending_artifact_apps: Vec<(u32, Option<String>)> = Vec::new();
+    let mut synced_count = 0usize;
+    let mut conflict_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut completed = 0usize;
+
+    emit_batch_progress(
+        app,
+        CloudSyncBatchProgress {
+            active: true,
+            completed: 0,
+            total,
+            current_app_id: None,
+            current_stage: "Scanning games...".to_string(),
+            synced: 0,
+            conflicts: 0,
+            failed: 0,
+            cancelled: false,
+        },
+    );
+
+    crate::desk_log_info!("cloud", "Starting cloud sync-all for {total} game(s)");
+
+    // Phase 1: check/upload per-game saves and stage Aether artifacts locally.
+    for (idx, &app_id) in app_ids.iter().enumerate() {
+        if is_sync_cancelled() {
+            crate::desk_log_info!(
+                "cloud",
+                "Cloud sync-all cancelled after {completed}/{total} game(s)"
+            );
+            break;
+        }
+
+        emit_batch_progress(
+            app,
+            CloudSyncBatchProgress {
+                active: true,
+                completed: idx,
+                total,
+                current_app_id: Some(app_id),
+                current_stage: "Checking saves...".to_string(),
+                synced: synced_count,
+                conflicts: conflict_count,
+                failed: failed_count,
+                cancelled: false,
+            },
+        );
+
+        let now = now_secs();
+        let scope = SyncScopeFlags {
+            include_saves: settings.cloud_include_saves,
+            include_achievements: settings.cloud_include_achievements,
+            include_playtime: settings.cloud_include_playtime && idx == 0,
+            include_lua_manifests: settings.cloud_include_lua_manifests,
+        };
+        if let Err((_, err)) = evaluate_sync_guards(
+            app_id,
+            CloudSyncDirection::Backup,
+            scope,
+            false,
+            false,
+            is_steam_running(),
+        ) {
+            failed_count += 1;
+            completed = idx + 1;
+            results.push(SyncRunResult {
                 app_id,
                 phase: AppSyncPhase::Failed,
                 direction: CloudSyncDirection::Backup,
                 conflict: None,
                 synced_at: None,
-                message: err,
-            }),
+                message: err.to_string(),
+            });
+            continue;
+        }
+
+        let mut saves_synced = false;
+        let mut resolved_game_name: Option<String> = None;
+        let mut game_aborted = false;
+
+        if let Some(lud) = ludusavi.as_mut() {
+            lud.set_skip_manifest_update(idx > 0);
+            match lud.find_by_steam_id(app_id) {
+                Ok(Some(game_name)) => {
+                    resolved_game_name = Some(game_name.clone());
+                    lud.set_skip_manifest_update(true);
+                    if let Err(err) = lud.backup(&game_name, false) {
+                        failed_count += 1;
+                        game_aborted = true;
+                        let clean = sanitize_rclone_output(&err.to_string());
+                        crate::desk_log_warn!(
+                            "cloud",
+                            "Ludusavi backup failed for app {app_id} ({game_name}): {clean}"
+                        );
+                        results.push(SyncRunResult {
+                            app_id,
+                            phase: AppSyncPhase::Failed,
+                            direction: CloudSyncDirection::Backup,
+                            conflict: None,
+                            synced_at: None,
+                            message: err.to_string(),
+                        });
+                    } else {
+                        let game_staging_dir = staging_saves.join(&game_name);
+                        if dir_has_files(&game_staging_dir) {
+                            let save_step = (|| -> Result<Option<SyncRunResult>, CloudError> {
+                                if is_sync_cancelled() {
+                                    return Err(CloudError::Cancelled);
+                                }
+                                let local_sha = hash_directory_contents(&game_staging_dir)?;
+                                let remote_meta_spec =
+                                    format!("{remote_base}/saves/.aether_meta/{app_id}.json");
+                                let temp_meta = staging_root.join(format!("meta_{app_id}.json"));
+                                let remote_meta: Option<SaveMachineMeta> = if rclone
+                                    .copy_file_optional(
+                                        &remote_meta_spec,
+                                        &temp_meta.to_string_lossy(),
+                                    )? {
+                                    let parsed = fs::read_to_string(&temp_meta)
+                                        .ok()
+                                        .and_then(|s| serde_json::from_str(&s).ok());
+                                    let _ = fs::remove_file(&temp_meta);
+                                    parsed
+                                } else {
+                                    None
+                                };
+
+                                if let Some(conflict) = detect_save_conflict(
+                                    app_id,
+                                    sync_state.apps.get(&app_id),
+                                    &local_sha,
+                                    now,
+                                    &sync_state.machine_id,
+                                    remote_meta.as_ref(),
+                                ) {
+                                    record_pending_conflict(&mut sync_state, conflict.clone());
+                                    save_state(&state_dir, &sync_state)?;
+                                    return Ok(Some(SyncRunResult {
+                                        app_id,
+                                        phase: AppSyncPhase::Conflict,
+                                        direction: CloudSyncDirection::Backup,
+                                        conflict: Some(conflict),
+                                        synced_at: None,
+                                        message: "Remote saves diverged since last sync."
+                                            .to_string(),
+                                    }));
+                                }
+
+                                emit_batch_progress(
+                                    app,
+                                    CloudSyncBatchProgress {
+                                        active: true,
+                                        completed: idx,
+                                        total,
+                                        current_app_id: Some(app_id),
+                                        current_stage: "Uploading saves...".to_string(),
+                                        synced: synced_count,
+                                        conflicts: conflict_count,
+                                        failed: failed_count,
+                                        cancelled: false,
+                                    },
+                                );
+
+                                let mut progress_cb =
+                                    |p: CloudTransferProgress| emit_progress(app, p);
+                                rclone.sync_dir(
+                                    &game_staging_dir.to_string_lossy(),
+                                    &format!("{remote_base}/saves/{game_name}"),
+                                    Some(app_id),
+                                    Some(&mut progress_cb),
+                                )?;
+
+                                let meta = SaveMachineMeta {
+                                    app_id,
+                                    ludusavi_game_name: Some(game_name.clone()),
+                                    source_user_profile: std::env::var("USERPROFILE")
+                                        .unwrap_or_default(),
+                                    source_steam_root: steam_root.to_string_lossy().into_owned(),
+                                    source_account_id: account_id.map(|id| id.to_string()),
+                                    updated_at: now,
+                                    content_sha256: local_sha.clone(),
+                                    machine_id: sync_state.machine_id.clone(),
+                                };
+                                let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| {
+                                    CloudError::InvalidData(format!("serialize meta: {e}"))
+                                })?;
+                                write_atomic(&temp_meta, &meta_bytes)
+                                    .map_err(|e| CloudError::Io(format!("write meta: {e}")))?;
+                                rclone
+                                    .copy_file(&temp_meta.to_string_lossy(), &remote_meta_spec)?;
+                                let _ = fs::remove_file(&temp_meta);
+
+                                record_sync_checkpoint(
+                                    &mut sync_state,
+                                    app_id,
+                                    Some(game_name.clone()),
+                                    local_sha,
+                                    now,
+                                    CloudSyncDirection::Backup,
+                                );
+                                save_state(&state_dir, &sync_state)?;
+                                Ok(None)
+                            })();
+
+                            match save_step {
+                                Ok(Some(conflict_res)) => {
+                                    conflict_count += 1;
+                                    game_aborted = true;
+                                    results.push(conflict_res);
+                                }
+                                Ok(None) => {
+                                    saves_synced = true;
+                                }
+                                Err(CloudError::Cancelled) => {
+                                    break;
+                                }
+                                Err(err) => {
+                                    failed_count += 1;
+                                    game_aborted = true;
+                                    let clean = sanitize_rclone_output(&err.to_string());
+                                    crate::desk_log_warn!(
+                                        "cloud",
+                                        "Save upload failed for app {app_id}: {clean}"
+                                    );
+                                    results.push(SyncRunResult {
+                                        app_id,
+                                        phase: AppSyncPhase::Failed,
+                                        direction: CloudSyncDirection::Backup,
+                                        conflict: None,
+                                        synced_at: None,
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    failed_count += 1;
+                    game_aborted = true;
+                    let clean = sanitize_rclone_output(&err.to_string());
+                    crate::desk_log_warn!(
+                        "cloud",
+                        "Ludusavi lookup failed for app {app_id}: {clean}"
+                    );
+                    results.push(SyncRunResult {
+                        app_id,
+                        phase: AppSyncPhase::Failed,
+                        direction: CloudSyncDirection::Backup,
+                        conflict: None,
+                        synced_at: None,
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        if is_sync_cancelled() {
+            break;
+        }
+
+        if !game_aborted {
+            let collected = collect_app_artifacts(
+                &data_root,
+                app_id,
+                account_id,
+                ArtifactSyncOptions {
+                    include_achievements: scope.include_achievements,
+                    include_playtime: scope.include_playtime,
+                    include_lua_manifests: scope.include_lua_manifests,
+                },
+            );
+            match stage_artifacts_split(&collected, &batch_manifests, &batch_mutable, app_id) {
+                Ok(staged) => {
+                    if saves_synced {
+                        synced_count += 1;
+                        results.push(SyncRunResult {
+                            app_id,
+                            phase: AppSyncPhase::Synced,
+                            direction: CloudSyncDirection::Backup,
+                            conflict: None,
+                            synced_at: Some(now),
+                            message: "Cloud backup completed.".to_string(),
+                        });
+                    } else if staged > 0 {
+                        pending_artifact_apps.push((app_id, resolved_game_name));
+                    } else {
+                        synced_count += 1;
+                        results.push(SyncRunResult {
+                            app_id,
+                            phase: AppSyncPhase::Synced,
+                            direction: CloudSyncDirection::Backup,
+                            conflict: None,
+                            synced_at: Some(now),
+                            message: "Cloud backup completed.".to_string(),
+                        });
+                    }
+                }
+                Err(err) => {
+                    failed_count += 1;
+                    results.push(SyncRunResult {
+                        app_id,
+                        phase: AppSyncPhase::Failed,
+                        direction: CloudSyncDirection::Backup,
+                        conflict: None,
+                        synced_at: None,
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        completed = idx + 1;
+        crate::desk_log_info!(
+            "cloud",
+            "Sync-all scanned {completed}/{total} (app {app_id}, saves_synced={saves_synced})"
+        );
+    }
+
+    // Phase 2: upload all staged Aether artifacts in at most two batched rclone calls.
+    if !is_sync_cancelled() {
+        let manifests_apps_dir = batch_manifests.join("apps");
+        let mut batch_upload_err: Option<CloudError> = None;
+
+        if dir_has_files(&manifests_apps_dir) {
+            emit_batch_progress(
+                app,
+                CloudSyncBatchProgress {
+                    active: true,
+                    completed,
+                    total,
+                    current_app_id: None,
+                    current_stage: "Uploading manifests...".to_string(),
+                    synced: synced_count,
+                    conflicts: conflict_count,
+                    failed: failed_count,
+                    cancelled: false,
+                },
+            );
+            crate::desk_log_info!("cloud", "Uploading batched manifests to cloud");
+            let mut progress_cb = |p: CloudTransferProgress| emit_progress(app, p);
+            if let Err(err) = rclone.copy_ignore_existing(
+                &manifests_apps_dir.to_string_lossy(),
+                &format!("{remote_base}/aether/apps"),
+                None,
+                Some(&mut progress_cb),
+            ) {
+                batch_upload_err = Some(err);
+            }
+        }
+
+        if batch_upload_err.is_none() && !is_sync_cancelled() && dir_has_files(&batch_mutable) {
+            emit_batch_progress(
+                app,
+                CloudSyncBatchProgress {
+                    active: true,
+                    completed,
+                    total,
+                    current_app_id: None,
+                    current_stage: "Uploading Aether data...".to_string(),
+                    synced: synced_count,
+                    conflicts: conflict_count,
+                    failed: failed_count,
+                    cancelled: false,
+                },
+            );
+            crate::desk_log_info!("cloud", "Uploading batched Aether data to cloud");
+            let mut progress_cb = |p: CloudTransferProgress| emit_progress(app, p);
+            if let Err(err) = rclone.copy_dir(
+                &batch_mutable.to_string_lossy(),
+                &format!("{remote_base}/aether"),
+                None,
+                Some(&mut progress_cb),
+            ) {
+                batch_upload_err = Some(err);
+            }
+        }
+
+        match batch_upload_err {
+            None if !is_sync_cancelled() => {
+                let batch_now = now_secs();
+                let had_pending = !pending_artifact_apps.is_empty();
+                for (app_id, game_name) in pending_artifact_apps {
+                    record_artifact_sync_checkpoint(
+                        &mut sync_state,
+                        app_id,
+                        game_name,
+                        batch_now,
+                        CloudSyncDirection::Backup,
+                    );
+                    synced_count += 1;
+                    results.push(SyncRunResult {
+                        app_id,
+                        phase: AppSyncPhase::Synced,
+                        direction: CloudSyncDirection::Backup,
+                        conflict: None,
+                        synced_at: Some(batch_now),
+                        message: "Cloud backup completed.".to_string(),
+                    });
+                }
+                if had_pending {
+                    save_state(&state_dir, &sync_state)?;
+                }
+            }
+            Some(CloudError::Cancelled) | None => {}
+            Some(err) => {
+                let clean = sanitize_rclone_output(&err.to_string());
+                crate::desk_log_warn!("cloud", "Batched Aether artifact upload failed: {clean}");
+                for (app_id, _) in pending_artifact_apps {
+                    failed_count += 1;
+                    results.push(SyncRunResult {
+                        app_id,
+                        phase: AppSyncPhase::Failed,
+                        direction: CloudSyncDirection::Backup,
+                        conflict: None,
+                        synced_at: None,
+                        message: err.to_string(),
+                    });
+                }
+            }
         }
     }
+
+    let _ = fs::remove_dir_all(&batch_manifests);
+    let _ = fs::remove_dir_all(&batch_mutable);
+
+    let cancelled = is_sync_cancelled();
+    emit_batch_progress(
+        app,
+        CloudSyncBatchProgress {
+            active: false,
+            completed: if cancelled { completed } else { total },
+            total,
+            current_app_id: None,
+            current_stage: if cancelled {
+                "Cancelled".to_string()
+            } else {
+                "Completed".to_string()
+            },
+            synced: synced_count,
+            conflicts: conflict_count,
+            failed: failed_count,
+            cancelled,
+        },
+    );
+
+    if cancelled {
+        return Err(CloudError::Cancelled);
+    }
+
+    crate::desk_log_info!(
+        "cloud",
+        "Cloud sync-all finished: {synced_count} synced, {conflict_count} conflict(s), {failed_count} failed"
+    );
     Ok(results)
 }
 

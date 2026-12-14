@@ -85,6 +85,21 @@ pub struct CloudTransferProgress {
     pub current_file: Option<String>,
 }
 
+/// Live batch progress emitted during `cloud_sync_all`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncBatchProgress {
+    pub active: bool,
+    pub completed: usize,
+    pub total: usize,
+    pub current_app_id: Option<u32>,
+    pub current_stage: String,
+    pub synced: usize,
+    pub conflicts: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
 /// Direction of a completed or pending sync operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
