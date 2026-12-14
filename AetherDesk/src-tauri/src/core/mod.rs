@@ -4,6 +4,7 @@ pub mod paths;
 pub use error::DeskError;
 pub mod backup;
 pub mod cache_reset;
+pub mod cloud_config;
 pub mod custom_css;
 pub mod elevation;
 pub mod hubcap_update_monitor;

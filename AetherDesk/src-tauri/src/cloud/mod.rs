@@ -2,6 +2,8 @@
 
 pub mod artifacts;
 pub mod engine;
+pub mod headless;
+pub mod lock;
 pub mod ludusavi;
 pub mod playtime;
 pub mod rclone;

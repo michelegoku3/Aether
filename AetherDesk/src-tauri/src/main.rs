@@ -37,6 +37,9 @@ fn main() {
     if let Some(code) = try_run_uninstall_desk() {
         std::process::exit(code);
     }
+    if let Some(code) = try_run_cloud_sync_app() {
+        std::process::exit(code);
+    }
     // When relaunched with UAC (`relaunch_as_admin`), wait for the unelevated
     // parent process to exit so `tauri_plugin_single_instance` does not bounce
     // the new elevated instance back to the dying one.
@@ -369,4 +372,16 @@ fn try_run_uninstall_desk() -> Option<i32> {
         std::path::Path::new(install_root),
         delete_user_data,
     ))
+}
+
+/// Handles `--cloud-sync-app <app_id>` invoked by `AetherDLL` when a managed
+/// game exits. Runs headless before the GUI single-instance guard.
+fn try_run_cloud_sync_app() -> Option<i32> {
+    match crate::cloud::headless::parse_cloud_sync_app_arg(std::env::args())? {
+        Ok(app_id) => Some(crate::cloud::headless::run_headless_cloud_sync(app_id)),
+        Err(err) => {
+            eprintln!("{err}");
+            Some(2)
+        }
+    }
 }
