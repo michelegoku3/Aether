@@ -4,12 +4,13 @@
 //! AetherDesk never touches `%APPDATA%\rclone`. Tokens and credentials are
 //! scrubbed from stderr/logs before surfacing to the logger or UI.
 
-use crate::cloud::runner::ProcessRunner;
+use crate::cloud::runner::{ProcessOutput, ProcessRunner};
 use crate::cloud::types::{CloudError, CloudTransferProgress};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,9 @@ use std::os::windows::process::CommandExt;
 
 /// Safety timeout for interactive OAuth flows (`rclone config create`).
 pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Maximum number of state-machine iterations allowed during OAuth setup.
+const MAX_OAUTH_STEPS: usize = 12;
 
 /// Global handle for cancelling an in-flight interactive OAuth child process.
 static ACTIVE_OAUTH_CHILD: Lazy<Mutex<Option<ActiveOAuthProcess>>> = Lazy::new(|| Mutex::new(None));
@@ -38,6 +42,10 @@ pub fn cancel_active_oauth() -> bool {
         .ok()
         .and_then(|guard| guard.as_ref().map(|p| p.child_pid));
     if let Some(pid) = pid {
+        crate::desk_log_info!(
+            "cloud",
+            "Cancelling active rclone OAuth process (pid={pid})"
+        );
         terminate_pid(pid);
         return true;
     }
@@ -57,11 +65,17 @@ fn terminate_pid(pid: u32) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
 }
 
-/// Provider configuration submitted from Settings or tests.
+/// Provider configuration submitted from the Backup view or tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "camelCase")]
 pub enum CloudProviderConfig {
-    Drive,
+    #[serde(rename_all = "camelCase")]
+    Drive {
+        #[serde(default, alias = "client_id")]
+        client_id: Option<String>,
+        #[serde(default, alias = "client_secret")]
+        client_secret: Option<String>,
+    },
     OneDrive,
     Dropbox,
     S3 {
@@ -85,7 +99,7 @@ pub enum CloudProviderConfig {
 impl CloudProviderConfig {
     pub fn provider_id(&self) -> &'static str {
         match self {
-            Self::Drive => "drive",
+            Self::Drive { .. } => "drive",
             Self::OneDrive => "onedrive",
             Self::Dropbox => "dropbox",
             Self::S3 { .. } => "s3",
@@ -95,7 +109,7 @@ impl CloudProviderConfig {
     }
 
     pub fn is_interactive_oauth(&self) -> bool {
-        matches!(self, Self::Drive | Self::OneDrive | Self::Dropbox)
+        matches!(self, Self::Drive { .. } | Self::OneDrive | Self::Dropbox)
     }
 }
 
@@ -123,7 +137,7 @@ pub fn sanitize_rclone_output(input: &str) -> String {
     });
     static QUERY_SECRET_RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(
-            r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|secret_access_key|pass|password)=)[^\s&"']+"#,
+            r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|client_secret|secret_access_key|pass|password)=)[^\s&"']+"#,
         )
         .expect("valid regex")
     });
@@ -333,7 +347,7 @@ pub fn build_non_interactive_config_args(
             args.push(format!("remote={}", path.trim()));
             args.push("--non-interactive".to_string());
         }
-        CloudProviderConfig::Drive
+        CloudProviderConfig::Drive { .. }
         | CloudProviderConfig::OneDrive
         | CloudProviderConfig::Dropbox => {
             return Err(CloudError::InvalidData(
@@ -343,6 +357,123 @@ pub fn build_non_interactive_config_args(
     }
 
     Ok(args)
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneConfigStepResponse {
+    #[serde(rename = "State", default)]
+    state: String,
+    #[serde(rename = "Option", default)]
+    option: Option<RcloneConfigOption>,
+    #[serde(rename = "Error", default)]
+    error: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneConfigOption {
+    #[serde(rename = "Name", default)]
+    name: String,
+    #[serde(rename = "Default", default)]
+    default: Option<serde_json::Value>,
+    #[serde(rename = "DefaultStr", default)]
+    default_str: Option<String>,
+    #[serde(rename = "Examples", default)]
+    examples: Vec<RcloneConfigExample>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneConfigExample {
+    #[serde(rename = "Value", default)]
+    value: String,
+}
+
+fn option_default_string(opt: &RcloneConfigOption) -> Option<String> {
+    if let Some(value) = &opt.default {
+        match value {
+            serde_json::Value::String(s) if !s.trim().is_empty() => return Some(s.clone()),
+            serde_json::Value::Bool(b) => return Some(b.to_string()),
+            serde_json::Value::Number(n) => return Some(n.to_string()),
+            _ => {}
+        }
+    }
+    opt.default_str
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn choose_oauth_step_answer(
+    provider_id: &str,
+    option: Option<&RcloneConfigOption>,
+) -> Result<String, CloudError> {
+    let Some(opt) = option else {
+        return Ok(String::new());
+    };
+    match opt.name.as_str() {
+        "config_is_local" => Ok("true".to_string()),
+        "config_type" if provider_id == "onedrive" => Ok("onedrive".to_string()),
+        "config_driveid" if provider_id == "onedrive" => {
+            if let Some(def) = option_default_string(opt) {
+                Ok(def)
+            } else if let Some(first) = opt.examples.iter().find(|e| !e.value.trim().is_empty()) {
+                Ok(first.value.clone())
+            } else {
+                Err(CloudError::ProcessFailed {
+                    tool: "rclone".to_string(),
+                    detail: "OneDrive did not return a selectable drive ID.".to_string(),
+                })
+            }
+        }
+        "config_drive_ok" if provider_id == "onedrive" => Ok("true".to_string()),
+        "config_team_drive" | "team_drive" if provider_id == "drive" => Ok("false".to_string()),
+        _ => Ok(option_default_string(opt).unwrap_or_default()),
+    }
+}
+
+fn build_oauth_create_args(remote_name: &str, cfg: &CloudProviderConfig) -> Vec<String> {
+    let mut args = vec![
+        "config".to_string(),
+        "create".to_string(),
+        remote_name.to_string(),
+        cfg.provider_id().to_string(),
+    ];
+    if let CloudProviderConfig::Drive {
+        client_id,
+        client_secret,
+    } = cfg
+    {
+        if let Some(id) = client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push(format!("client_id={id}"));
+        }
+        if let Some(secret) = client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push(format!("client_secret={secret}"));
+        }
+    }
+    args.push("--non-interactive".to_string());
+    args
+}
+
+fn build_oauth_continue_args(remote_name: &str, state: &str, answer: &str) -> Vec<String> {
+    vec![
+        "config".to_string(),
+        "update".to_string(),
+        remote_name.to_string(),
+        "--non-interactive".to_string(),
+        "--continue".to_string(),
+        "--state".to_string(),
+        state.to_string(),
+        "--result".to_string(),
+        answer.to_string(),
+    ]
 }
 
 /// Adapter around `rclone.exe` using an isolated config file.
@@ -416,13 +547,20 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         remote_name: &str,
         cfg: &CloudProviderConfig,
     ) -> Result<(), CloudError> {
+        crate::desk_log_info!(
+            "cloud",
+            "Configuring non-interactive provider '{}' (remote '{}')",
+            cfg.provider_id(),
+            remote_name
+        );
         let args = build_non_interactive_config_args(remote_name, cfg)?;
         self.run_checked(&args)?;
         Ok(())
     }
 
-    /// Runs interactive OAuth (`rclone config create <remote> <type>`) with
-    /// cancellation and timeout protection, removing partial remotes on failure.
+    /// Runs rclone's non-interactive JSON state machine for OAuth providers
+    /// (`drive`, `onedrive`, `dropbox`) with cancellation and timeout support,
+    /// removing partial remotes on failure.
     pub fn configure_interactive_oauth(
         &self,
         remote_name: &str,
@@ -433,14 +571,146 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         }
         self.ensure_config_parent()?;
         OAUTH_CANCELLED.store(false, Ordering::SeqCst);
+        let deadline = Instant::now() + OAUTH_TIMEOUT;
+        self.configure_oauth_with_step_runner(remote_name, cfg, |step_args| {
+            self.run_cancellable_oauth_step(step_args, deadline)
+        })
+    }
+
+    fn configure_oauth_with_step_runner<F>(
+        &self,
+        remote_name: &str,
+        cfg: &CloudProviderConfig,
+        mut run_step: F,
+    ) -> Result<(), CloudError>
+    where
+        F: FnMut(&[String]) -> Result<ProcessOutput, CloudError>,
+    {
+        self.ensure_config_parent()?;
+        let provider_id = cfg.provider_id();
+        crate::desk_log_info!(
+            "cloud",
+            "Starting OAuth state machine for provider '{provider_id}' (remote '{remote_name}')"
+        );
+
+        let mut step_args = build_oauth_create_args(remote_name, cfg);
+        let flow_result = (|| -> Result<(), CloudError> {
+            for step_idx in 0..MAX_OAUTH_STEPS {
+                let output = run_step(&step_args)?;
+                if !output.success() {
+                    let combined = format!("{}\n{}", output.stderr, output.stdout);
+                    if is_auth_expired_message(&combined) {
+                        let detail = sanitize_rclone_output(output.stderr.trim());
+                        crate::desk_log_warn!(
+                            "cloud",
+                            "OAuth auth error for '{provider_id}' at step {}: {detail}",
+                            step_idx + 1
+                        );
+                        return Err(CloudError::AuthExpired(detail));
+                    }
+                    let detail = if !output.stderr.trim().is_empty() {
+                        sanitize_rclone_output(output.stderr.trim())
+                    } else if !output.stdout.trim().is_empty() {
+                        sanitize_rclone_output(output.stdout.trim())
+                    } else {
+                        format!(
+                            "OAuth authorization exited with status {:?}",
+                            output.status_code
+                        )
+                    };
+                    crate::desk_log_warn!(
+                        "cloud",
+                        "OAuth step {} failed for '{provider_id}': {detail}",
+                        step_idx + 1
+                    );
+                    return Err(CloudError::ProcessFailed {
+                        tool: "rclone".to_string(),
+                        detail,
+                    });
+                }
+
+                let trimmed = output.stdout.trim();
+                if trimmed.is_empty() {
+                    crate::desk_log_info!(
+                        "cloud",
+                        "OAuth state machine completed for '{provider_id}' in {} step(s)",
+                        step_idx + 1
+                    );
+                    return Ok(());
+                }
+
+                let resp: RcloneConfigStepResponse =
+                    serde_json::from_str(trimmed).map_err(|e| {
+                        let clean = sanitize_rclone_output(trimmed);
+                        crate::desk_log_warn!(
+                            "cloud",
+                            "Failed to parse rclone config JSON for '{provider_id}': {e} ({clean})"
+                        );
+                        CloudError::InvalidData(format!("Invalid rclone OAuth response: {e}"))
+                    })?;
+
+                if !resp.error.trim().is_empty() {
+                    let clean_err = sanitize_rclone_output(resp.error.trim());
+                    crate::desk_log_warn!(
+                        "cloud",
+                        "rclone reported OAuth error for '{provider_id}': {clean_err}"
+                    );
+                    return Err(CloudError::ProcessFailed {
+                        tool: "rclone".to_string(),
+                        detail: clean_err,
+                    });
+                }
+
+                if resp.state.trim().is_empty() {
+                    crate::desk_log_info!(
+                        "cloud",
+                        "OAuth state machine completed for '{provider_id}' in {} step(s)",
+                        step_idx + 1
+                    );
+                    return Ok(());
+                }
+
+                let option_name = resp
+                    .option
+                    .as_ref()
+                    .map(|o| o.name.as_str())
+                    .unwrap_or("<none>");
+                crate::desk_log_info!(
+                    "cloud",
+                    "OAuth step {} for '{provider_id}': answering prompt '{option_name}'",
+                    step_idx + 1
+                );
+
+                let answer = choose_oauth_step_answer(provider_id, resp.option.as_ref())?;
+                step_args = build_oauth_continue_args(remote_name, &resp.state, &answer);
+            }
+
+            Err(CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: format!(
+                    "OAuth configuration exceeded {MAX_OAUTH_STEPS} steps without completing."
+                ),
+            })
+        })();
+
+        if flow_result.is_err() {
+            let _ = self.delete_remote(remote_name);
+        }
+
+        flow_result
+    }
+
+    fn run_cancellable_oauth_step(
+        &self,
+        sub_args: &[String],
+        deadline: Instant,
+    ) -> Result<ProcessOutput, CloudError> {
+        if OAUTH_CANCELLED.load(Ordering::SeqCst) {
+            return Err(CloudError::Cancelled);
+        }
 
         let mut args = self.base_args();
-        args.extend([
-            "config".to_string(),
-            "create".to_string(),
-            remote_name.to_string(),
-            cfg.provider_id().to_string(),
-        ]);
+        args.extend(sub_args.iter().cloned());
 
         let mut cmd = Command::new(&self.exe_path);
         cmd.args(&args)
@@ -457,19 +727,34 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             detail: format!("Failed to start OAuth flow: {e}"),
         })?;
 
+        // Drain stdout and stderr concurrently so child pipe buffers never fill and deadlock.
+        let stdout_handle = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+
         let pid = child.id();
         if let Ok(mut guard) = ACTIVE_OAUTH_CHILD.lock() {
             *guard = Some(ActiveOAuthProcess { child_pid: pid });
         }
 
-        let started = Instant::now();
-        let exit_result = loop {
+        let wait_result = loop {
             if OAUTH_CANCELLED.load(Ordering::SeqCst) {
                 let _ = child.kill();
                 let _ = child.wait();
                 break Err(CloudError::Cancelled);
             }
-            if started.elapsed() >= OAUTH_TIMEOUT {
+            if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
                 break Err(CloudError::ProcessFailed {
@@ -478,19 +763,8 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
                 });
             }
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    if status.success() {
-                        break Ok(());
-                    }
-                    break Err(CloudError::ProcessFailed {
-                        tool: "rclone".to_string(),
-                        detail: format!(
-                            "OAuth authorization exited with status {:?}",
-                            status.code()
-                        ),
-                    });
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+                Ok(Some(status)) => break Ok(status.code()),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
                 Err(e) => {
                     break Err(CloudError::ProcessFailed {
                         tool: "rclone".to_string(),
@@ -504,11 +778,18 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             *guard = None;
         }
 
-        if exit_result.is_err() {
-            let _ = self.delete_remote(remote_name);
-        }
+        let stdout = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
 
-        exit_result
+        wait_result.map(|status_code| ProcessOutput {
+            status_code,
+            stdout,
+            stderr,
+        })
     }
 
     /// Removes a remote section from the isolated `rclone.conf`.
@@ -814,5 +1095,222 @@ mod tests {
         let local_args = build_non_interactive_config_args("aether-cloud", &local).unwrap();
         assert!(local_args.contains(&"alias".to_string()));
         assert!(local_args.contains(&r"remote=D:\Backups".to_string()));
+    }
+
+    #[test]
+    fn oauth_state_machine_handles_multi_step_onedrive_flow() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner.clone());
+
+        let responses = [
+            r#"{"State":"*oauth-islocal,choose_type,,","Option":{"Name":"config_is_local","Default":true},"Error":""}"#,
+            r#"{"State":"choose_type","Option":{"Name":"config_type","Default":"onedrive"},"Error":""}"#,
+            r#"{"State":"driveid","Option":{"Name":"config_driveid","Default":"","Examples":[{"Value":"b!drive-123","Help":"Personal"}]},"Error":""}"#,
+            r#"{"State":"driveok","Option":{"Name":"config_drive_ok","Default":true},"Error":""}"#,
+            r#"{"State":"","Option":null,"Error":""}"#,
+        ];
+        let mut idx = 0usize;
+        let mut captured_steps: Vec<Vec<String>> = Vec::new();
+
+        adapter
+            .configure_oauth_with_step_runner(
+                "aether-cloud",
+                &CloudProviderConfig::OneDrive,
+                |args| {
+                    captured_steps.push(args.to_vec());
+                    let stdout = responses[idx].to_string();
+                    idx += 1;
+                    Ok(ProcessOutput {
+                        status_code: Some(0),
+                        stdout,
+                        stderr: String::new(),
+                    })
+                },
+            )
+            .unwrap();
+
+        assert_eq!(captured_steps.len(), 5);
+        assert_eq!(
+            captured_steps[0],
+            vec![
+                "config",
+                "create",
+                "aether-cloud",
+                "onedrive",
+                "--non-interactive"
+            ]
+        );
+        assert_eq!(
+            captured_steps[1],
+            vec![
+                "config",
+                "update",
+                "aether-cloud",
+                "--non-interactive",
+                "--continue",
+                "--state",
+                "*oauth-islocal,choose_type,,",
+                "--result",
+                "true"
+            ]
+        );
+        assert_eq!(
+            captured_steps[2],
+            vec![
+                "config",
+                "update",
+                "aether-cloud",
+                "--non-interactive",
+                "--continue",
+                "--state",
+                "choose_type",
+                "--result",
+                "onedrive"
+            ]
+        );
+        assert_eq!(
+            captured_steps[3],
+            vec![
+                "config",
+                "update",
+                "aether-cloud",
+                "--non-interactive",
+                "--continue",
+                "--state",
+                "driveid",
+                "--result",
+                "b!drive-123"
+            ]
+        );
+        assert_eq!(
+            captured_steps[4],
+            vec![
+                "config",
+                "update",
+                "aether-cloud",
+                "--non-interactive",
+                "--continue",
+                "--state",
+                "driveok",
+                "--result",
+                "true"
+            ]
+        );
+        assert!(
+            runner.calls().is_empty(),
+            "delete_remote should not run on success"
+        );
+    }
+
+    #[test]
+    fn oauth_state_machine_passes_drive_client_credentials_and_team_drive_false() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner);
+
+        // Verify JSON deserialization works with both omitted and camelCase fields.
+        let omitted: CloudProviderConfig = serde_json::from_str(r#"{"provider":"drive"}"#).unwrap();
+        assert_eq!(
+            omitted,
+            CloudProviderConfig::Drive {
+                client_id: None,
+                client_secret: None,
+            }
+        );
+        let custom: CloudProviderConfig = serde_json::from_str(
+            r#"{"provider":"drive","clientId":"my-client-id","clientSecret":"my-secret"}"#,
+        )
+        .unwrap();
+
+        let responses = [
+            r#"{"State":"*oauth-islocal,teamdrive,,","Option":{"Name":"config_is_local","Default":true},"Error":""}"#,
+            r#"{"State":"teamdrive","Option":{"Name":"config_team_drive","Default":false},"Error":""}"#,
+            r#"{"State":"","Option":null,"Error":""}"#,
+        ];
+        let mut idx = 0usize;
+        let mut captured_steps: Vec<Vec<String>> = Vec::new();
+
+        adapter
+            .configure_oauth_with_step_runner("aether-cloud", &custom, |args| {
+                captured_steps.push(args.to_vec());
+                let stdout = responses[idx].to_string();
+                idx += 1;
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+            .unwrap();
+
+        assert_eq!(captured_steps.len(), 3);
+        assert!(captured_steps[0].contains(&"client_id=my-client-id".to_string()));
+        assert!(captured_steps[0].contains(&"client_secret=my-secret".to_string()));
+        assert!(captured_steps[0].contains(&"--non-interactive".to_string()));
+        assert_eq!(
+            captured_steps[2],
+            vec![
+                "config",
+                "update",
+                "aether-cloud",
+                "--non-interactive",
+                "--continue",
+                "--state",
+                "teamdrive",
+                "--result",
+                "false"
+            ]
+        );
+    }
+
+    #[test]
+    fn oauth_state_machine_fails_fast_on_json_error_and_cleans_up_remote() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner.clone());
+
+        let err = adapter
+            .configure_oauth_with_step_runner("aether-cloud", &CloudProviderConfig::OneDrive, |_| {
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout: r#"{"State":"choose_type","Option":null,"Error":"oauth failed client_secret=supersecret"}"#.to_string(),
+                    stderr: String::new(),
+                })
+            })
+            .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains("oauth failed"));
+        assert!(!msg.contains("supersecret"));
+        assert!(msg.contains("[REDACTED]"));
+
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&"delete".to_string()));
+        assert!(calls[0].contains(&"aether-cloud".to_string()));
+    }
+
+    #[test]
+    fn cloud_error_cancelled_formats_with_space_after_colon() {
+        assert_eq!(
+            CloudError::Cancelled.to_string(),
+            "CANCELLED: Operation cancelled by user."
+        );
     }
 }

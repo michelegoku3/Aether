@@ -33,7 +33,7 @@ impl fmt::Display for CloudError {
             }
             Self::SteamRunning(detail) => write!(f, "STEAM_RUNNING:{detail}"),
             Self::Conflict(detail) => write!(f, "CONFLICT:{detail}"),
-            Self::Cancelled => write!(f, "CANCELLED:Operation cancelled by user."),
+            Self::Cancelled => write!(f, "CANCELLED: Operation cancelled by user."),
             Self::ProcessFailed { tool, detail } => write!(f, "{tool} failed: {detail}"),
             Self::InvalidData(detail) => write!(f, "Invalid cloud data: {detail}"),
             Self::Io(detail) => write!(f, "Cloud I/O error: {detail}"),

@@ -17,7 +17,9 @@ use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
     write_config_yaml, LudusaviAdapter, LudusaviBackupFormat, LudusaviConfig,
 };
-use crate::cloud::rclone::{cancel_active_oauth, remote_spec, CloudProviderConfig, RcloneAdapter};
+use crate::cloud::rclone::{
+    cancel_active_oauth, remote_spec, sanitize_rclone_output, CloudProviderConfig, RcloneAdapter,
+};
 use crate::cloud::redirects::build_redirects;
 use crate::cloud::runner::SystemProcessRunner;
 use crate::cloud::safety::{
@@ -189,11 +191,17 @@ pub async fn cloud_configure_provider(
         .unwrap_or(&settings.cloud_remote_path)
         .to_string();
 
+    let provider_id = config.provider_id().to_string();
+    crate::desk_log_info!(
+        "cloud",
+        "Configuring cloud provider '{provider_id}' (remote='{effective_remote}', path='{effective_path}')"
+    );
+
     let cfg_clone = config.clone();
     let remote_for_task = effective_remote.clone();
     let path_for_task = effective_path.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let configure_result = tauri::async_runtime::spawn_blocking(move || {
         let adapter = RcloneAdapter::new(
             rclone_exe,
             LocalAppPaths::cloud_rclone_config_path(),
@@ -208,17 +216,29 @@ pub async fn cloud_configure_provider(
         Ok::<(), CloudError>(())
     })
     .await
-    .map_err(|e| format!("Cloud provider configuration task failed: {e}"))?
-    .map_err(String::from)?;
+    .map_err(|e| format!("Cloud provider configuration task failed: {e}"))?;
 
-    let provider_id = config.provider_id().to_string();
+    if let Err(err) = configure_result {
+        let clean = sanitize_rclone_output(&err.to_string());
+        crate::desk_log_warn!(
+            "cloud",
+            "Cloud provider '{provider_id}' configuration failed: {clean}"
+        );
+        return Err(err.to_string());
+    }
+
     let updated = manager.update("cloud_configure_provider", |s| {
-        s.cloud_provider = provider_id;
+        s.cloud_provider = provider_id.clone();
         s.cloud_remote_name = effective_remote;
         s.cloud_remote_path = effective_path;
         s.cloud_saves_enabled = true;
         Ok(())
     })?;
+
+    crate::desk_log_info!(
+        "cloud",
+        "Cloud provider '{provider_id}' configured and verified"
+    );
 
     for path in crate::core::presence_config::aethercore_toml_paths(&app) {
         let _ = crate::core::cloud_config::set_auto_sync_on_exit_in_toml(
@@ -232,7 +252,9 @@ pub async fn cloud_configure_provider(
 
 #[tauri::command]
 pub fn cloud_cancel_auth() -> Result<bool, String> {
-    Ok(cancel_active_oauth())
+    let cancelled = cancel_active_oauth();
+    crate::desk_log_info!("cloud", "cloud_cancel_auth requested (killed={cancelled})");
+    Ok(cancelled)
 }
 
 #[tauri::command]
@@ -244,7 +266,12 @@ pub async fn cloud_test_connection(app: tauri::AppHandle) -> Result<bool, String
     }
     let remote_name = settings.cloud_remote_name;
     let remote_path = settings.cloud_remote_path;
-    tauri::async_runtime::spawn_blocking(move || {
+    let provider = settings.cloud_provider;
+    crate::desk_log_info!(
+        "cloud",
+        "Testing cloud connection for '{provider}' (remote='{remote_name}', path='{remote_path}')"
+    );
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let adapter = RcloneAdapter::new(
             rclone_exe,
             LocalAppPaths::cloud_rclone_config_path(),
@@ -253,8 +280,16 @@ pub async fn cloud_test_connection(app: tauri::AppHandle) -> Result<bool, String
         adapter.test_connection(&remote_name, &remote_path)
     })
     .await
-    .map_err(|e| format!("Cloud connection test task failed: {e}"))?
-    .map_err(String::from)?;
+    .map_err(|e| format!("Cloud connection test task failed: {e}"))?;
+    if let Err(err) = result {
+        let clean = sanitize_rclone_output(&err.to_string());
+        crate::desk_log_warn!(
+            "cloud",
+            "Cloud connection test failed for '{provider}': {clean}"
+        );
+        return Err(err.to_string());
+    }
+    crate::desk_log_info!("cloud", "Cloud connection test succeeded for '{provider}'");
     Ok(true)
 }
 
