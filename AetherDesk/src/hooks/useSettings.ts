@@ -67,6 +67,24 @@ export interface AppSettings {
   library_banner_appids?: number[];
   /** Decimal SteamID64 shown as the owner. Empty = disabled. */
   library_banner_steamid?: string;
+  /** Enables Cloud Saves orchestration and per-game sync controls. */
+  cloud_saves_enabled?: boolean;
+  /** Selected cloud storage provider identifier. */
+  cloud_provider?: string;
+  /** Remote name in AetherDesk's isolated rclone.conf. */
+  cloud_remote_name?: string;
+  /** Base folder path on the configured remote. */
+  cloud_remote_path?: string;
+  /** Automatically backs up a managed game when it exits. Default true. */
+  cloud_auto_sync_on_exit?: boolean;
+  /** Opt-out toggle for Ludusavi game saves. Default true. */
+  cloud_include_saves?: boolean;
+  /** Opt-out toggle for achievement backups. Default true. */
+  cloud_include_achievements?: boolean;
+  /** Opt-out toggle for playtime backups. Default true. */
+  cloud_include_playtime?: boolean;
+  /** Opt-out toggle for .lua and .manifest backups. Default true. */
+  cloud_include_lua_manifests?: boolean;
 }
 
 /** Steam store currencies offered by the Settings selector (ISO 4217). The

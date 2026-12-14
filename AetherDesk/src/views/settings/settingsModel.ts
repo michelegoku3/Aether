@@ -32,6 +32,15 @@ export interface SettingsFormState {
   libraryBannerEnabled: boolean;
   libraryBannerAppIds: string;
   libraryBannerSteamId: string;
+  cloudSavesEnabled: boolean;
+  cloudProvider: string;
+  cloudRemoteName: string;
+  cloudRemotePath: string;
+  cloudAutoSyncOnExit: boolean;
+  cloudIncludeSaves: boolean;
+  cloudIncludeAchievements: boolean;
+  cloudIncludePlaytime: boolean;
+  cloudIncludeLuaManifests: boolean;
 }
 
 const clamp0to100 = (value: number) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
@@ -65,6 +74,15 @@ export const settingsToForm = (settings: AppSettings): SettingsFormState => ({
   libraryBannerEnabled: Boolean(settings.library_banner_enabled),
   libraryBannerAppIds: formatAppIdList(settings.library_banner_appids),
   libraryBannerSteamId: String(settings.library_banner_steamid || ''),
+  cloudSavesEnabled: Boolean(settings.cloud_saves_enabled),
+  cloudProvider: String(settings.cloud_provider || ''),
+  cloudRemoteName: String(settings.cloud_remote_name || 'aether-cloud'),
+  cloudRemotePath: String(settings.cloud_remote_path || 'AetherCloud'),
+  cloudAutoSyncOnExit: settings.cloud_auto_sync_on_exit !== false,
+  cloudIncludeSaves: settings.cloud_include_saves !== false,
+  cloudIncludeAchievements: settings.cloud_include_achievements !== false,
+  cloudIncludePlaytime: settings.cloud_include_playtime !== false,
+  cloudIncludeLuaManifests: settings.cloud_include_lua_manifests !== false,
 });
 
 export const buildSettings = (
@@ -101,6 +119,15 @@ export const buildSettings = (
   library_banner_enabled: form.libraryBannerEnabled,
   library_banner_appids: parseAppIdList(form.libraryBannerAppIds).ids,
   library_banner_steamid: form.libraryBannerSteamId.trim(),
+  cloud_saves_enabled: form.cloudSavesEnabled,
+  cloud_provider: form.cloudProvider.trim(),
+  cloud_remote_name: form.cloudRemoteName.trim() || 'aether-cloud',
+  cloud_remote_path: form.cloudRemotePath.trim() || 'AetherCloud',
+  cloud_auto_sync_on_exit: form.cloudAutoSyncOnExit,
+  cloud_include_saves: form.cloudIncludeSaves,
+  cloud_include_achievements: form.cloudIncludeAchievements,
+  cloud_include_playtime: form.cloudIncludePlaytime,
+  cloud_include_lua_manifests: form.cloudIncludeLuaManifests,
   ...overrides,
 });
 
