@@ -1,0 +1,818 @@
+//! Isolated `rclone` CLI adapter, provider configuration, and JSON log parser.
+//!
+//! Every command passes `--config <AetherData>/cloud/rclone/rclone.conf` so
+//! AetherDesk never touches `%APPDATA%\rclone`. Tokens and credentials are
+//! scrubbed from stderr/logs before surfacing to the logger or UI.
+
+use crate::cloud::runner::ProcessRunner;
+use crate::cloud::types::{CloudError, CloudTransferProgress};
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// Safety timeout for interactive OAuth flows (`rclone config create`).
+pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Global handle for cancelling an in-flight interactive OAuth child process.
+static ACTIVE_OAUTH_CHILD: Lazy<Mutex<Option<ActiveOAuthProcess>>> = Lazy::new(|| Mutex::new(None));
+static OAUTH_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+struct ActiveOAuthProcess {
+    child_pid: u32,
+}
+
+/// Requests cancellation of any in-flight OAuth authorization process.
+pub fn cancel_active_oauth() -> bool {
+    OAUTH_CANCELLED.store(true, Ordering::SeqCst);
+    let pid = ACTIVE_OAUTH_CHILD
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|p| p.child_pid));
+    if let Some(pid) = pid {
+        terminate_pid(pid);
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    cmd.creation_flags(crate::cloud::runner::CREATE_NO_WINDOW);
+    let _ = cmd.output();
+}
+
+#[cfg(not(windows))]
+fn terminate_pid(pid: u32) {
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+}
+
+/// Provider configuration submitted from Settings or tests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "camelCase")]
+pub enum CloudProviderConfig {
+    Drive,
+    OneDrive,
+    Dropbox,
+    S3 {
+        endpoint: String,
+        region: Option<String>,
+        access_key_id: String,
+        secret_access_key: String,
+        bucket: String,
+    },
+    Webdav {
+        url: String,
+        vendor: Option<String>,
+        user: String,
+        pass: String,
+    },
+    Local {
+        path: String,
+    },
+}
+
+impl CloudProviderConfig {
+    pub fn provider_id(&self) -> &'static str {
+        match self {
+            Self::Drive => "drive",
+            Self::OneDrive => "onedrive",
+            Self::Dropbox => "dropbox",
+            Self::S3 { .. } => "s3",
+            Self::Webdav { .. } => "webdav",
+            Self::Local { .. } => "local",
+        }
+    }
+
+    pub fn is_interactive_oauth(&self) -> bool {
+        matches!(self, Self::Drive | Self::OneDrive | Self::Dropbox)
+    }
+}
+
+/// Entry returned by `rclone lsjson`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RcloneListEntry {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub mod_time: Option<String>,
+}
+
+/// Scrubs credentials, OAuth tokens, and signed URL secrets from rclone output.
+pub fn sanitize_rclone_output(input: &str) -> String {
+    static SECRET_KV_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+            r#"(?i)("(?:access_token|refresh_token|id_token|client_secret|secret_access_key|pass|password|token)"\s*:\s*)"[^"]*""#,
+        )
+        .expect("valid regex")
+    });
+    static QUERY_SECRET_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+            r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|secret_access_key|pass|password)=)[^\s&"']+"#,
+        )
+        .expect("valid regex")
+    });
+    static BEARER_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/]+=*").expect("valid regex"));
+
+    let step1 = SECRET_KV_RE.replace_all(input, r#"$1"[REDACTED]""#);
+    let step2 = QUERY_SECRET_RE.replace_all(&step1, "$1[REDACTED]");
+    BEARER_RE.replace_all(&step2, "$1[REDACTED]").into_owned()
+}
+
+/// Returns true when rclone's output indicates expired or revoked OAuth credentials.
+pub fn is_auth_expired_message(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("invalid_grant")
+        || lower.contains("token expired")
+        || lower.contains("couldn't fetch token")
+        || lower.contains("failed to refresh token")
+        || lower.contains("401 unauthorized")
+        || lower.contains("token has been expired or revoked")
+        || lower.contains("oauth2: cannot fetch token")
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneLogLine {
+    #[serde(default)]
+    level: String,
+    #[serde(default)]
+    msg: String,
+    #[serde(default)]
+    stats: Option<RcloneStats>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RcloneStats {
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    total_bytes: u64,
+    #[serde(default)]
+    speed: f64,
+    #[serde(default)]
+    eta: Option<f64>,
+    #[serde(default)]
+    transferring: Vec<RcloneTransferringItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RcloneTransferringItem {
+    #[serde(default)]
+    name: String,
+}
+
+/// Outcome of parsing a single line of `rclone --use-json-log` output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RcloneLogEvent {
+    Progress(CloudTransferProgress),
+    AuthExpired(String),
+    Error(String),
+    Ignored,
+}
+
+/// Parses one JSON log line produced by `rclone --use-json-log --stats=100ms`.
+///
+/// Malformed or non-JSON lines return `RcloneLogEvent::Ignored` without panicking.
+pub fn parse_json_log_line(line: &str, app_id: Option<u32>) -> RcloneLogEvent {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('{') {
+        return RcloneLogEvent::Ignored;
+    }
+    let Ok(parsed) = serde_json::from_str::<RcloneLogLine>(trimmed) else {
+        return RcloneLogEvent::Ignored;
+    };
+
+    if let Some(stats) = parsed.stats {
+        let speed_bps = if stats.speed.is_finite() && stats.speed >= 0.0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                stats.speed as u64
+            }
+        } else {
+            0
+        };
+        let eta_secs = stats.eta.and_then(|v| {
+            if v.is_finite() && v >= 0.0 {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                Some(v as u64)
+            } else {
+                None
+            }
+        });
+        let current_file = stats
+            .transferring
+            .into_iter()
+            .find(|item| !item.name.is_empty())
+            .map(|item| item.name);
+
+        return RcloneLogEvent::Progress(CloudTransferProgress {
+            app_id,
+            transferred_bytes: stats.bytes,
+            total_bytes: stats.total_bytes,
+            speed_bps,
+            eta_secs,
+            current_file,
+        });
+    }
+
+    if is_auth_expired_message(&parsed.msg) {
+        return RcloneLogEvent::AuthExpired(sanitize_rclone_output(&parsed.msg));
+    }
+
+    if parsed.level.eq_ignore_ascii_case("error") {
+        return RcloneLogEvent::Error(sanitize_rclone_output(&parsed.msg));
+    }
+
+    RcloneLogEvent::Ignored
+}
+
+/// Builds the full `remote:path` specification cleanly without duplicate slashes.
+pub fn remote_spec(remote_name: &str, remote_path: &str) -> String {
+    let name = remote_name.trim().trim_end_matches(':');
+    let path = remote_path.trim().replace('\\', "/");
+    let clean = path.trim_matches('/');
+    if clean.is_empty() {
+        format!("{name}:")
+    } else {
+        format!("{name}:{clean}")
+    }
+}
+
+/// Builds CLI arguments for configuring a non-interactive provider via
+/// `rclone config create --non-interactive`.
+pub fn build_non_interactive_config_args(
+    remote_name: &str,
+    cfg: &CloudProviderConfig,
+) -> Result<Vec<String>, CloudError> {
+    let mut args = vec![
+        "config".to_string(),
+        "create".to_string(),
+        remote_name.to_string(),
+    ];
+
+    match cfg {
+        CloudProviderConfig::S3 {
+            endpoint,
+            region,
+            access_key_id,
+            secret_access_key,
+            ..
+        } => {
+            if endpoint.trim().is_empty()
+                || access_key_id.trim().is_empty()
+                || secret_access_key.trim().is_empty()
+            {
+                return Err(CloudError::InvalidData(
+                    "S3 endpoint, access key, and secret key are required.".to_string(),
+                ));
+            }
+            args.push("s3".to_string());
+            args.push("provider=Other".to_string());
+            args.push("env_auth=false".to_string());
+            args.push(format!("access_key_id={}", access_key_id.trim()));
+            args.push(format!("secret_access_key={}", secret_access_key.trim()));
+            args.push(format!("endpoint={}", endpoint.trim()));
+            if let Some(reg) = region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                args.push(format!("region={reg}"));
+            }
+            args.push("--non-interactive".to_string());
+        }
+        CloudProviderConfig::Webdav {
+            url,
+            vendor,
+            user,
+            pass,
+        } => {
+            if url.trim().is_empty() {
+                return Err(CloudError::InvalidData(
+                    "WebDAV URL is required.".to_string(),
+                ));
+            }
+            args.push("webdav".to_string());
+            args.push(format!("url={}", url.trim()));
+            args.push(format!(
+                "vendor={}",
+                vendor
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("other")
+            ));
+            if !user.trim().is_empty() {
+                args.push(format!("user={}", user.trim()));
+            }
+            if !pass.is_empty() {
+                args.push(format!("pass={pass}"));
+            }
+            args.push("--non-interactive".to_string());
+        }
+        CloudProviderConfig::Local { path } => {
+            if path.trim().is_empty() {
+                return Err(CloudError::InvalidData(
+                    "Local sync folder path is required.".to_string(),
+                ));
+            }
+            args.push("alias".to_string());
+            args.push(format!("remote={}", path.trim()));
+            args.push("--non-interactive".to_string());
+        }
+        CloudProviderConfig::Drive
+        | CloudProviderConfig::OneDrive
+        | CloudProviderConfig::Dropbox => {
+            return Err(CloudError::InvalidData(
+                "OAuth providers require interactive authorization.".to_string(),
+            ));
+        }
+    }
+
+    Ok(args)
+}
+
+/// Adapter around `rclone.exe` using an isolated config file.
+pub struct RcloneAdapter<R: ProcessRunner> {
+    exe_path: PathBuf,
+    config_path: PathBuf,
+    runner: R,
+}
+
+impl<R: ProcessRunner> RcloneAdapter<R> {
+    pub fn new(exe_path: PathBuf, config_path: PathBuf, runner: R) -> Self {
+        Self {
+            exe_path,
+            config_path,
+            runner,
+        }
+    }
+
+    fn ensure_config_parent(&self) -> Result<(), CloudError> {
+        if let Some(parent) = self.config_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| CloudError::Io(format!("create {}: {e}", parent.display())))?;
+        }
+        Ok(())
+    }
+
+    fn base_args(&self) -> Vec<String> {
+        vec![
+            "--config".to_string(),
+            self.config_path.to_string_lossy().into_owned(),
+        ]
+    }
+
+    fn run_checked(&self, sub_args: &[String]) -> Result<String, CloudError> {
+        self.ensure_config_parent()?;
+        let mut args = self.base_args();
+        args.extend(sub_args.iter().cloned());
+
+        let output = self
+            .runner
+            .run(&self.exe_path, &args, None)
+            .map_err(|detail| CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: sanitize_rclone_output(&detail),
+            })?;
+
+        if !output.success() {
+            let combined = format!("{}\n{}", output.stderr, output.stdout);
+            if is_auth_expired_message(&combined) {
+                return Err(CloudError::AuthExpired(sanitize_rclone_output(
+                    output.stderr.trim(),
+                )));
+            }
+            let detail = if output.stderr.trim().is_empty() {
+                format!("rclone exited with status {:?}", output.status_code)
+            } else {
+                sanitize_rclone_output(output.stderr.trim())
+            };
+            return Err(CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail,
+            });
+        }
+
+        Ok(output.stdout)
+    }
+
+    /// Configures a non-interactive provider (S3/R2, WebDAV, Local) in `rclone.conf`.
+    pub fn configure_non_interactive(
+        &self,
+        remote_name: &str,
+        cfg: &CloudProviderConfig,
+    ) -> Result<(), CloudError> {
+        let args = build_non_interactive_config_args(remote_name, cfg)?;
+        self.run_checked(&args)?;
+        Ok(())
+    }
+
+    /// Runs interactive OAuth (`rclone config create <remote> <type>`) with
+    /// cancellation and timeout protection, removing partial remotes on failure.
+    pub fn configure_interactive_oauth(
+        &self,
+        remote_name: &str,
+        cfg: &CloudProviderConfig,
+    ) -> Result<(), CloudError> {
+        if !cfg.is_interactive_oauth() {
+            return self.configure_non_interactive(remote_name, cfg);
+        }
+        self.ensure_config_parent()?;
+        OAUTH_CANCELLED.store(false, Ordering::SeqCst);
+
+        let mut args = self.base_args();
+        args.extend([
+            "config".to_string(),
+            "create".to_string(),
+            remote_name.to_string(),
+            cfg.provider_id().to_string(),
+        ]);
+
+        let mut cmd = Command::new(&self.exe_path);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(crate::cloud::runner::CREATE_NO_WINDOW);
+        }
+
+        let mut child: Child = cmd.spawn().map_err(|e| CloudError::ProcessFailed {
+            tool: "rclone".to_string(),
+            detail: format!("Failed to start OAuth flow: {e}"),
+        })?;
+
+        let pid = child.id();
+        if let Ok(mut guard) = ACTIVE_OAUTH_CHILD.lock() {
+            *guard = Some(ActiveOAuthProcess { child_pid: pid });
+        }
+
+        let started = Instant::now();
+        let exit_result = loop {
+            if OAUTH_CANCELLED.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(CloudError::Cancelled);
+            }
+            if started.elapsed() >= OAUTH_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(CloudError::ProcessFailed {
+                    tool: "rclone".to_string(),
+                    detail: "OAuth authorization timed out after 5 minutes.".to_string(),
+                });
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        break Ok(());
+                    }
+                    break Err(CloudError::ProcessFailed {
+                        tool: "rclone".to_string(),
+                        detail: format!(
+                            "OAuth authorization exited with status {:?}",
+                            status.code()
+                        ),
+                    });
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+                Err(e) => {
+                    break Err(CloudError::ProcessFailed {
+                        tool: "rclone".to_string(),
+                        detail: format!("Failed while waiting for OAuth process: {e}"),
+                    });
+                }
+            }
+        };
+
+        if let Ok(mut guard) = ACTIVE_OAUTH_CHILD.lock() {
+            *guard = None;
+        }
+
+        if exit_result.is_err() {
+            let _ = self.delete_remote(remote_name);
+        }
+
+        exit_result
+    }
+
+    /// Removes a remote section from the isolated `rclone.conf`.
+    pub fn delete_remote(&self, remote_name: &str) -> Result<(), CloudError> {
+        let args = vec![
+            "config".to_string(),
+            "delete".to_string(),
+            remote_name.to_string(),
+        ];
+        self.run_checked(&args)?;
+        Ok(())
+    }
+
+    /// Verifies remote connectivity via `rclone lsd <remote>:<path>`.
+    pub fn test_connection(&self, remote_name: &str, remote_path: &str) -> Result<(), CloudError> {
+        let target = remote_spec(remote_name, remote_path);
+        let args = vec![
+            "lsd".to_string(),
+            target,
+            "--max-depth".to_string(),
+            "1".to_string(),
+        ];
+        // `lsd` on a not-yet-created subfolder can fail; test root remote if subpath fails.
+        if let Err(err) = self.run_checked(&args) {
+            if matches!(err, CloudError::AuthExpired(_)) {
+                return Err(err);
+            }
+            let root = remote_spec(remote_name, "");
+            let root_args = vec![
+                "lsd".to_string(),
+                root,
+                "--max-depth".to_string(),
+                "1".to_string(),
+            ];
+            self.run_checked(&root_args)?;
+        }
+        Ok(())
+    }
+
+    /// Copies immutable files (such as `.manifest` files) without overwriting
+    /// files that already exist on the destination (`--ignore-existing`).
+    pub fn copy_ignore_existing(
+        &self,
+        source: &str,
+        destination: &str,
+        app_id: Option<u32>,
+        mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
+    ) -> Result<(), CloudError> {
+        let args = vec![
+            "copy".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--ignore-existing".to_string(),
+            "--use-json-log".to_string(),
+            "--stats=100ms".to_string(),
+            "--stats-log-level=NOTICE".to_string(),
+        ];
+        self.run_transfer(&args, app_id, &mut on_progress)
+    }
+
+    /// Synchronizes a directory tree (`rclone sync`).
+    pub fn sync_dir(
+        &self,
+        source: &str,
+        destination: &str,
+        app_id: Option<u32>,
+        mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
+    ) -> Result<(), CloudError> {
+        let args = vec![
+            "sync".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--use-json-log".to_string(),
+            "--stats=100ms".to_string(),
+            "--stats-log-level=NOTICE".to_string(),
+        ];
+        self.run_transfer(&args, app_id, &mut on_progress)
+    }
+
+    /// Copies a single file (`rclone copyto`).
+    pub fn copy_file(&self, source: &str, destination: &str) -> Result<(), CloudError> {
+        let args = vec![
+            "copyto".to_string(),
+            source.to_string(),
+            destination.to_string(),
+        ];
+        self.run_checked(&args)?;
+        Ok(())
+    }
+
+    /// Lists entries at `remote_target` as structured JSON (`rclone lsjson`).
+    pub fn list_remote_json(
+        &self,
+        remote_target: &str,
+    ) -> Result<Vec<RcloneListEntry>, CloudError> {
+        let args = vec!["lsjson".to_string(), remote_target.to_string()];
+        let stdout = self.run_checked(&args)?;
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        serde_json::from_str(trimmed)
+            .map_err(|e| CloudError::InvalidData(format!("rclone lsjson parse failed: {e}")))
+    }
+
+    fn run_transfer(
+        &self,
+        sub_args: &[String],
+        app_id: Option<u32>,
+        on_progress: &mut Option<&mut dyn FnMut(CloudTransferProgress)>,
+    ) -> Result<(), CloudError> {
+        self.ensure_config_parent()?;
+        let mut args = self.base_args();
+        args.extend(sub_args.iter().cloned());
+
+        let output = self
+            .runner
+            .run(&self.exe_path, &args, None)
+            .map_err(|detail| CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: sanitize_rclone_output(&detail),
+            })?;
+
+        let mut last_error: Option<String> = None;
+        for line in output.stderr.lines().chain(output.stdout.lines()) {
+            match parse_json_log_line(line, app_id) {
+                RcloneLogEvent::Progress(p) => {
+                    if let Some(cb) = on_progress.as_mut() {
+                        cb(p);
+                    }
+                }
+                RcloneLogEvent::AuthExpired(msg) => {
+                    return Err(CloudError::AuthExpired(msg));
+                }
+                RcloneLogEvent::Error(msg) => {
+                    last_error = Some(msg);
+                }
+                RcloneLogEvent::Ignored => {}
+            }
+        }
+
+        if !output.success() {
+            let combined = format!("{}\n{}", output.stderr, output.stdout);
+            if is_auth_expired_message(&combined) {
+                return Err(CloudError::AuthExpired(sanitize_rclone_output(
+                    output.stderr.trim(),
+                )));
+            }
+            let detail = last_error.unwrap_or_else(|| {
+                if output.stderr.trim().is_empty() {
+                    format!("rclone exited with status {:?}", output.status_code)
+                } else {
+                    sanitize_rclone_output(output.stderr.trim())
+                }
+            });
+            return Err(CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail,
+            });
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::runner::ProcessOutput;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+
+    #[derive(Clone)]
+    struct MockRunner {
+        captured: Arc<Mutex<Vec<Vec<String>>>>,
+        output: ProcessOutput,
+    }
+
+    impl MockRunner {
+        fn new(output: ProcessOutput) -> Self {
+            Self {
+                captured: Arc::new(Mutex::new(Vec::new())),
+                output,
+            }
+        }
+
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.captured.lock().unwrap().clone()
+        }
+    }
+
+    impl ProcessRunner for MockRunner {
+        fn run(
+            &self,
+            _program: &Path,
+            args: &[String],
+            _cwd: Option<&Path>,
+        ) -> Result<ProcessOutput, String> {
+            self.captured.lock().unwrap().push(args.to_vec());
+            Ok(self.output.clone())
+        }
+    }
+
+    #[test]
+    fn parse_json_log_line_extracts_progress_auth_and_ignores_malformed() {
+        let stats_line = r#"{"level":"notice","msg":"Transferred","stats":{"bytes":512,"totalBytes":1024,"speed":256.5,"eta":2.0,"transferring":[{"name":"save.dat"}]}}"#;
+        assert_eq!(
+            parse_json_log_line(stats_line, Some(620)),
+            RcloneLogEvent::Progress(CloudTransferProgress {
+                app_id: Some(620),
+                transferred_bytes: 512,
+                total_bytes: 1024,
+                speed_bps: 256,
+                eta_secs: Some(2),
+                current_file: Some("save.dat".to_string()),
+            })
+        );
+
+        let auth_line = r#"{"level":"error","msg":"oauth2: cannot fetch token: 400 Bad Request invalid_grant"}"#;
+        assert!(matches!(
+            parse_json_log_line(auth_line, None),
+            RcloneLogEvent::AuthExpired(_)
+        ));
+
+        assert_eq!(
+            parse_json_log_line("not json at all", None),
+            RcloneLogEvent::Ignored
+        );
+        assert_eq!(
+            parse_json_log_line("{broken json", None),
+            RcloneLogEvent::Ignored
+        );
+    }
+
+    #[test]
+    fn sanitize_rclone_output_redacts_tokens_passwords_and_signatures() {
+        let raw = r#"error: {"access_token":"ya29.secret","refresh_token":"1//abc"} Authorization: Bearer eyJhbGci.123 https://r2.example.com/file?X-Amz-Signature=deadbeef&other=1 pass=hunter2"#;
+        let clean = sanitize_rclone_output(raw);
+        assert!(!clean.contains("ya29.secret"));
+        assert!(!clean.contains("1//abc"));
+        assert!(!clean.contains("eyJhbGci.123"));
+        assert!(!clean.contains("deadbeef"));
+        assert!(!clean.contains("hunter2"));
+        assert!(clean.contains("[REDACTED]"));
+        assert!(clean.contains("other=1"));
+    }
+
+    #[test]
+    fn copy_ignore_existing_passes_config_ignore_existing_and_json_log() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: r#"{"level":"notice","msg":"stats","stats":{"bytes":100,"totalBytes":100,"speed":50.0,"eta":0.0,"transferring":[{"name":"1_2.manifest"}]}}"#.to_string(),
+        });
+        let adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            cfg_path.clone(),
+            runner.clone(),
+        );
+
+        let mut seen = Vec::new();
+        let mut cb = |p: CloudTransferProgress| seen.push(p);
+        adapter
+            .copy_ignore_existing(
+                "C:/src",
+                "aether-cloud:AetherCloud/aether/apps/620/manifests",
+                Some(620),
+                Some(&mut cb),
+            )
+            .unwrap();
+
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].transferred_bytes, 100);
+
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0][0], "--config");
+        assert_eq!(calls[0][1], cfg_path.to_string_lossy());
+        assert!(calls[0].contains(&"--ignore-existing".to_string()));
+        assert!(calls[0].contains(&"--use-json-log".to_string()));
+    }
+
+    #[test]
+    fn configure_non_interactive_builds_s3_and_local_args() {
+        let s3 = CloudProviderConfig::S3 {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            region: Some("auto".to_string()),
+            access_key_id: "AKIA".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            bucket: "aether".to_string(),
+        };
+        let args = build_non_interactive_config_args("aether-cloud", &s3).unwrap();
+        assert!(args.contains(&"s3".to_string()));
+        assert!(args.contains(&"--non-interactive".to_string()));
+        assert!(args.contains(&"endpoint=https://acct.r2.cloudflarestorage.com".to_string()));
+
+        let local = CloudProviderConfig::Local {
+            path: r"D:\Backups".to_string(),
+        };
+        let local_args = build_non_interactive_config_args("aether-cloud", &local).unwrap();
+        assert!(local_args.contains(&"alias".to_string()));
+        assert!(local_args.contains(&r"remote=D:\Backups".to_string()));
+    }
+}
