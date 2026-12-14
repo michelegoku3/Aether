@@ -44,6 +44,8 @@ must agree on, or you add/rename an IPC command.
 | `<AetherData>\backup\<app_id>\lua\<app_id>.lua` | **original** Lua (pristine, from the sources) | Desk (`store_original`) |
 | `<AetherData>\backup\<app_id>\lua\history\<app>-<millis>[-n].lua` | modified versions, content-deduplicated | Desk (`archive_lua_history`), DLL ("as-missing" copy only) |
 | `<AetherData>\backup\<app_id>\lua\<depot>_<gid>.manifest` | referenced manifests (active AND commented pins) + Workshop manifests | Desk and DLL (contract §2) |
+| `<AetherData>\backup\playtime\UserPlaytime_<account>.json` | per-account monotone playtime mirror (`aether-playtime-mirror-v1`) | DLL (`PlaytimeMirror.cpp`), Desk (`cloud/playtime.rs`) |
+| `<AetherData>\state\cloud_sync_state.json` (+ `cloud_sync.lock`) | Cloud Saves per-AppID sync checkpoints, `machine_id`, and inter-process lock | Desk (`cloud/state.rs`, `cloud/lock.rs`) |
 | `<AetherData>\state\hubcap_generation_quota.json` (+ `.lock` sibling) | shared daily budget | Desk and DLL (contract §4) |
 | `<AetherData>\state\retired_depot_keys.json` (+ `.lock` sibling) | retired depot decryption keys for Steam teardown | Desk and DLL (contract §12) |
 | `<AetherData>\temp\hubcap\workshop\<item>.manifest` | per-item keyed Workshop cache (Desk only) | Desk |
@@ -656,6 +658,14 @@ Twins: Desk (`AetherDesk/src-tauri/src/achievements/`), DLL (`AetherDLL/AetherCo
 - **Three-target atomic commit with rollback.** Desk updates `<AetherData>\backup\<app_id>\achievements\UserGameStats_<account>_<app_id>.json` (`aether-achievement-mirror-v1`), `<AetherData>\backup\<app_id>\achievements\UserGameStats_<account>_<app_id>.bin`, and `<Steam>\appcache\stats\UserGameStats_<account>_<app_id>.bin` under the per-game mutation lock (`core::game_mutations`). Updating both backups alongside Steam's cache keeps achievement counts equal so AetherDLL's monotone guard never reverts intentional relocks.
 - **Lossless KV1 patching and progress stat sync.** Desk preserves unrelated stat buckets, unknown keys, and outer dictionary markers; relocking clears bits in both `data` and `pendingbits` and removes the corresponding entry from `AchievementTimes`. For achievements with a schema `progress` stat (`statvalue` operation), unlocking raises the linked stat bucket (`Int32`/`Float32`, preserving existing binary type or falling back to schema `"type"`) to at least the highest unlocked achievement's `max_val` across all tiers sharing that `stat_id`, and relocking clamps it back to the highest still-unlocked tier's `max_val` (or `min_val` when none remain unlocked) so both Desk and Steam's client page reflect the new state.
 - **Save confirmation gate.** Saving pending edits presents a 10-second non-skippable confirmation popup (`Edit anyway` / `Cancel`) warning that changes on owned/shared games sync to Steam servers and bulk unlocks are discouraged, unless `achievements_save_warning_dismissed` is persisted in `settings.json`.
+
+### 11.2 Playtime mirror and Cloud Saves coordination
+
+Twins: Desk (`AetherDesk/src-tauri/src/cloud/playtime.rs`, `AetherDesk/src-tauri/src/cloud/artifacts.rs`, `AetherDesk/src-tauri/src/core/cloud_config.rs`), DLL (`AetherDLL/AetherCore/hooks/wire/PlaytimeMirror.cpp`, `AetherDLL/AetherCore/hooks/wire/CloudSyncTrigger.cpp`).
+
+- **Playtime mirror format (`aether-playtime-mirror-v1`).** `<AetherData>\backup\playtime\UserPlaytime_<account>.json` keeps one JSON object per line inside `"apps"` (`appid`, `playtime_min`, `playtime_2wks_min`, `playtime_disconnected_min`, `last_played`, `last_launch`, `last_exit`) so both Desk's `serde_json` parser and the DLL's line scanner read and write the exact same file. Merges are monotone (field-by-field `max`).
+- **Steam closed before playtime/achievement cloud restore.** Restoring cloud achievements or playtime refuses with `STEAM_RUNNING:` unless `allowSteamKill` is true; Desk patches `userdata/<account>/config/localconfig.vdf` losslessly (creating `.vdf.bak` and committing atomically) only while Steam is closed. Restoring game saves alone does not require closing Steam.
+- **Managed game exit auto-sync.** `AetherDesk` writes `[cloud] auto_sync_on_exit` to `<Steam>\aethercore\aethercore.toml`. When a managed game session ends, `GamesPlayedModule` invokes `CloudSyncTrigger::OnManagedGameExited`, which resolves `<install_root>\AetherDesk.exe` from `desk_path.cfg` and spawns a detached, windowless `AetherDesk.exe --cloud-sync-app <app_id>`. The headless invocation runs before the GUI single-instance guard, waits 4 s for disk flush, serializes against any open GUI via `AetherData\state\cloud_sync.lock`, performs upload-only backup, and stops cleanly on save conflicts without overwriting remote data.
 
 ---
 

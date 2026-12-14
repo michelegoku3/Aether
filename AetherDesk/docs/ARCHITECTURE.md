@@ -44,7 +44,8 @@ invariants
 | `local/` | Local import pipeline: archives or folders routed into `stplug-in`, `depotcache` and the game folder. |
 | `crack/` | Crack apply engine: archive extraction, destination mapping, backup, inventory, recovery. |
 | `steamless/` | Steamless runner: tool location, execution, output validation. |
-| `external_tools/` | On-demand catalog, SHA-256 downloader/extractor, manifest tracking, and strict version checks for `ExternalTools/` (Steamless, UCOnline2). |
+| `external_tools/` | On-demand catalog, SHA-256 downloader/extractor, manifest tracking, and strict version checks for `ExternalTools/` (Steamless, UCOnline2, Ludusavi, rclone). |
+| `cloud/` | Cloud Saves orchestration: Ludusavi CLI adapter and multi-PC redirect builder, isolated rclone transport and JSON progress parser, monotone playtime merge and lossless `localconfig.vdf` patcher, Aether artifact sync, pre-restore safety snapshots, conflict detection, inter-process lock, and headless `--cloud-sync-app` mode. |
 | `updater/` | AetherDesk and AetherDLL updates from GitHub: version check, install, uninstall, restore. |
 | `game_info/` | Per-game info and SteamDB links (cache, service, model). |
 | `achievements/` | Binary KV1 schema/stats readers and three-target transactional achievement editor. |
@@ -142,6 +143,33 @@ uses the same wait before replacing files in the Steam folder.
   never declared as success.
 - Rust 1.89 is the minimum for `std::fs::File` advisory locks; no additional
   locking crate is introduced.
+
+### Cloud Saves
+
+- **Two engines, one remote.** `ludusavi.exe` (in `ExternalTools/Ludusavi/`)
+  discovers, backs up and restores game saves using an isolated config tree
+  (`AetherData/cloud/ludusavi/config.yaml`, passed via `--config`). AetherDesk
+  handles Aether-specific artifacts (`.lua`, `.manifest`, achievements and
+  playtime) in `cloud/artifacts.rs` and `cloud/playtime.rs`. `rclone.exe` (in
+  `ExternalTools/Rclone/`) is the sole transport layer, isolated via
+  `--config AetherData/cloud/rclone/rclone.conf`.
+- **Lock hierarchy (never invert).** Inter-process OS file lock
+  (`AetherData/state/cloud_sync.lock`) → `CLOUD_CONFIG_LOCK` →
+  `PLAYTIME_GLOBAL_LOCK` → `core::game_mutations::acquire`. No synchronous
+  mutex is held across `.await`.
+- **Multi-PC safety and conflict handling.** Each save upload stores origin
+  metadata (`saves/.aether_meta/<app_id>.json`). Restores synthesize Ludusavi
+  path redirects (`cloud/redirects.rs`) for differing user profiles, Steam
+  roots or account IDs, and capture a rotating pre-restore safety snapshot
+  (last 3 per game in `AetherData/cloud/safety/`). Divergent remote hashes
+  pause with a conflict surfaced by `CloudConflictModal` (`KeepLocal` vs
+  `UseRemote`) instead of overwriting silently.
+- **Settings and UI.** Opt-out inclusion toggles (`cloud_include_saves`,
+  `cloud_include_achievements`, `cloud_include_playtime`,
+  `cloud_include_lua_manifests`) and `cloud_auto_sync_on_exit` live in
+  `AppSettings` and are configured in `SettingsCloudSection.tsx`; per-game
+  sync, safety backup restore and Steam-close confirmation flow through
+  `useCloudSaves.ts` and `LibraryGameActionsModal.tsx`.
 
 ### Per-game mutations
 
