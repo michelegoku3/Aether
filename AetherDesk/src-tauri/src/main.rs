@@ -333,6 +333,15 @@ fn main() {
             commands::logs::export_logs_bundle,
             commands::logs::export_log_source,
             commands::logs::set_session_log_level,
+            commands::cloud::cloud_get_status,
+            commands::cloud::cloud_configure_provider,
+            commands::cloud::cloud_cancel_auth,
+            commands::cloud::cloud_test_connection,
+            commands::cloud::cloud_backup_game,
+            commands::cloud::cloud_restore_game,
+            commands::cloud::cloud_sync_all,
+            commands::cloud::cloud_list_safety_backups,
+            commands::cloud::cloud_restore_safety_backup,
             commands::window::force_close_window,
         ])
         .run(tauri::generate_context!())

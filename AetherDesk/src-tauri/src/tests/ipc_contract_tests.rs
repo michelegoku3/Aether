@@ -746,9 +746,9 @@ fn no_wire_key_is_an_unseparated_compound_word() {
 /// Vocabulary of single-word wire keys accepted by the code.
 const COMMON_SINGLE_WORDS: &[&str] = &[
     "base", // expected settings snapshot for conflict-aware three-way patch
-    "code", "confirm", "content", "count", "date", "edits", "enabled", "folder", "kind", "level",
-    "mode", "name", "origin", "path", "query", "quiet", "request", "settings", "site", "source",
-    "start", "text", "title", "url",
+    "code", "config", "confirm", "content", "count", "date", "edits", "enabled", "folder", "kind",
+    "level", "mode", "name", "origin", "path", "query", "quiet", "request", "settings", "site",
+    "source", "start", "text", "title", "url",
 ];
 
 #[test]
@@ -898,6 +898,24 @@ fn documented_command_contracts_have_the_expected_keys() {
         (
             "save_game_achievements",
             &["appId", "accountId", "edits", "allowSteamKill"],
+        ),
+        ("cloud_get_status", &[]),
+        (
+            "cloud_configure_provider",
+            &["config", "remoteName", "remotePath"],
+        ),
+        ("cloud_cancel_auth", &[]),
+        ("cloud_test_connection", &[]),
+        ("cloud_backup_game", &["appId"]),
+        (
+            "cloud_restore_game",
+            &["appId", "allowSteamKill", "conflictResolution"],
+        ),
+        ("cloud_sync_all", &[]),
+        ("cloud_list_safety_backups", &["appId"]),
+        (
+            "cloud_restore_safety_backup",
+            &["appId", "snapshotId", "allowSteamKill"],
         ),
     ];
 

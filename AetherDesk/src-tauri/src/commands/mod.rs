@@ -38,6 +38,7 @@ pub mod acquisition;
 pub mod aether_desk;
 pub mod aether_dll;
 pub mod antivirus;
+pub mod cloud;
 pub mod crack;
 pub mod custom_css;
 pub mod dlc;
