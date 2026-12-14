@@ -64,4 +64,14 @@ describe('useLibraryInstallFilter install states', () => {
     await waitFor(() => expect(result.current.filter).toBe('installed'));
     expect(result.current.filteredGames.map((entry) => entry.id)).toEqual([1]);
   });
+
+  it('formats the count label as "X games" for all and search views', async () => {
+    const { result } = renderFilter();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.countLabel).toBe('3 games');
+
+    const { result: searchResult } = renderHook(() => useLibraryInstallFilter(games, false, 'Alpha'));
+    await waitFor(() => expect(searchResult.current.ready).toBe(true));
+    expect(searchResult.current.countLabel).toBe('1 games');
+  });
 });

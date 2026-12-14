@@ -650,6 +650,10 @@ body {
   cursor: not-allowed;
 }
 
+.library-icon-btn--hidden {
+  display: none;
+}
+
 /* Active filter states use a colored glyph so the mode is obvious at a glance. */
 .library-icon-btn.active.filter-installed {
   color: var(--color-installed-green);

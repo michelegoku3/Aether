@@ -67,10 +67,10 @@ const countLabelFor = (
 ): string => {
   if (isLoading || !ready) return 'Scanning Lua library...';
   if (searchQuery.trim()) {
-    return `${shown} games found`;
+    return `${shown} games`;
   }
   if (filter === 'all') {
-    return `${total} games found`;
+    return `${total} games`;
   }
   if (filter === 'installed') {
     return `${shown} installed`;
