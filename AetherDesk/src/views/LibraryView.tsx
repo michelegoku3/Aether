@@ -192,8 +192,7 @@ export const LibraryView = memo(function LibraryView({
           </button>
           <button
             type="button"
-            className="library-icon-btn library-icon-btn--hidden"
-            hidden
+            className="library-icon-btn"
             onClick={() => setShowWorkshopRepair(true)}
             disabled={isLoading}
             title="Repair Steam Workshop manifests"

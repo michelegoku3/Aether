@@ -34,18 +34,17 @@ vi.mock('../hooks/useLibraryGames', () => ({
 }));
 
 describe('LibraryView toolbar', () => {
-  it('shows "X games" and hides Repair Workshop and Refresh buttons', async () => {
+  it('shows "X games", keeps Repair Workshop visible, and hides Refresh button', async () => {
     render(
       <LibraryView active useAlternativeGameCards={false} alternativeCardsOpacity={100} alternativeCardsFade={0} />
     );
 
     expect(await screen.findByText('2 games')).toBeInTheDocument();
 
-    const repairBtn = screen.getByLabelText('Repair Steam Workshop manifests');
+    const repairBtn = screen.getByRole('button', { name: 'Repair Steam Workshop manifests' });
     const refreshBtn = screen.getByLabelText('Refresh library');
-    expect(repairBtn).toHaveAttribute('hidden');
-    expect(repairBtn).toHaveClass('library-icon-btn--hidden');
-    expect(repairBtn).not.toBeVisible();
+    expect(repairBtn).toBeVisible();
+    expect(repairBtn).not.toHaveAttribute('hidden');
 
     expect(refreshBtn).toHaveAttribute('hidden');
     expect(refreshBtn).toHaveClass('library-icon-btn--hidden');
