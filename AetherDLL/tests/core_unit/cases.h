@@ -143,3 +143,4 @@ void PresenceSessionTest();
 void InviteRewriterTest();
 void GamesPlayedOrderTest();
 void HookTelemetryTest();
+void CloudSyncTriggerTest();

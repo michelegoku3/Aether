@@ -16,6 +16,7 @@
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/wire/AchievementBackup.h"
+#include "hooks/wire/CloudSyncTrigger.h"
 #include "hooks/wire/GamesPlayedFormat.h"
 #include "hooks/wire/GamesPlayedRewriter.h"
 #include "hooks/wire/PersonaInject.h"
@@ -149,6 +150,7 @@ std::int32_t HandleSend(const WireFrame& frame, std::uint8_t* out, std::uint32_t
             selfId = g_state.presence.selfSteamId;
         }
         AchievementBackup::SessionEnded(prevPlaying, selfId);
+        CloudSyncTrigger::OnManagedGameExited(prevPlaying);
     }
 
     // [DIAG] What we are actually announcing to the CM, logged only on change

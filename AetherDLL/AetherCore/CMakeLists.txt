@@ -114,6 +114,7 @@ add_library(AetherCore SHARED
     hooks/wire/UserStatsSnapshot.cpp
     hooks/wire/SteamStatsCache.cpp
     hooks/wire/PlaytimeMirror.cpp
+    hooks/wire/CloudSyncTrigger.cpp
     hooks/wire/AccessTokenModule.cpp
     hooks/wire/EticketModule.cpp
     hooks/wire/GamesPlayedModule.cpp

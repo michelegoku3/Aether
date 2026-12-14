@@ -102,6 +102,11 @@ struct Settings {
     std::vector<std::uint32_t> libraryOwnerBannerApps;
     std::uint64_t libraryOwnerBannerSteamId = 0;
 
+    // [cloud]
+    // Trigger detached `AetherDesk.exe --cloud-sync-app <app_id>` when a
+    // managed game exits. Default OFF until AetherDesk enables Cloud Saves.
+    bool cloudAutoSyncOnExit = false;
+
     // Parses the TOML at configPath.
     static Settings Load(const std::string& configPath, bool* valid = nullptr);
 

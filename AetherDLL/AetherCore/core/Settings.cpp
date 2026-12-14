@@ -255,6 +255,13 @@ Settings Settings::Load(const std::string& configPath, bool* valid) {
         }
     }
 
+    // [cloud]
+    if (auto* cloud = tbl["cloud"].as_table()) {
+        if (auto v = (*cloud)["auto_sync_on_exit"].value<bool>()) {
+            s.cloudAutoSyncOnExit = *v;
+        }
+    }
+
     AC_LOG_INFO("Settings",
                 "Loaded %s (level=%s, keep_last_session=%d, lua extra paths: %zu, "
                 "mirror: %s, manifest_restore=%d, presence: default=%s show=%zu of=%zu excl=%zu, "
