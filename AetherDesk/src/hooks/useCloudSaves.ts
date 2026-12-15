@@ -36,6 +36,7 @@ export interface UseCloudSavesResult {
   activeAppId: number | null;
   progress: CloudTransferProgress | null;
   conflict: CloudConflictInfo | null;
+  resolvingConflictChoice: CloudConflictResolution | null;
   pendingSteamClose: PendingSteamCloseAction | null;
   safetyBackups: SafetyBackupInfo[];
   refresh: () => Promise<void>;
@@ -67,6 +68,7 @@ export function useCloudSaves(
   const [activeAppId, setActiveAppId] = useState<number | null>(null);
   const [progress, setProgress] = useState<CloudTransferProgress | null>(null);
   const [conflict, setConflict] = useState<CloudConflictInfo | null>(null);
+  const [resolvingConflictChoice, setResolvingConflictChoice] = useState<CloudConflictResolution | null>(null);
   const [pendingSteamClose, setPendingSteamClose] = useState<PendingSteamCloseAction | null>(null);
   const [safetyBackups, setSafetyBackups] = useState<SafetyBackupInfo[]>([]);
 
@@ -168,6 +170,7 @@ export function useCloudSaves(
         }
         const msg = toErrorMessage(err);
         if (msg.startsWith('STEAM_RUNNING:')) {
+          setConflict(null);
           setPendingSteamClose({ kind: 'restore', appId, conflictResolution, scopeOverride });
           return null;
         }
@@ -185,7 +188,12 @@ export function useCloudSaves(
   const resolveConflict = useCallback(
     async (resolution: CloudConflictResolution): Promise<SyncRunResult | null> => {
       if (!conflict) return null;
-      return restoreGame(conflict.appId, { allowSteamKill: false, conflictResolution: resolution });
+      setResolvingConflictChoice(resolution);
+      try {
+        return await restoreGame(conflict.appId, { allowSteamKill: false, conflictResolution: resolution });
+      } finally {
+        setResolvingConflictChoice(null);
+      }
     },
     [conflict, restoreGame]
   );
@@ -260,6 +268,7 @@ export function useCloudSaves(
     activeAppId,
     progress,
     conflict,
+    resolvingConflictChoice,
     pendingSteamClose,
     safetyBackups,
     refresh,

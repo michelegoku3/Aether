@@ -33,4 +33,58 @@ describe('CloudConflictModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use remote' }));
     expect(onResolve).toHaveBeenCalledWith('useRemote');
   });
+
+  it('shows live transfer progress and disables dismissal while busy', () => {
+    const onResolve = vi.fn();
+    const onClose = vi.fn();
+
+    const { container } = render(
+      <CloudConflictModal
+        gameName="Portal 2"
+        conflict={sampleConflict}
+        busy
+        resolvingChoice="useRemote"
+        progress={{
+          appId: 620,
+          transferredBytes: 5 * 1024 * 1024,
+          totalBytes: 10 * 1024 * 1024,
+          speedBps: 2 * 1024 * 1024,
+          etaSecs: 2,
+          currentFile: 'saves/slot1.sav',
+        }}
+        onResolve={onResolve}
+        onClose={onClose}
+      />
+    );
+
+    expect(screen.getByText(/Restoring remote saves… \(50%\)/)).toBeTruthy();
+    expect(screen.getByText(/5\.0 MB \/ 10\.0 MB · 2\.0 MB\/s/)).toBeTruthy();
+    expect(screen.getByText('saves/slot1.sav')).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByRole('button', { name: 'Restoring remote…' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    const overlay = container.querySelector('.modal-overlay');
+    if (overlay) fireEvent.click(overlay);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('shows indeterminate progress when busy before byte totals arrive', () => {
+    render(
+      <CloudConflictModal
+        gameName="Portal 2"
+        conflict={sampleConflict}
+        busy
+        resolvingChoice="keepLocal"
+        progress={null}
+        onResolve={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Keeping local saves…')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Keeping local…' })).toBeDisabled();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
+  });
 });

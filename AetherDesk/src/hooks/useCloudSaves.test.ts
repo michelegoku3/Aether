@@ -115,4 +115,50 @@ describe('useCloudSaves', () => {
     expect(result.current.progress?.transferredBytes).toBe(512);
     expect(result.current.progress?.currentFile).toBe('save.zip');
   });
+
+  it('clears conflict and tracks resolvingConflictChoice when STEAM_RUNNING interrupts resolution', async () => {
+    let rejectRestore: ((err: Error) => void) | null = null;
+    vi.spyOn(cloudApi, 'cloudRestoreGame').mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRestore = reject;
+        })
+    );
+
+    const { result } = renderHook(() => useCloudSaves());
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    act(() => {
+      result.current.openConflict({
+        appId: 620,
+        localSha256: 'aaaa',
+        localUpdatedAt: 100,
+        localMachineId: 'pc-1',
+        remoteSha256: 'bbbb',
+        remoteUpdatedAt: 200,
+        remoteMachineId: 'pc-2',
+      });
+    });
+
+    let resolvePromise: Promise<unknown> | null = null;
+    act(() => {
+      resolvePromise = result.current.resolveConflict('useRemote');
+    });
+
+    expect(result.current.resolvingConflictChoice).toBe('useRemote');
+
+    await act(async () => {
+      rejectRestore?.(new Error('STEAM_RUNNING: Close Steam first'));
+      await resolvePromise;
+    });
+
+    expect(result.current.resolvingConflictChoice).toBeNull();
+    expect(result.current.conflict).toBeNull();
+    expect(result.current.pendingSteamClose).toEqual({
+      kind: 'restore',
+      appId: 620,
+      conflictResolution: 'useRemote',
+      scopeOverride: null,
+    });
+  });
 });

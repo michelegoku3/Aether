@@ -1283,6 +1283,8 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           gameName={conflictGameName}
           conflict={cloud.conflict}
           busy={cloud.busy}
+          progress={cloud.progress}
+          resolvingChoice={cloud.resolvingConflictChoice}
           onResolve={(resolution) => {
             void cloud.resolveConflict(resolution).then(() => refreshAll());
           }}

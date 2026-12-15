@@ -4942,6 +4942,20 @@ body {
   transition: width 0.15s ease;
 }
 
+.tool-install-progress-bar--indeterminate {
+  width: 35%;
+  animation: progress-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
 .tool-install-error {
   margin: 10px 0 14px;
   padding: 10px 12px;
@@ -5934,4 +5948,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.cloud-conflict-progress {
+  margin: 0 0 14px;
 }
