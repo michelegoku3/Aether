@@ -7,9 +7,11 @@
 //! 3. `PLAYTIME_GLOBAL_LOCK` (async mutex over `UserPlaytime_<account>.json` and `localconfig.vdf`)
 //! 4. `core::game_mutations::acquire` (per-app mutation lock)
 
+use crate::cloud::ludusavi::LudusaviCustomGame;
 use crate::cloud::state::{AppCloudState, CloudConflictInfo, CloudSyncState};
 use crate::cloud::types::{
     AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncDirection, SaveMachineMeta,
+    SavePathSource,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,8 @@ pub static CLOUD_CONFIG_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 pub static PLAYTIME_GLOBAL_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 /// Artifact inclusion flags controlling guards and sync scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncScopeFlags {
     pub include_saves: bool,
     pub include_achievements: bool,
@@ -54,6 +57,71 @@ pub struct SyncRunResult {
     pub conflict: Option<CloudConflictInfo>,
     pub synced_at: Option<u64>,
     pub message: String,
+    #[serde(default)]
+    pub saves_synced: bool,
+    #[serde(default)]
+    pub artifacts_synced: bool,
+    #[serde(default)]
+    pub save_source: SavePathSource,
+}
+
+/// Formats an honest user-facing summary for a completed backup run.
+pub fn format_backup_message(
+    saves_synced: bool,
+    artifacts_synced: bool,
+    save_source: SavePathSource,
+) -> String {
+    match (saves_synced, artifacts_synced) {
+        (true, true) => "Backed up game saves and Aether data.".to_string(),
+        (true, false) => "Backed up game saves.".to_string(),
+        (false, true) => match save_source {
+            SavePathSource::None => {
+                "Backed up Aether data only (no save paths known for this game).".to_string()
+            }
+            _ => "Backed up Aether data only (no local save files found).".to_string(),
+        },
+        (false, false) => "Nothing to back up for this game.".to_string(),
+    }
+}
+
+/// Formats an honest user-facing summary for a completed restore run.
+pub fn format_restore_message(saves_synced: bool, artifacts_synced: bool) -> String {
+    match (saves_synced, artifacts_synced) {
+        (true, true) => "Restored game saves and Aether data.".to_string(),
+        (true, false) => "Restored game saves.".to_string(),
+        (false, true) => {
+            "Restored Aether data only (no cloud saves found for this game).".to_string()
+        }
+        (false, false) => "Nothing found on cloud to restore for this game.".to_string(),
+    }
+}
+
+/// Builds the `customGames` list needed in `ludusavi/config.yaml` during restore
+/// when PC A backed up a game via Custom or SteamUfs paths (`AetherApp_<id>`).
+///
+/// The source paths recorded on PC A are emitted as-is so Ludusavi's `redirects`
+/// translate them to PC B's user profile, Steam root, and account ID.
+pub fn build_restore_custom_games(
+    remote_meta: Option<&SaveMachineMeta>,
+) -> Vec<LudusaviCustomGame> {
+    let Some(meta) = remote_meta else {
+        return Vec::new();
+    };
+    if meta.custom_save_paths.is_empty() {
+        return Vec::new();
+    }
+    let Some(name) = meta
+        .ludusavi_game_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Vec::new();
+    };
+    vec![LudusaviCustomGame {
+        name: name.to_string(),
+        files: meta.custom_save_paths.clone(),
+    }]
 }
 
 /// Evaluates runtime guards before a backup or restore begins.
@@ -169,6 +237,15 @@ pub fn record_artifact_sync_checkpoint(
     }
     entry.last_synced_at = Some(synced_at);
     entry.last_direction = Some(direction);
+}
+
+/// Persists the discovered save path source for `app_id` without modifying sync checkpoints.
+pub fn record_save_source(state: &mut CloudSyncState, app_id: u32, source: SavePathSource) {
+    let entry = state.apps.entry(app_id).or_insert_with(|| AppCloudState {
+        app_id,
+        ..Default::default()
+    });
+    entry.save_source = Some(source);
 }
 
 /// Records a pending conflict in `CloudSyncState` so the UI can surface it.
@@ -479,5 +556,90 @@ mod tests {
         assert_eq!(app.last_synced_sha.as_deref(), Some("save-sha-1"));
         assert_eq!(app.last_synced_at, Some(2000));
         assert_eq!(app.ludusavi_game_name.as_deref(), Some("Portal 2"));
+    }
+
+    #[test]
+    fn format_messages_cover_all_saves_and_artifacts_combinations() {
+        assert_eq!(
+            format_backup_message(true, true, SavePathSource::SteamUfs),
+            "Backed up game saves and Aether data."
+        );
+        assert_eq!(
+            format_backup_message(true, false, SavePathSource::Custom),
+            "Backed up game saves."
+        );
+        assert_eq!(
+            format_backup_message(false, true, SavePathSource::None),
+            "Backed up Aether data only (no save paths known for this game)."
+        );
+        assert_eq!(
+            format_backup_message(false, true, SavePathSource::Ludusavi),
+            "Backed up Aether data only (no local save files found)."
+        );
+        assert_eq!(
+            format_backup_message(false, false, SavePathSource::None),
+            "Nothing to back up for this game."
+        );
+
+        assert_eq!(
+            format_restore_message(true, true),
+            "Restored game saves and Aether data."
+        );
+        assert_eq!(format_restore_message(true, false), "Restored game saves.");
+        assert_eq!(
+            format_restore_message(false, true),
+            "Restored Aether data only (no cloud saves found for this game)."
+        );
+        assert_eq!(
+            format_restore_message(false, false),
+            "Nothing found on cloud to restore for this game."
+        );
+    }
+
+    #[test]
+    fn build_restore_custom_games_emits_pc_a_paths_for_multi_pc_redirect_restore() {
+        use crate::cloud::redirects::build_redirects;
+        use crate::cloud::types::LocalMachineContext;
+
+        let remote_meta = SaveMachineMeta {
+            app_id: 3618390,
+            ludusavi_game_name: Some("AetherApp_3618390".to_string()),
+            source_user_profile: r"C:\Users\Roberto".to_string(),
+            source_steam_root: r"C:\Program Files (x86)\Steam".to_string(),
+            source_account_id: Some("111".to_string()),
+            updated_at: 1_700_000_000,
+            content_sha256: "abc".to_string(),
+            machine_id: "pc-a".to_string(),
+            save_source: SavePathSource::SteamUfs,
+            custom_save_paths: vec![
+                "C:/Users/Roberto/AppData/LocalLow/Studio/Gamblers Table".to_string()
+            ],
+        };
+
+        let custom_games = build_restore_custom_games(Some(&remote_meta));
+        assert_eq!(custom_games.len(), 1);
+        assert_eq!(custom_games[0].name, "AetherApp_3618390");
+        assert_eq!(
+            custom_games[0].files,
+            vec!["C:/Users/Roberto/AppData/LocalLow/Studio/Gamblers Table"]
+        );
+
+        let redirects = build_redirects(
+            &remote_meta,
+            &LocalMachineContext {
+                user_profile: r"C:\Users\OtherUser".to_string(),
+                steam_root: r"D:\Steam".to_string(),
+                account_id: Some("222".to_string()),
+            },
+        );
+        assert!(redirects
+            .iter()
+            .any(|r| r.source == "C:/Users/Roberto" && r.target == "C:/Users/OtherUser"));
+
+        // PCGamingWiki manifest-backed games have empty custom_save_paths -> no customGames.
+        let mut manifest_meta = remote_meta;
+        manifest_meta.custom_save_paths.clear();
+        assert!(build_restore_custom_games(Some(&manifest_meta)).is_empty());
+        assert!(build_restore_custom_games(None).is_empty());
     }
 }

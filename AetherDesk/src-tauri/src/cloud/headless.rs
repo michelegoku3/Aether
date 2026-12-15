@@ -11,7 +11,7 @@ use crate::cloud::artifacts::{
 };
 use crate::cloud::engine::{
     detect_save_conflict, dir_has_files, hash_directory_contents, record_artifact_sync_checkpoint,
-    record_pending_conflict, record_sync_checkpoint,
+    record_pending_conflict, record_save_source, record_sync_checkpoint,
 };
 use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
@@ -19,14 +19,17 @@ use crate::cloud::ludusavi::{
 };
 use crate::cloud::rclone::{remote_spec, RcloneAdapter};
 use crate::cloud::runner::SystemProcessRunner;
+use crate::cloud::save_paths::{resolve_save_target_with_finder, WindowsPathEnv};
 use crate::cloud::state::{load_or_init_state, save_state};
 use crate::cloud::types::{CloudError, CloudSyncDirection, SaveMachineMeta};
 use crate::core::paths::LocalAppPaths;
 use crate::core::settings::AppSettings;
 use crate::core::state_io::write_atomic;
 use crate::external_tools::catalog::{inspect_status, ExternalToolId, ExternalToolState};
+use crate::steam::appinfo::read_app_ufs_config;
+use crate::steam::library::SteamLibraryScanner;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -165,24 +168,73 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
     let mut saves_synced = false;
     let mut resolved_game_name: Option<String> = None;
 
+    let steam_root = Path::new(&settings.steam_path);
+    let account_id = crate::steam::loginusers::detect_active_steam_id(steam_root)
+        .map(|(id, _)| id)
+        .or_else(|| {
+            crate::steam::loginusers::read_accounts(steam_root)
+                .into_iter()
+                .next()
+                .map(|a| a.steam_id)
+        })
+        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|steam64| steam64.checked_sub(76_561_197_960_265_728))
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|&v| v != 0);
+    let install_dir = SteamLibraryScanner::new(steam_root)
+        .install_projection()
+        .remove(&app_id)
+        .filter(|e| !e.library_path.is_empty() && !e.install_dir.is_empty())
+        .map(|e| {
+            PathBuf::from(e.library_path)
+                .join("steamapps")
+                .join("common")
+                .join(e.install_dir)
+        });
+
     if settings.cloud_include_saves {
         let ludusavi_cfg_dir = LocalAppPaths::cloud_ludusavi_config_dir();
-        let cfg = LudusaviConfig {
+        let base_cfg = LudusaviConfig {
             backup_path: staging_saves.clone(),
             format: LudusaviBackupFormat::Zip,
             redirects: Vec::new(),
-            steam_root: Some(Path::new(&settings.steam_path).to_path_buf()),
+            steam_root: Some(steam_root.to_path_buf()),
             custom_games: Vec::new(),
         };
-        write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
+        write_config_yaml(&ludusavi_cfg_dir, &base_cfg)?;
 
         let mut ludusavi = LudusaviAdapter::new(
             LocalAppPaths::ludusavi_dir().join("ludusavi.exe"),
-            ludusavi_cfg_dir,
+            ludusavi_cfg_dir.clone(),
             SystemProcessRunner,
         );
-        if let Some(game_name) = ludusavi.find_by_steam_id(app_id)? {
+        let custom_paths = sync_state
+            .apps
+            .get(&app_id)
+            .map(|s| s.custom_save_paths.clone())
+            .unwrap_or_default();
+        let ufs_cfg = read_app_ufs_config(steam_root, app_id);
+        let path_env = WindowsPathEnv::from_system(
+            steam_root,
+            account_id.map(|id| id.to_string()),
+            install_dir,
+        );
+        let target = resolve_save_target_with_finder(
+            app_id,
+            &custom_paths,
+            ufs_cfg.as_ref(),
+            &path_env,
+            |id| ludusavi.find_by_steam_id(id),
+        )?;
+        record_save_source(&mut sync_state, app_id, target.source);
+
+        if let Some(game_name) = target.game_name.clone() {
             resolved_game_name = Some(game_name.clone());
+            if let Some(custom_game) = target.to_custom_game() {
+                let mut cfg_with_custom = base_cfg;
+                cfg_with_custom.custom_games = vec![custom_game];
+                write_config_yaml(&ludusavi_cfg_dir, &cfg_with_custom)?;
+            }
             ludusavi.set_skip_manifest_update(true);
             ludusavi.backup(&game_name, false)?;
             let game_staging_dir = staging_saves.join(&game_name);
@@ -233,12 +285,12 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     ludusavi_game_name: Some(game_name.clone()),
                     source_user_profile: std::env::var("USERPROFILE").unwrap_or_default(),
                     source_steam_root: settings.steam_path.clone(),
-                    source_account_id: None,
+                    source_account_id: account_id.map(|id| id.to_string()),
                     updated_at: now,
                     content_sha256: local_sha.clone(),
                     machine_id: sync_state.machine_id.clone(),
-                    save_source: crate::cloud::types::SavePathSource::Ludusavi,
-                    custom_save_paths: Vec::new(),
+                    save_source: target.source,
+                    custom_save_paths: target.custom_files,
                 };
                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                     .map_err(|e| CloudError::InvalidData(format!("serialize meta: {e}")))?;
@@ -260,13 +312,14 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
             } else {
                 crate::desk_log_info!(
                     "cloud",
-                    "Headless sync: no local saves found by Ludusavi for app {app_id} ({game_name}); skipping saves upload."
+                    "Headless sync: no local saves found for app {app_id} ({game_name}, source={:?}); skipping saves upload.",
+                    target.source
                 );
             }
         } else {
             crate::desk_log_info!(
                 "cloud",
-                "Headless sync: app {app_id} is not indexed by Ludusavi; syncing Aether artifacts only."
+                "Headless sync: no save paths discovered for app {app_id}; syncing Aether artifacts only."
             );
         }
     }

@@ -406,7 +406,6 @@ pub fn read_app_depot_configs(
 /// Reads `<steam_root>/appcache/appinfo.vdf` and returns Steam Cloud UFS rules,
 /// `config.installdir`, and `common.name` for a single `target_app_id`.
 /// Fails open (`None`) when the cache is absent, unreadable, or lacks the app.
-#[allow(dead_code)]
 pub fn read_app_ufs_config(steam_root: &Path, target_app_id: u32) -> Option<AppUfsConfig> {
     if target_app_id == 0 {
         return None;
@@ -416,7 +415,6 @@ pub fn read_app_ufs_config(steam_root: &Path, target_app_id: u32) -> Option<AppU
 
 /// Reads `<steam_root>/appcache/appinfo.vdf` in a single pass and returns UFS
 /// configs for every requested app ID present in the cache.
-#[allow(dead_code)]
 pub fn read_apps_ufs_configs(steam_root: &Path, app_ids: &[u32]) -> HashMap<u32, AppUfsConfig> {
     let targets: HashSet<u32> = app_ids.iter().copied().filter(|&id| id != 0).collect();
     if targets.is_empty() {

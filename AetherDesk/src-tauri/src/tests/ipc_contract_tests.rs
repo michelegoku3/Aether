@@ -907,10 +907,15 @@ fn documented_command_contracts_have_the_expected_keys() {
         ),
         ("cloud_cancel_auth", &[]),
         ("cloud_test_connection", &[]),
-        ("cloud_backup_game", &["appId"]),
+        ("cloud_backup_game", &["appId", "scopeOverride"]),
         (
             "cloud_restore_game",
-            &["appId", "allowSteamKill", "conflictResolution"],
+            &[
+                "appId",
+                "allowSteamKill",
+                "conflictResolution",
+                "scopeOverride",
+            ],
         ),
         ("cloud_sync_all", &[]),
         ("cloud_list_safety_backups", &["appId"]),
