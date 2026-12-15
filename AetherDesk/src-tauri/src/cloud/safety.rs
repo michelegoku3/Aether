@@ -224,13 +224,14 @@ fn rotate_safety_snapshots(app_dir: &Path, max_keep: usize) {
 }
 
 /// Restores a previously captured safety snapshot back into `<AetherData>/backup`
-/// and `<AetherData>/cloud/staging/saves`.
+/// and `<AetherData>/cloud/staging/saves`, returning the sorted list of game
+/// directory names restored under `staging/saves`.
 pub fn restore_safety_snapshot_files(
     safety_root: &Path,
     data_root: &Path,
     app_id: u32,
     snapshot_id: &str,
-) -> Result<(), CloudError> {
+) -> Result<Vec<String>, CloudError> {
     if snapshot_id.contains("..") || snapshot_id.contains('/') || snapshot_id.contains('\\') {
         return Err(CloudError::InvalidData(
             "Invalid safety snapshot ID.".to_string(),
@@ -267,13 +268,25 @@ pub fn restore_safety_snapshot_files(
         copy_dir_recursive(&pt_src, &pt_dst)?;
     }
 
+    let mut restored_save_games = Vec::new();
     let saves_src = snap_dir.join("saves");
     if saves_src.is_dir() {
         let saves_dst = data_root.join("cloud").join("staging").join("saves");
         copy_dir_recursive(&saves_src, &saves_dst)?;
+        if let Ok(entries) = fs::read_dir(&saves_src) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        restored_save_games.push(name.to_string());
+                    }
+                }
+            }
+        }
+        restored_save_games.sort();
     }
 
-    Ok(())
+    Ok(restored_save_games)
 }
 
 #[cfg(test)]
@@ -328,12 +341,45 @@ mod tests {
         };
         create_safety_snapshot_with_id(&safety_root, 620, "snap-1", 1000, &sources).unwrap();
 
-        restore_safety_snapshot_files(&safety_root, &data_root, 620, "snap-1").unwrap();
+        let restored_games =
+            restore_safety_snapshot_files(&safety_root, &data_root, 620, "snap-1").unwrap();
+        assert!(restored_games.is_empty());
         let restored = data_root
             .join("backup")
             .join("620")
             .join("lua")
             .join("620.lua");
         assert_eq!(fs::read_to_string(restored).unwrap(), "addappid(620)\n");
+    }
+
+    #[test]
+    fn restore_safety_snapshot_files_reports_restored_save_game_names() {
+        let tmp = TempDir::new().unwrap();
+        let safety_root = tmp.path().join("safety");
+        let data_root = tmp.path().join("AetherData");
+        let src_saves = tmp.path().join("saves");
+        fs::create_dir_all(src_saves.join("Portal 2")).unwrap();
+        fs::write(
+            src_saves.join("Portal 2").join("mapping.yaml"),
+            "name: Portal 2\n",
+        )
+        .unwrap();
+
+        let sources = SafetySnapshotSources {
+            saves_dir: Some(src_saves),
+            ..Default::default()
+        };
+        create_safety_snapshot_with_id(&safety_root, 620, "snap-1", 1000, &sources).unwrap();
+
+        let restored_games =
+            restore_safety_snapshot_files(&safety_root, &data_root, 620, "snap-1").unwrap();
+        assert_eq!(restored_games, vec!["Portal 2".to_string()]);
+        assert!(data_root
+            .join("cloud")
+            .join("staging")
+            .join("saves")
+            .join("Portal 2")
+            .join("mapping.yaml")
+            .is_file());
     }
 }

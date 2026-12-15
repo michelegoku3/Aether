@@ -178,6 +178,29 @@ pub struct LudusaviApiResponse {
     pub games: HashMap<String, LudusaviGameEntry>,
 }
 
+/// Returns true only when Ludusavi actually processed at least one game.
+pub fn ludusavi_restore_succeeded(resp: &LudusaviApiResponse) -> bool {
+    resp.overall.processed_games > 0
+}
+
+/// Extracts `(decision, file_count)` for `game_name` (or the first reported game)
+/// from a Ludusavi API response for diagnostic logging.
+pub fn summarize_game_entry(resp: &LudusaviApiResponse, game_name: &str) -> (String, usize) {
+    let entry = resp
+        .games
+        .get(game_name)
+        .or_else(|| resp.games.values().next());
+    match entry {
+        Some(game) => (
+            game.decision
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+            game.files.len(),
+        ),
+        None => ("none".to_string(), 0),
+    }
+}
+
 /// Adapter around `ludusavi.exe`.
 pub struct LudusaviAdapter<R: ProcessRunner> {
     exe_path: PathBuf,

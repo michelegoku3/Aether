@@ -56,11 +56,30 @@ pub struct CloudSyncState {
     pub version: u32,
     pub machine_id: String,
     #[serde(default)]
+    pub host_fingerprint: Option<String>,
+    #[serde(default)]
     pub apps: BTreeMap<u32, AppCloudState>,
 }
 
 fn default_version() -> u32 {
     CLOUD_SYNC_STATE_VERSION
+}
+
+/// Computes a stable, lowercase fingerprint of the current Windows host + user
+/// profile so a portable AetherDesk folder copied to another PC can be detected
+/// and isolated from the source PC's sync checkpoints.
+pub fn current_host_fingerprint() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let profile = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    format!("{host}|{profile}")
 }
 
 /// Generates a random RFC 4122 UUID v4 string without an extra crate dependency.
@@ -84,6 +103,7 @@ impl Default for CloudSyncState {
         Self {
             version: CLOUD_SYNC_STATE_VERSION,
             machine_id: generate_machine_id(),
+            host_fingerprint: Some(current_host_fingerprint()),
             apps: BTreeMap::new(),
         }
     }
@@ -95,10 +115,27 @@ pub fn state_file_path(state_dir: &Path) -> PathBuf {
 
 /// Loads `cloud_sync_state.json` from `state_dir`, initializing and persisting
 /// a fresh state with a stable `machine_id` if the file does not exist yet.
+///
+/// If the state file carries a `host_fingerprint` from a different PC (e.g. a
+/// portable AetherDesk folder copied between machines), rotates `machine_id`
+/// and clears per-app sync checkpoints so this PC cannot silently overwrite
+/// another PC's cloud saves.
 pub fn load_or_init_state(state_dir: &Path) -> Result<CloudSyncState, CloudError> {
+    load_or_init_state_for_host(state_dir, &current_host_fingerprint())
+}
+
+fn load_or_init_state_for_host(
+    state_dir: &Path,
+    current_host: &str,
+) -> Result<CloudSyncState, CloudError> {
     let path = state_file_path(state_dir);
     if !path.is_file() {
-        let fresh = CloudSyncState::default();
+        let fresh = CloudSyncState {
+            version: CLOUD_SYNC_STATE_VERSION,
+            machine_id: generate_machine_id(),
+            host_fingerprint: Some(current_host.to_string()),
+            apps: BTreeMap::new(),
+        };
         save_state(state_dir, &fresh)?;
         return Ok(fresh);
     }
@@ -106,8 +143,35 @@ pub fn load_or_init_state(state_dir: &Path) -> Result<CloudSyncState, CloudError
         .map_err(|e| CloudError::Io(format!("read {}: {e}", path.display())))?;
     let mut parsed: CloudSyncState = serde_json::from_str(&raw)
         .map_err(|e| CloudError::InvalidData(format!("parse {}: {e}", path.display())))?;
+    let mut dirty = false;
     if parsed.machine_id.trim().is_empty() {
         parsed.machine_id = generate_machine_id();
+        dirty = true;
+    }
+    match parsed.host_fingerprint.as_deref() {
+        Some(existing_host) if existing_host != current_host => {
+            let previous_machine_id = parsed.machine_id.clone();
+            parsed.machine_id = generate_machine_id();
+            parsed.host_fingerprint = Some(current_host.to_string());
+            for app in parsed.apps.values_mut() {
+                app.last_synced_sha = None;
+                app.pending_conflict = None;
+            }
+            dirty = true;
+            crate::desk_log_info!(
+                "cloud",
+                "Portable cloud state copied from another host; rotated machine_id ({} -> {}) and cleared sync checkpoints to protect remote saves.",
+                previous_machine_id,
+                parsed.machine_id
+            );
+        }
+        None => {
+            parsed.host_fingerprint = Some(current_host.to_string());
+            dirty = true;
+        }
+        Some(_) => {}
+    }
+    if dirty {
         save_state(state_dir, &parsed)?;
     }
     Ok(parsed)
@@ -151,5 +215,105 @@ mod tests {
         assert_eq!(parsed.app_id, 620);
         assert!(parsed.custom_save_paths.is_empty());
         assert_eq!(parsed.save_source, None);
+    }
+
+    #[test]
+    fn load_or_init_same_host_preserves_machine_id_and_checkpoints() {
+        let tmp = TempDir::new().unwrap();
+        let mut initial = load_or_init_state_for_host(tmp.path(), "pc-a|c:\\users\\alice").unwrap();
+        initial.apps.insert(
+            620,
+            AppCloudState {
+                app_id: 620,
+                last_synced_sha: Some("sha-123".to_string()),
+                custom_save_paths: vec!["C:/Saves/Portal2".to_string()],
+                save_source: Some(SavePathSource::Custom),
+                ..Default::default()
+            },
+        );
+        save_state(tmp.path(), &initial).unwrap();
+
+        let reloaded = load_or_init_state_for_host(tmp.path(), "pc-a|c:\\users\\alice").unwrap();
+        assert_eq!(reloaded.machine_id, initial.machine_id);
+        assert_eq!(
+            reloaded.host_fingerprint.as_deref(),
+            Some("pc-a|c:\\users\\alice")
+        );
+        assert_eq!(
+            reloaded.apps[&620].last_synced_sha.as_deref(),
+            Some("sha-123")
+        );
+    }
+
+    #[test]
+    fn load_or_init_different_host_rotates_machine_id_clears_checkpoints_and_preserves_custom_paths(
+    ) {
+        let tmp = TempDir::new().unwrap();
+        let mut initial = load_or_init_state_for_host(tmp.path(), "pc-a|c:\\users\\alice").unwrap();
+        let original_machine_id = initial.machine_id.clone();
+        initial.apps.insert(
+            620,
+            AppCloudState {
+                app_id: 620,
+                ludusavi_game_name: Some("Portal 2".to_string()),
+                last_synced_sha: Some("sha-from-pc-a".to_string()),
+                pending_conflict: Some(CloudConflictInfo {
+                    app_id: 620,
+                    local_sha256: "local".to_string(),
+                    local_updated_at: 10,
+                    local_machine_id: original_machine_id.clone(),
+                    remote_sha256: "remote".to_string(),
+                    remote_updated_at: 20,
+                    remote_machine_id: "pc-c".to_string(),
+                }),
+                custom_save_paths: vec!["C:/Saves/Portal2".to_string()],
+                save_source: Some(SavePathSource::Custom),
+                ..Default::default()
+            },
+        );
+        save_state(tmp.path(), &initial).unwrap();
+
+        let migrated = load_or_init_state_for_host(tmp.path(), "pc-b|c:\\users\\bob").unwrap();
+        assert_ne!(migrated.machine_id, original_machine_id);
+        assert_eq!(
+            migrated.host_fingerprint.as_deref(),
+            Some("pc-b|c:\\users\\bob")
+        );
+        let app = &migrated.apps[&620];
+        assert_eq!(app.last_synced_sha, None);
+        assert_eq!(app.pending_conflict, None);
+        assert_eq!(app.custom_save_paths, vec!["C:/Saves/Portal2"]);
+        assert_eq!(app.save_source, Some(SavePathSource::Custom));
+
+        // Persisted to disk so subsequent loads on PC-B keep the rotated ID.
+        let reloaded = load_or_init_state_for_host(tmp.path(), "pc-b|c:\\users\\bob").unwrap();
+        assert_eq!(reloaded.machine_id, migrated.machine_id);
+    }
+
+    #[test]
+    fn load_or_init_stamps_missing_host_fingerprint_without_rotating() {
+        let tmp = TempDir::new().unwrap();
+        let legacy_json = r#"{
+            "version": 1,
+            "machineId": "11111111-2222-4333-8444-555555555555",
+            "apps": {
+                "620": {
+                    "appId": 620,
+                    "lastSyncedSha": "keep-me"
+                }
+            }
+        }"#;
+        fs::write(state_file_path(tmp.path()), legacy_json).unwrap();
+
+        let loaded = load_or_init_state_for_host(tmp.path(), "pc-a|c:\\users\\alice").unwrap();
+        assert_eq!(loaded.machine_id, "11111111-2222-4333-8444-555555555555");
+        assert_eq!(
+            loaded.host_fingerprint.as_deref(),
+            Some("pc-a|c:\\users\\alice")
+        );
+        assert_eq!(
+            loaded.apps[&620].last_synced_sha.as_deref(),
+            Some("keep-me")
+        );
     }
 }

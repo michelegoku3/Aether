@@ -236,7 +236,15 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                 write_config_yaml(&ludusavi_cfg_dir, &cfg_with_custom)?;
             }
             ludusavi.set_skip_manifest_update(true);
-            ludusavi.backup(&game_name, false)?;
+            let backup_resp = ludusavi.backup(&game_name, false)?;
+            crate::desk_log_info!(
+                "cloud",
+                "Headless Ludusavi backup for app {app_id} ({game_name}): source={:?}, processed_games={}, processed_bytes={}, custom_files={:?}",
+                target.source,
+                backup_resp.overall.processed_games,
+                backup_resp.overall.processed_bytes,
+                target.custom_files
+            );
             let game_staging_dir = staging_saves.join(&game_name);
             if dir_has_files(&game_staging_dir) {
                 let local_sha = hash_directory_contents(&game_staging_dir)?;
