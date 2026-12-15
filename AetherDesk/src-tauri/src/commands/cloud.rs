@@ -31,8 +31,11 @@ use crate::cloud::safety::{
     create_safety_snapshot, list_safety_snapshots, restore_safety_snapshot_files, SafetyBackupInfo,
     SafetySnapshotSources,
 };
-use crate::cloud::save_paths::{resolve_save_target_with_finder, WindowsPathEnv};
-use crate::cloud::state::{load_or_init_state, save_state, AppCloudState};
+use crate::cloud::save_paths::{
+    is_synthetic_custom_game_name, normalize_custom_paths, resolve_save_target_fast,
+    resolve_save_target_with_finder, WindowsPathEnv,
+};
+use crate::cloud::state::{load_or_init_state, save_state, AppCloudState, CloudConflictInfo};
 use crate::cloud::types::{
     AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncBatchProgress, CloudSyncDirection,
     CloudTransferProgress, LocalMachineContext, SaveMachineMeta, SavePathSource,
@@ -47,13 +50,15 @@ use crate::external_tools::catalog::{
 };
 use crate::steam::appinfo::{read_app_ufs_config, read_apps_ufs_configs};
 use crate::steam::library::{SteamInstallEntry, SteamLibraryScanner};
+use crate::util::dialog::file_path_to_string;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
+use tauri_plugin_dialog::DialogExt;
 
 pub const CLOUD_TRANSFER_PROGRESS_EVENT: &str = "cloud-transfer-progress";
 pub const CLOUD_SYNC_BATCH_PROGRESS_EVENT: &str = "cloud-sync-batch-progress";
@@ -1179,6 +1184,225 @@ fn run_sync_all_blocking(
     Ok(results)
 }
 
+/// Catalog entry returned by `cloud_list_backup_games` for the Backup view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupGameEntry {
+    pub app_id: u32,
+    pub name: String,
+    pub save_source: SavePathSource,
+    pub resolved_paths: Vec<String>,
+    pub custom_save_paths: Vec<String>,
+    pub ludusavi_game_name: Option<String>,
+    pub last_synced_at: Option<u64>,
+    pub last_direction: Option<CloudSyncDirection>,
+    pub pending_conflict: Option<CloudConflictInfo>,
+    pub has_local_lua: bool,
+    pub has_local_achievements: bool,
+}
+
+fn read_lua_comment_title(lua_path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(lua_path).ok()?;
+    let first = raw.lines().next()?.trim();
+    let rest = first.strip_prefix("--")?.trim();
+    if rest.is_empty() || rest.len() > 120 {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+fn build_backup_game_entries(
+    steam_root: &Path,
+    data_root: &Path,
+    sync_state: &crate::cloud::state::CloudSyncState,
+) -> Vec<BackupGameEntry> {
+    let plugin_dir = steam_root.join("config").join("stplug-in");
+    let mut id_set: BTreeSet<u32> = BTreeSet::new();
+
+    if let Ok(entries) = fs::read_dir(&plugin_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
+            {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if let Ok(id) = stem.parse::<u32>() {
+                        if id > 0 {
+                            id_set.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for &app_id in sync_state.apps.keys() {
+        if app_id > 0 {
+            id_set.insert(app_id);
+        }
+    }
+
+    if id_set.is_empty() {
+        return Vec::new();
+    }
+
+    let app_ids: Vec<u32> = id_set.into_iter().collect();
+    let ufs_configs = read_apps_ufs_configs(steam_root, &app_ids);
+    let install_proj = SteamLibraryScanner::new(steam_root).install_projection();
+    let account_id = resolve_active_account_id(steam_root);
+    let account_str = account_id.map(|id| id.to_string());
+
+    let mut entries = Vec::with_capacity(app_ids.len());
+    for app_id in app_ids {
+        let app_state = sync_state.apps.get(&app_id);
+        let ufs_cfg = ufs_configs.get(&app_id);
+        let custom_paths = app_state
+            .map(|s| s.custom_save_paths.clone())
+            .unwrap_or_default();
+        let cached_ludusavi = app_state.and_then(|s| s.ludusavi_game_name.as_deref());
+        let path_env = WindowsPathEnv::from_system(
+            steam_root,
+            account_str.clone(),
+            resolve_game_install_dir(&install_proj, app_id),
+        );
+        let target =
+            resolve_save_target_fast(app_id, &custom_paths, cached_ludusavi, ufs_cfg, &path_env);
+
+        let lua_path = plugin_dir.join(format!("{app_id}.lua"));
+        let backup_lua_path = data_root
+            .join("backup")
+            .join(app_id.to_string())
+            .join("lua")
+            .join(format!("{app_id}.lua"));
+        let has_local_lua = lua_path.is_file() || backup_lua_path.is_file();
+        let has_local_achievements = dir_has_files(
+            &data_root
+                .join("backup")
+                .join(app_id.to_string())
+                .join("achievements"),
+        );
+
+        let name = ufs_cfg
+            .and_then(|c| c.name.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                cached_ludusavi
+                    .filter(|s| !s.trim().is_empty() && !is_synthetic_custom_game_name(s))
+                    .map(str::to_string)
+            })
+            .or_else(|| read_lua_comment_title(&lua_path))
+            .unwrap_or_else(|| format!("App {app_id}"));
+
+        entries.push(BackupGameEntry {
+            app_id,
+            name,
+            save_source: target.source,
+            resolved_paths: target.custom_files,
+            custom_save_paths: custom_paths,
+            ludusavi_game_name: app_state.and_then(|s| s.ludusavi_game_name.clone()),
+            last_synced_at: app_state.and_then(|s| s.last_synced_at),
+            last_direction: app_state.and_then(|s| s.last_direction),
+            pending_conflict: app_state.and_then(|s| s.pending_conflict.clone()),
+            has_local_lua,
+            has_local_achievements,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.app_id.cmp(&b.app_id))
+    });
+    entries
+}
+
+fn set_custom_save_paths_in_state(
+    state: &mut crate::cloud::state::CloudSyncState,
+    app_id: u32,
+    raw_paths: &[String],
+) -> Vec<String> {
+    let normalized = normalize_custom_paths(raw_paths);
+    let entry = state.apps.entry(app_id).or_insert_with(|| AppCloudState {
+        app_id,
+        ..Default::default()
+    });
+    entry.custom_save_paths = normalized.clone();
+    if normalized.is_empty() {
+        if entry.save_source == Some(SavePathSource::Custom) {
+            entry.save_source = None;
+        }
+    } else {
+        entry.save_source = Some(SavePathSource::Custom);
+    }
+    normalized
+}
+
+/// Lists all managed games with their resolved save source, sync checkpoint, and
+/// local artifact status for the Backup view.
+#[tauri::command]
+pub async fn cloud_list_backup_games(
+    app: tauri::AppHandle,
+) -> Result<Vec<BackupGameEntry>, String> {
+    let steam_root = PathBuf::from(command_steam_path(&app)?);
+    let data_root = LocalAppPaths::data_root();
+    let state_dir = LocalAppPaths::state_dir();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let sync_state = load_or_init_state(&state_dir).unwrap_or_default();
+        Ok::<Vec<BackupGameEntry>, String>(build_backup_game_entries(
+            &steam_root,
+            &data_root,
+            &sync_state,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Failed to list backup games: {e}"))?
+}
+
+/// Sets or clears manual custom save folder overrides for a specific Steam AppID.
+#[tauri::command]
+pub async fn cloud_set_custom_save_paths(
+    app_id: u32,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    if app_id == 0 {
+        return Err("Valid Steam AppID is required.".to_string());
+    }
+    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
+    let state_dir = LocalAppPaths::state_dir();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sync_state = load_or_init_state(&state_dir)?;
+        let normalized = set_custom_save_paths_in_state(&mut sync_state, app_id, &paths);
+        save_state(&state_dir, &sync_state)?;
+        Ok::<Vec<String>, CloudError>(normalized)
+    })
+    .await
+    .map_err(|e| format!("Failed to save custom paths: {e}"))?
+    .map_err(String::from)
+}
+
+/// Opens the native folder picker for selecting a custom game save folder.
+#[tauri::command]
+pub async fn cloud_pick_save_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let start_dir = dirs::home_dir()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let picker = app
+        .dialog()
+        .file()
+        .set_title("Select game save folder")
+        .set_directory(&start_dir);
+
+    match picker.blocking_pick_folder() {
+        Some(file_path) => file_path_to_string(file_path),
+        None => Ok(None),
+    }
+}
+
 #[tauri::command]
 pub fn cloud_list_safety_backups(app_id: u32) -> Result<Vec<SafetyBackupInfo>, String> {
     if app_id == 0 {
@@ -1845,4 +2069,93 @@ fn run_restore_game_blocking(
         artifacts_synced,
         save_source: restored_save_source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::state::CloudSyncState;
+    use tempfile::TempDir;
+
+    #[test]
+    fn set_custom_save_paths_deduplicates_normalizes_and_resets_source_on_clear() {
+        let mut state = CloudSyncState::default();
+
+        let saved = set_custom_save_paths_in_state(
+            &mut state,
+            3618390,
+            &[
+                r"  C:\Users\Alice\Saves\  ".to_string(),
+                r"c:/users/alice/saves".to_string(),
+                "".to_string(),
+                r"D:\Extra\Slots".to_string(),
+            ],
+        );
+        assert_eq!(saved, vec!["C:/Users/Alice/Saves", "D:/Extra/Slots"]);
+        assert_eq!(
+            state.apps[&3618390].save_source,
+            Some(SavePathSource::Custom)
+        );
+
+        // Clearing custom paths returns save_source to None so automatic fallback resumes.
+        let cleared = set_custom_save_paths_in_state(&mut state, 3618390, &[]);
+        assert!(cleared.is_empty());
+        assert_eq!(state.apps[&3618390].save_source, None);
+    }
+
+    #[test]
+    fn build_backup_game_entries_combines_lua_and_state_and_sorts_by_name() {
+        let steam = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let plugin_dir = steam.path().join("config").join("stplug-in");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::write(
+            plugin_dir.join("3618390.lua"),
+            "-- Gamblers Table\naddappid(3618390)\n",
+        )
+        .unwrap();
+        fs::write(plugin_dir.join("620.lua"), "addappid(620)\n").unwrap();
+
+        let ach_dir = data.path().join("backup").join("620").join("achievements");
+        fs::create_dir_all(&ach_dir).unwrap();
+        fs::write(ach_dir.join("620.json"), b"{}").unwrap();
+
+        let mut state = CloudSyncState::default();
+        state.apps.insert(
+            620,
+            AppCloudState {
+                app_id: 620,
+                ludusavi_game_name: Some("Portal 2".to_string()),
+                last_synced_at: Some(1_700_000_000),
+                last_direction: Some(CloudSyncDirection::Backup),
+                ..Default::default()
+            },
+        );
+        set_custom_save_paths_in_state(
+            &mut state,
+            3618390,
+            &[r"C:\Users\Alice\AppData\LocalLow\Studio\Gamblers Table".to_string()],
+        );
+
+        let entries = build_backup_game_entries(steam.path(), data.path(), &state);
+        assert_eq!(entries.len(), 2);
+
+        // Sorted alphabetically: "Gamblers Table" before "Portal 2".
+        assert_eq!(entries[0].app_id, 3618390);
+        assert_eq!(entries[0].name, "Gamblers Table");
+        assert_eq!(entries[0].save_source, SavePathSource::Custom);
+        assert_eq!(
+            entries[0].custom_save_paths,
+            vec!["C:/Users/Alice/AppData/LocalLow/Studio/Gamblers Table"]
+        );
+        assert!(entries[0].has_local_lua);
+        assert!(!entries[0].has_local_achievements);
+
+        assert_eq!(entries[1].app_id, 620);
+        assert_eq!(entries[1].name, "Portal 2");
+        assert_eq!(entries[1].save_source, SavePathSource::Ludusavi);
+        assert_eq!(entries[1].last_synced_at, Some(1_700_000_000));
+        assert!(entries[1].has_local_lua);
+        assert!(entries[1].has_local_achievements);
+    }
 }

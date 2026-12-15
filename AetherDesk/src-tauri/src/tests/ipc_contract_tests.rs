@@ -747,8 +747,8 @@ fn no_wire_key_is_an_unseparated_compound_word() {
 const COMMON_SINGLE_WORDS: &[&str] = &[
     "base", // expected settings snapshot for conflict-aware three-way patch
     "code", "config", "confirm", "content", "count", "date", "edits", "enabled", "folder", "kind",
-    "level", "mode", "name", "origin", "path", "query", "quiet", "request", "settings", "site",
-    "source", "start", "text", "title", "url",
+    "level", "mode", "name", "origin", "path", "paths", "query", "quiet", "request", "settings",
+    "site", "source", "start", "text", "title", "url",
 ];
 
 #[test]
@@ -918,6 +918,9 @@ fn documented_command_contracts_have_the_expected_keys() {
             ],
         ),
         ("cloud_sync_all", &[]),
+        ("cloud_list_backup_games", &[]),
+        ("cloud_set_custom_save_paths", &["appId", "paths"]),
+        ("cloud_pick_save_folder", &[]),
         ("cloud_list_safety_backups", &["appId"]),
         (
             "cloud_restore_safety_backup",

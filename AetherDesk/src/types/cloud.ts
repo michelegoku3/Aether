@@ -6,6 +6,15 @@ export type CloudSyncDirection = 'backup' | 'restore';
 
 export type CloudConflictResolution = 'keepLocal' | 'useRemote';
 
+export type SavePathSource = 'custom' | 'ludusavi' | 'steamUfs' | 'none';
+
+export interface CloudSyncScopeOverride {
+  includeSaves: boolean;
+  includeAchievements: boolean;
+  includePlaytime: boolean;
+  includeLuaManifests: boolean;
+}
+
 export type AppSyncPhase =
   | 'idle'
   | 'checkingGuards'
@@ -63,6 +72,22 @@ export interface AppCloudState {
   lastSyncedAt: number | null;
   lastDirection: CloudSyncDirection | null;
   pendingConflict: CloudConflictInfo | null;
+  customSavePaths?: string[];
+  saveSource?: SavePathSource | null;
+}
+
+export interface BackupGameEntry {
+  appId: number;
+  name: string;
+  saveSource: SavePathSource;
+  resolvedPaths: string[];
+  customSavePaths: string[];
+  ludusaviGameName: string | null;
+  lastSyncedAt: number | null;
+  lastDirection: CloudSyncDirection | null;
+  pendingConflict: CloudConflictInfo | null;
+  hasLocalLua: boolean;
+  hasLocalAchievements: boolean;
 }
 
 export interface CloudSyncBatchProgress {
@@ -107,6 +132,9 @@ export interface SyncRunResult {
   conflict: CloudConflictInfo | null;
   syncedAt: number | null;
   message: string;
+  savesSynced?: boolean;
+  artifactsSynced?: boolean;
+  saveSource?: SavePathSource;
 }
 
 export interface SafetyBackupInfo {
@@ -129,6 +157,7 @@ export type CloudRestoreGameArgs = {
   appId: number;
   allowSteamKill: boolean;
   conflictResolution?: CloudConflictResolution | null;
+  scopeOverride?: CloudSyncScopeOverride | null;
 };
 
 export type CloudRestoreSafetyBackupArgs = {

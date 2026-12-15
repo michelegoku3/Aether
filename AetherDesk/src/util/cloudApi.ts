@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  BackupGameEntry,
   CloudConfigureProviderArgs,
   CloudRestoreGameArgs,
   CloudRestoreSafetyBackupArgs,
   CloudStatusSnapshot,
+  CloudSyncScopeOverride,
   SafetyBackupInfo,
   SyncRunResult,
 } from '../types/cloud';
@@ -32,8 +34,11 @@ export function cloudTestConnection(): Promise<boolean> {
   return invoke<boolean>('cloud_test_connection');
 }
 
-export function cloudBackupGame(appId: number): Promise<SyncRunResult> {
-  return invoke<SyncRunResult>('cloud_backup_game', { appId });
+export function cloudBackupGame(appId: number, scopeOverride?: CloudSyncScopeOverride | null): Promise<SyncRunResult> {
+  return invoke<SyncRunResult>('cloud_backup_game', {
+    appId,
+    scopeOverride: scopeOverride ?? null,
+  });
 }
 
 export function cloudRestoreGame(args: CloudRestoreGameArgs): Promise<SyncRunResult> {
@@ -41,11 +46,24 @@ export function cloudRestoreGame(args: CloudRestoreGameArgs): Promise<SyncRunRes
     appId: args.appId,
     allowSteamKill: args.allowSteamKill,
     conflictResolution: args.conflictResolution ?? null,
+    scopeOverride: args.scopeOverride ?? null,
   });
 }
 
 export function cloudSyncAll(): Promise<SyncRunResult[]> {
   return invoke<SyncRunResult[]>('cloud_sync_all');
+}
+
+export function cloudListBackupGames(): Promise<BackupGameEntry[]> {
+  return invoke<BackupGameEntry[]>('cloud_list_backup_games');
+}
+
+export function cloudSetCustomSavePaths(appId: number, paths: string[]): Promise<string[]> {
+  return invoke<string[]>('cloud_set_custom_save_paths', { appId, paths });
+}
+
+export function cloudPickSaveFolder(): Promise<string | null> {
+  return invoke<string | null>('cloud_pick_save_folder');
 }
 
 export function cloudListSafetyBackups(appId: number): Promise<SafetyBackupInfo[]> {
