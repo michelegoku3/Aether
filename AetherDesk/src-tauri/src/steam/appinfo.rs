@@ -2,12 +2,12 @@
 //!
 //! Used to surface per-depot host compatibility hints (`oslist`, `osarch`,
 //! `oscpu`, `steamdeck`, `realm`, `lowviolence`) in the Manual Change Version
-//! editor, mirroring the host eligibility rules AetherDLL applies at
-//! download/plan time. Any missing, unknown-version, or truncated file fails
-//! open (`None` / empty) so the editor never blocks or mislabels depots on
-//! incomplete local cache state.
+//! editor, and to read Steam Cloud UFS (`ufs.savefiles`, `ufs.rootoverrides`),
+//! `config.installdir`, and `common.name` for automatic save-path discovery.
+//! Any missing, unknown-version, or truncated file fails open (`None` / empty)
+//! so callers never block on incomplete local cache state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -50,6 +50,57 @@ pub struct DepotConfigInfo {
     pub steam_deck: String,
     pub realm: String,
     pub low_violence: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UfsPathTransform {
+    pub find: String,
+    pub replace: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UfsSaveFileRule {
+    pub root: String,
+    pub path: String,
+    pub pattern: String,
+    pub recursive: bool,
+    /// Platform names declared on this rule (e.g., `["Windows"]`, `["all"]`).
+    /// Empty means no platform restriction was declared (applies to all platforms).
+    pub platforms: Vec<String>,
+}
+
+impl UfsSaveFileRule {
+    /// Returns `true` when this savefile rule targets Windows (no restriction,
+    /// `"all"`, or `"windows"`, matched case-insensitively).
+    #[allow(dead_code)]
+    pub fn applies_to_windows(&self) -> bool {
+        if self.platforms.is_empty() {
+            return true;
+        }
+        self.platforms.iter().any(|entry| {
+            entry.split(',').map(str::trim).any(|token| {
+                token.eq_ignore_ascii_case("all") || token.eq_ignore_ascii_case("windows")
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UfsRootOverride {
+    pub root: String,
+    pub os: String,
+    pub os_compare: String,
+    pub use_instead: String,
+    pub add_path: String,
+    pub path_transforms: Vec<UfsPathTransform>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppUfsConfig {
+    pub name: Option<String>,
+    pub install_dir: Option<String>,
+    pub savefiles: Vec<UfsSaveFileRule>,
+    pub root_overrides: Vec<UfsRootOverride>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,10 +404,95 @@ pub fn read_app_depot_configs(
     }
 }
 
+/// Reads `<steam_root>/appcache/appinfo.vdf` and returns Steam Cloud UFS rules,
+/// `config.installdir`, and `common.name` for a single `target_app_id`.
+/// Fails open (`None`) when the cache is absent, unreadable, or lacks the app.
+#[allow(dead_code)]
+pub fn read_app_ufs_config(steam_root: &Path, target_app_id: u32) -> Option<AppUfsConfig> {
+    if target_app_id == 0 {
+        return None;
+    }
+    read_apps_ufs_configs(steam_root, &[target_app_id]).remove(&target_app_id)
+}
+
+/// Reads `<steam_root>/appcache/appinfo.vdf` in a single pass and returns UFS
+/// configs for every requested app ID present in the cache.
+#[allow(dead_code)]
+pub fn read_apps_ufs_configs(steam_root: &Path, app_ids: &[u32]) -> HashMap<u32, AppUfsConfig> {
+    let targets: HashSet<u32> = app_ids.iter().copied().filter(|&id| id != 0).collect();
+    if targets.is_empty() {
+        return HashMap::new();
+    }
+    let path = steam_root.join("appcache").join("appinfo.vdf");
+    match read_apps_ufs_configs_from_file(&path, &targets) {
+        Ok(map) => map,
+        Err(reason) => {
+            crate::desk_log_debug!(
+                "steam",
+                "Skipped appinfo.vdf UFS scan for {} app(s): {}",
+                targets.len(),
+                reason
+            );
+            HashMap::new()
+        }
+    }
+}
+
 fn read_app_depot_configs_from_file(
     path: &Path,
     target_app_id: u32,
 ) -> Result<HashMap<u32, DepotConfigInfo>, String> {
+    let mut targets = HashSet::with_capacity(1);
+    targets.insert(target_app_id);
+    let mut parsed =
+        read_app_kv_entries_from_file(path, &targets, |_app_id, kv_bytes, strings| {
+            let mut out = HashMap::new();
+            let mut cursor = 0usize;
+            let mut path_stack: Vec<&str> = Vec::with_capacity(8);
+            walk_kv(
+                kv_bytes,
+                &mut cursor,
+                strings,
+                0,
+                &mut path_stack,
+                &mut |p, key, val| record_depot_field(p, key, val, &mut out),
+            )?;
+            Ok(out)
+        })?;
+    Ok(parsed.remove(&target_app_id).unwrap_or_default())
+}
+
+fn read_apps_ufs_configs_from_file(
+    path: &Path,
+    target_ids: &HashSet<u32>,
+) -> Result<HashMap<u32, AppUfsConfig>, String> {
+    read_app_kv_entries_from_file(path, target_ids, |_app_id, kv_bytes, strings| {
+        let mut builder = UfsConfigBuilder::default();
+        let mut cursor = 0usize;
+        let mut path_stack: Vec<&str> = Vec::with_capacity(8);
+        walk_kv(
+            kv_bytes,
+            &mut cursor,
+            strings,
+            0,
+            &mut path_stack,
+            &mut |p, key, val| record_ufs_field(p, key, val, &mut builder),
+        )?;
+        Ok(builder.finish())
+    })
+}
+
+fn read_app_kv_entries_from_file<T, F>(
+    path: &Path,
+    target_ids: &HashSet<u32>,
+    mut parse_entry: F,
+) -> Result<HashMap<u32, T>, String>
+where
+    F: FnMut(u32, &[u8], &[&str]) -> Result<T, String>,
+{
+    if target_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
     let file_len = file
         .metadata()
@@ -382,7 +518,7 @@ fn read_app_depot_configs_from_file(
     }
 
     let mut pos = HEADER_LEN as u64;
-    let mut target_kv: Option<Vec<u8>> = None;
+    let mut matched: Vec<(u32, Vec<u8>)> = Vec::with_capacity(target_ids.len());
     let mut entry_head = [0u8; 8];
     while pos + 4 <= string_table_offset {
         let mut app_id_buf = [0u8; 4];
@@ -411,7 +547,7 @@ fn read_app_depot_configs_from_file(
             return Err("entry extends past string table".to_string());
         }
 
-        if app_id == target_app_id {
+        if target_ids.contains(&app_id) {
             reader
                 .seek_relative(ENTRY_META_LEN as i64)
                 .map_err(|e| format!("seek metadata failed: {e}"))?;
@@ -420,18 +556,21 @@ fn read_app_depot_configs_from_file(
             reader
                 .read_exact(&mut kv_bytes)
                 .map_err(|e| format!("kv read failed: {e}"))?;
-            target_kv = Some(kv_bytes);
-            break;
+            matched.push((app_id, kv_bytes));
+            if matched.len() == target_ids.len() {
+                break;
+            }
+        } else {
+            reader
+                .seek_relative(size as i64)
+                .map_err(|e| format!("seek skip failed: {e}"))?;
         }
-        reader
-            .seek_relative(size as i64)
-            .map_err(|e| format!("seek skip failed: {e}"))?;
         pos = next_pos;
     }
 
-    let Some(kv_bytes) = target_kv else {
+    if matched.is_empty() {
         return Ok(HashMap::new());
-    };
+    }
 
     let string_table_len = usize::try_from(file_len - string_table_offset)
         .map_err(|_| "string table overflows usize".to_string())?;
@@ -447,17 +586,11 @@ fn read_app_depot_configs_from_file(
         .map_err(|e| format!("read string table failed: {e}"))?;
     let strings = parse_string_table(&table_bytes)?;
 
-    let mut out = HashMap::new();
-    let mut cursor = 0usize;
-    let mut path_stack: Vec<&str> = Vec::with_capacity(8);
-    walk_kv(
-        &kv_bytes,
-        &mut cursor,
-        &strings,
-        0,
-        &mut path_stack,
-        &mut out,
-    )?;
+    let mut out = HashMap::with_capacity(matched.len());
+    for (app_id, kv_bytes) in matched {
+        let parsed = parse_entry(app_id, &kv_bytes, &strings)?;
+        out.insert(app_id, parsed);
+    }
     Ok(out)
 }
 
@@ -486,7 +619,7 @@ fn walk_kv<'a>(
     strings: &[&'a str],
     depth: usize,
     path: &mut Vec<&'a str>,
-    out: &mut HashMap<u32, DepotConfigInfo>,
+    on_field: &mut impl FnMut(&[&str], &str, &str),
 ) -> Result<(), String> {
     if depth > MAX_KV_DEPTH {
         return Err("KV nesting too deep".to_string());
@@ -513,7 +646,7 @@ fn walk_kv<'a>(
         match tag {
             0x00 => {
                 path.push(key);
-                walk_kv(buf, cursor, strings, depth + 1, path, out)?;
+                walk_kv(buf, cursor, strings, depth + 1, path, on_field)?;
                 path.pop();
             }
             0x01 => {
@@ -523,7 +656,7 @@ fn walk_kv<'a>(
                     .ok_or_else(|| "unterminated KV string".to_string())?;
                 let val = std::str::from_utf8(&buf[*cursor..*cursor + rel_end]).unwrap_or("");
                 *cursor += rel_end + 1;
-                record_depot_field(path, key, val, out);
+                on_field(path, key, val);
             }
             0x02..=0x06 => {
                 if *cursor + 4 > buf.len() {
@@ -535,7 +668,7 @@ fn walk_kv<'a>(
                             .try_into()
                             .map_err(|_| "bad slice")?,
                     );
-                    record_depot_field(path, key, &num.to_string(), out);
+                    on_field(path, key, &num.to_string());
                 }
                 *cursor += 4;
             }
@@ -549,6 +682,125 @@ fn walk_kv<'a>(
         }
     }
     Ok(())
+}
+
+type OrderedKey = (u32, String);
+
+fn ordered_key(raw: &str) -> OrderedKey {
+    (raw.parse::<u32>().unwrap_or(u32::MAX), raw.to_string())
+}
+
+#[derive(Default)]
+struct RootOverrideBuilder {
+    root: String,
+    os: String,
+    os_compare: String,
+    use_instead: String,
+    add_path: String,
+    path_transforms: BTreeMap<OrderedKey, UfsPathTransform>,
+}
+
+#[derive(Default)]
+struct UfsConfigBuilder {
+    name: Option<String>,
+    install_dir: Option<String>,
+    savefiles: BTreeMap<OrderedKey, UfsSaveFileRule>,
+    root_overrides: BTreeMap<OrderedKey, RootOverrideBuilder>,
+}
+
+impl UfsConfigBuilder {
+    fn finish(self) -> AppUfsConfig {
+        AppUfsConfig {
+            name: self.name,
+            install_dir: self.install_dir,
+            savefiles: self.savefiles.into_values().collect(),
+            root_overrides: self
+                .root_overrides
+                .into_values()
+                .map(|ov| UfsRootOverride {
+                    root: ov.root,
+                    os: ov.os,
+                    os_compare: ov.os_compare,
+                    use_instead: ov.use_instead,
+                    add_path: ov.add_path,
+                    path_transforms: ov.path_transforms.into_values().collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn record_ufs_field(path: &[&str], key: &str, value: &str, out: &mut UfsConfigBuilder) {
+    if path.is_empty() || !path[0].eq_ignore_ascii_case("appinfo") {
+        return;
+    }
+    if path.len() == 2 {
+        if path[1].eq_ignore_ascii_case("common") && key.eq_ignore_ascii_case("name") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                out.name = Some(trimmed.to_string());
+            }
+        } else if path[1].eq_ignore_ascii_case("config") && key.eq_ignore_ascii_case("installdir") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                out.install_dir = Some(trimmed.to_string());
+            }
+        }
+        return;
+    }
+    if path.len() < 4 || !path[1].eq_ignore_ascii_case("ufs") {
+        return;
+    }
+
+    if path[2].eq_ignore_ascii_case("savefiles") {
+        let entry = out.savefiles.entry(ordered_key(path[3])).or_default();
+        if path.len() == 4 {
+            if key.eq_ignore_ascii_case("root") {
+                entry.root = value.to_string();
+            } else if key.eq_ignore_ascii_case("path") {
+                entry.path = value.to_string();
+            } else if key.eq_ignore_ascii_case("pattern") {
+                entry.pattern = value.to_string();
+            } else if key.eq_ignore_ascii_case("recursive") {
+                entry.recursive = is_truthy_flag(value);
+            } else if key.eq_ignore_ascii_case("platforms") {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    entry.platforms.push(trimmed.to_string());
+                }
+            }
+        } else if path.len() == 5 && path[4].eq_ignore_ascii_case("platforms") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                entry.platforms.push(trimmed.to_string());
+            }
+        }
+        return;
+    }
+
+    if path[2].eq_ignore_ascii_case("rootoverrides") {
+        let ov = out.root_overrides.entry(ordered_key(path[3])).or_default();
+        if path.len() == 4 {
+            if key.eq_ignore_ascii_case("root") {
+                ov.root = value.to_string();
+            } else if key.eq_ignore_ascii_case("os") {
+                ov.os = value.to_string();
+            } else if key.eq_ignore_ascii_case("oscompare") {
+                ov.os_compare = value.to_string();
+            } else if key.eq_ignore_ascii_case("useinstead") {
+                ov.use_instead = value.to_string();
+            } else if key.eq_ignore_ascii_case("addpath") {
+                ov.add_path = value.to_string();
+            }
+        } else if path.len() == 6 && path[4].eq_ignore_ascii_case("pathtransforms") {
+            let tf = ov.path_transforms.entry(ordered_key(path[5])).or_default();
+            if key.eq_ignore_ascii_case("find") {
+                tf.find = value.to_string();
+            } else if key.eq_ignore_ascii_case("replace") {
+                tf.replace = value.to_string();
+            }
+        }
+    }
 }
 
 fn record_depot_field(
@@ -889,5 +1141,144 @@ mod tests {
             evaluate_depot_skip(209, &configs, win64).map(|s| (s.reason, s.label)),
             Some((DepotHostSkipReason::LowViolence, "Low Violence".to_string()))
         );
+    }
+
+    #[test]
+    fn parses_v29_appinfo_ufs_savefiles_rootoverrides_and_metadata() {
+        let strings = [
+            "appinfo",        // 0
+            "common",         // 1
+            "name",           // 2
+            "config",         // 3
+            "installdir",     // 4
+            "ufs",            // 5
+            "savefiles",      // 6
+            "rootoverrides",  // 7
+            "0",              // 8
+            "1",              // 9
+            "root",           // 10
+            "path",           // 11
+            "pattern",        // 12
+            "recursive",      // 13
+            "platforms",      // 14
+            "os",             // 15
+            "oscompare",      // 16
+            "useinstead",     // 17
+            "addpath",        // 18
+            "pathtransforms", // 19
+            "find",           // 20
+            "replace",        // 21
+        ];
+
+        let mut app_kv = Vec::new();
+        push_obj(&mut app_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_str(b, 2, "Gamblers Table");
+            });
+            push_obj(b, 3, |b| {
+                push_str(b, 4, "Gamblers Table");
+            });
+            push_obj(b, 5, |b| {
+                push_obj(b, 6, |b| {
+                    push_obj(b, 8, |b| {
+                        push_str(b, 10, "WinAppDataLocalLow");
+                        push_str(b, 11, "Studio/Gamblers Table");
+                        push_str(b, 12, "*.sav");
+                        push_str(b, 13, "1");
+                        push_obj(b, 14, |b| {
+                            push_str(b, 9, "Windows");
+                        });
+                    });
+                    push_obj(b, 9, |b| {
+                        push_str(b, 10, "LinuxHome");
+                        push_str(b, 11, ".config/gamblers");
+                        push_str(b, 12, "*");
+                        push_obj(b, 14, |b| {
+                            push_str(b, 9, "Linux");
+                        });
+                    });
+                });
+                push_obj(b, 7, |b| {
+                    push_obj(b, 8, |b| {
+                        push_str(b, 10, "gameinstall");
+                        push_str(b, 15, "Windows");
+                        push_str(b, 16, "=");
+                        push_str(b, 17, "WinMyDocuments");
+                        push_str(b, 18, "My Games/");
+                        push_obj(b, 19, |b| {
+                            push_obj(b, 8, |b| {
+                                push_str(b, 20, "saves");
+                                push_str(b, 21, "Saves");
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        app_kv.push(0x08);
+
+        let mut second_kv = Vec::new();
+        push_obj(&mut second_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_str(b, 2, "Second Game");
+            });
+        });
+        second_kv.push(0x08);
+
+        let blob = build_v29_appinfo(&[(3618390, app_kv), (12345, second_kv)], &strings);
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("appcache")).expect("appcache");
+        std::fs::write(dir.path().join("appcache").join("appinfo.vdf"), blob).expect("write");
+
+        let batch = read_apps_ufs_configs(dir.path(), &[3618390, 12345, 999999]);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(
+            batch.get(&12345).and_then(|c| c.name.as_deref()),
+            Some("Second Game")
+        );
+
+        let cfg = read_app_ufs_config(dir.path(), 3618390).expect("ufs config");
+        assert_eq!(cfg.name.as_deref(), Some("Gamblers Table"));
+        assert_eq!(cfg.install_dir.as_deref(), Some("Gamblers Table"));
+        assert_eq!(cfg.savefiles.len(), 2);
+
+        assert_eq!(cfg.savefiles[0].root, "WinAppDataLocalLow");
+        assert_eq!(cfg.savefiles[0].path, "Studio/Gamblers Table");
+        assert_eq!(cfg.savefiles[0].pattern, "*.sav");
+        assert!(cfg.savefiles[0].recursive);
+        assert!(cfg.savefiles[0].applies_to_windows());
+
+        assert_eq!(cfg.savefiles[1].root, "LinuxHome");
+        assert!(!cfg.savefiles[1].applies_to_windows());
+
+        assert_eq!(cfg.root_overrides.len(), 1);
+        let ov = &cfg.root_overrides[0];
+        assert_eq!(ov.root, "gameinstall");
+        assert_eq!(ov.os, "Windows");
+        assert_eq!(ov.os_compare, "=");
+        assert_eq!(ov.use_instead, "WinMyDocuments");
+        assert_eq!(ov.add_path, "My Games/");
+        assert_eq!(
+            ov.path_transforms,
+            vec![UfsPathTransform {
+                find: "saves".to_string(),
+                replace: "Saves".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn ufs_reader_fails_open_on_missing_or_truncated_appinfo() {
+        let dir = tempdir().expect("tempdir");
+        assert!(read_app_ufs_config(dir.path(), 3618390).is_none());
+        assert!(read_apps_ufs_configs(dir.path(), &[3618390]).is_empty());
+
+        std::fs::create_dir_all(dir.path().join("appcache")).expect("appcache");
+        std::fs::write(
+            dir.path().join("appcache").join("appinfo.vdf"),
+            b"truncated",
+        )
+        .expect("write");
+        assert!(read_app_ufs_config(dir.path(), 3618390).is_none());
     }
 }
