@@ -73,6 +73,7 @@ describe('useCloudSaves', () => {
       kind: 'restore',
       appId: 620,
       conflictResolution: null,
+      scopeOverride: null,
     });
 
     await act(async () => {
@@ -83,11 +84,13 @@ describe('useCloudSaves', () => {
       appId: 620,
       allowSteamKill: false,
       conflictResolution: null,
+      scopeOverride: null,
     });
     expect(restoreSpy).toHaveBeenNthCalledWith(2, {
       appId: 620,
       allowSteamKill: true,
       conflictResolution: null,
+      scopeOverride: null,
     });
     expect(result.current.pendingSteamClose).toBeNull();
   });

@@ -6,6 +6,7 @@ import {
   type CloudConflictInfo,
   type CloudConflictResolution,
   type CloudStatusSnapshot,
+  type CloudSyncScopeOverride,
   type CloudTransferProgress,
   type SafetyBackupInfo,
   type SyncRunResult,
@@ -18,26 +19,37 @@ import {
   cloudRestoreSafetyBackup,
   cloudSyncAll,
 } from '../util/cloudApi';
-import { toErrorMessage } from '../util/errors';
+import { isCancelledError, toErrorMessage } from '../util/errors';
 
 type PendingSteamCloseAction =
-  | { kind: 'restore'; appId: number; conflictResolution: CloudConflictResolution | null }
+  | {
+      kind: 'restore';
+      appId: number;
+      conflictResolution: CloudConflictResolution | null;
+      scopeOverride: CloudSyncScopeOverride | null;
+    }
   | { kind: 'safety'; appId: number; snapshotId: string };
 
 export interface UseCloudSavesResult {
   status: CloudStatusSnapshot | null;
   busy: boolean;
+  activeAppId: number | null;
   progress: CloudTransferProgress | null;
   conflict: CloudConflictInfo | null;
   pendingSteamClose: PendingSteamCloseAction | null;
   safetyBackups: SafetyBackupInfo[];
   refresh: () => Promise<void>;
   getAppState: (appId: number) => AppCloudState | undefined;
-  backupGame: (appId: number) => Promise<SyncRunResult | null>;
+  backupGame: (appId: number, scopeOverride?: CloudSyncScopeOverride | null) => Promise<SyncRunResult | null>;
   restoreGame: (
     appId: number,
-    options?: { allowSteamKill?: boolean; conflictResolution?: CloudConflictResolution | null }
+    options?: {
+      allowSteamKill?: boolean;
+      conflictResolution?: CloudConflictResolution | null;
+      scopeOverride?: CloudSyncScopeOverride | null;
+    }
   ) => Promise<SyncRunResult | null>;
+  openConflict: (info: CloudConflictInfo) => void;
   resolveConflict: (resolution: CloudConflictResolution) => Promise<SyncRunResult | null>;
   dismissConflict: () => void;
   confirmSteamClose: () => Promise<void>;
@@ -52,6 +64,7 @@ export function useCloudSaves(
 ): UseCloudSavesResult {
   const [status, setStatus] = useState<CloudStatusSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const [activeAppId, setActiveAppId] = useState<number | null>(null);
   const [progress, setProgress] = useState<CloudTransferProgress | null>(null);
   const [conflict, setConflict] = useState<CloudConflictInfo | null>(null);
   const [pendingSteamClose, setPendingSteamClose] = useState<PendingSteamCloseAction | null>(null);
@@ -92,11 +105,12 @@ export function useCloudSaves(
   const getAppState = useCallback((appId: number) => status?.apps.find((entry) => entry.appId === appId), [status]);
 
   const backupGame = useCallback(
-    async (appId: number): Promise<SyncRunResult | null> => {
+    async (appId: number, scopeOverride?: CloudSyncScopeOverride | null): Promise<SyncRunResult | null> => {
       setBusy(true);
+      setActiveAppId(appId);
       setProgress(null);
       try {
-        const result = await cloudBackupGame(appId);
+        const result = await cloudBackupGame(appId, scopeOverride ?? null);
         if (result.phase === 'conflict' && result.conflict) {
           setConflict(result.conflict);
           onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
@@ -106,10 +120,15 @@ export function useCloudSaves(
         await refresh();
         return result;
       } catch (err) {
+        if (isCancelledError(err)) {
+          onStatus?.('Cloud sync cancelled.', 'info');
+          return null;
+        }
         onStatus?.(toErrorMessage(err), 'error');
         return null;
       } finally {
         setBusy(false);
+        setActiveAppId(null);
         setProgress(null);
       }
     },
@@ -119,32 +138,44 @@ export function useCloudSaves(
   const restoreGame = useCallback(
     async (
       appId: number,
-      options?: { allowSteamKill?: boolean; conflictResolution?: CloudConflictResolution | null }
+      options?: {
+        allowSteamKill?: boolean;
+        conflictResolution?: CloudConflictResolution | null;
+        scopeOverride?: CloudSyncScopeOverride | null;
+      }
     ): Promise<SyncRunResult | null> => {
       const allowSteamKill = options?.allowSteamKill ?? false;
       const conflictResolution = options?.conflictResolution ?? null;
+      const scopeOverride = options?.scopeOverride ?? null;
       setBusy(true);
+      setActiveAppId(appId);
       setProgress(null);
       try {
         const result = await cloudRestoreGame({
           appId,
           allowSteamKill,
           conflictResolution,
+          scopeOverride,
         });
         setConflict(null);
         onStatus?.(result.message || 'Cloud restore completed.', 'success');
         await refresh();
         return result;
       } catch (err) {
+        if (isCancelledError(err)) {
+          onStatus?.('Cloud sync cancelled.', 'info');
+          return null;
+        }
         const msg = toErrorMessage(err);
         if (msg.startsWith('STEAM_RUNNING:')) {
-          setPendingSteamClose({ kind: 'restore', appId, conflictResolution });
+          setPendingSteamClose({ kind: 'restore', appId, conflictResolution, scopeOverride });
           return null;
         }
         onStatus?.(msg, 'error');
         return null;
       } finally {
         setBusy(false);
+        setActiveAppId(null);
         setProgress(null);
       }
     },
@@ -201,6 +232,7 @@ export function useCloudSaves(
       await restoreGame(action.appId, {
         allowSteamKill: true,
         conflictResolution: action.conflictResolution,
+        scopeOverride: action.scopeOverride,
       });
     } else {
       await restoreSafetyBackup(action.appId, action.snapshotId, true);
@@ -225,6 +257,7 @@ export function useCloudSaves(
   return {
     status,
     busy,
+    activeAppId,
     progress,
     conflict,
     pendingSteamClose,
@@ -233,6 +266,7 @@ export function useCloudSaves(
     getAppState,
     backupGame,
     restoreGame,
+    openConflict: (info: CloudConflictInfo) => setConflict(info),
     resolveConflict,
     dismissConflict: () => setConflict(null),
     confirmSteamClose,

@@ -49,7 +49,10 @@ describe('cloudApi', () => {
     });
 
     await cloudBackupGame(620);
-    expect(mockedInvoke).toHaveBeenCalledWith('cloud_backup_game', { appId: 620 });
+    expect(mockedInvoke).toHaveBeenCalledWith('cloud_backup_game', {
+      appId: 620,
+      scopeOverride: null,
+    });
 
     await cloudRestoreGame({
       appId: 620,
@@ -60,6 +63,7 @@ describe('cloudApi', () => {
       appId: 620,
       allowSteamKill: true,
       conflictResolution: 'useRemote',
+      scopeOverride: null,
     });
 
     await cloudListSafetyBackups(620);

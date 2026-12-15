@@ -5642,3 +5642,296 @@ body {
   gap: 10px;
   padding-top: 6px;
 }
+
+/* Backup View */
+.backup-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backup-topbar-info {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.backup-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-progress-panel {
+  margin: 10px 0 4px;
+}
+
+.backup-progress-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--color-muted);
+  margin-bottom: 6px;
+}
+
+.backup-progress-file {
+  font-size: 11.5px;
+  opacity: 0.75;
+  margin-bottom: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.backup-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.04));
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.backup-scope-chip input[type='checkbox'] {
+  accent-color: var(--color-accent, #6ea8fe);
+  cursor: pointer;
+}
+
+.backup-games-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.backup-games-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.backup-search-input {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.backup-filter-tabs {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.backup-filter-tab {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.backup-filter-tab--active {
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.1));
+  color: var(--color-text, #fff);
+  border-color: var(--color-accent, #6ea8fe);
+}
+
+.backup-games-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-game-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.03));
+  flex-wrap: wrap;
+}
+
+.backup-game-info {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.backup-game-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-game-name {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.backup-game-appid {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+
+.backup-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.backup-source-badge--custom {
+  background: rgba(168, 85, 247, 0.18);
+  color: #d8b4fe;
+}
+
+.backup-source-badge--ludusavi {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.backup-source-badge--steam {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+.backup-source-badge--none {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--color-muted);
+}
+
+.backup-source-badge--conflict {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.backup-game-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+
+.backup-game-path-preview {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.backup-game-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.backup-btn-conflict {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.backup-empty-state {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.backup-paths-auto-note {
+  font-size: 12px;
+  color: var(--color-muted);
+  margin-bottom: 10px;
+}
+
+.backup-paths-auto-note ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.backup-paths-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.backup-paths-controls .settings-input {
+  flex: 1 1 auto;
+}
+
+.backup-paths-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.backup-paths-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.03));
+  font-size: 12.5px;
+}
+
+.backup-paths-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-conflict-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+
+.cloud-conflict-card {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.03));
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
