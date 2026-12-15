@@ -172,6 +172,7 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
             format: LudusaviBackupFormat::Zip,
             redirects: Vec::new(),
             steam_root: Some(Path::new(&settings.steam_path).to_path_buf()),
+            custom_games: Vec::new(),
         };
         write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
 
@@ -236,6 +237,8 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     updated_at: now,
                     content_sha256: local_sha.clone(),
                     machine_id: sync_state.machine_id.clone(),
+                    save_source: crate::cloud::types::SavePathSource::Ludusavi,
+                    custom_save_paths: Vec::new(),
                 };
                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                     .map_err(|e| CloudError::InvalidData(format!("serialize meta: {e}")))?;

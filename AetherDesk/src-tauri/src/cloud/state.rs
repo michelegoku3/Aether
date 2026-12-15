@@ -3,7 +3,7 @@
 //! Stores a stable per-installation `machine_id` (UUID v4) and per-AppID sync
 //! checkpoints used to detect multi-PC divergence before overwriting saves.
 
-use crate::cloud::types::{CloudError, CloudSyncDirection};
+use crate::cloud::types::{CloudError, CloudSyncDirection, SavePathSource};
 use crate::core::state_io::write_atomic;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,10 @@ pub struct AppCloudState {
     pub last_direction: Option<CloudSyncDirection>,
     #[serde(default)]
     pub pending_conflict: Option<CloudConflictInfo>,
+    #[serde(default)]
+    pub custom_save_paths: Vec<String>,
+    #[serde(default)]
+    pub save_source: Option<SavePathSource>,
 }
 
 /// Root document stored in `<AetherData>/state/cloud_sync_state.json`.
@@ -132,5 +136,20 @@ mod tests {
 
         let second = load_or_init_state(tmp.path()).unwrap();
         assert_eq!(first.machine_id, second.machine_id);
+    }
+
+    #[test]
+    fn app_cloud_state_deserializes_without_custom_save_fields() {
+        let json = r#"{
+            "appId": 620,
+            "ludusaviGameName": "Portal 2",
+            "lastSyncedSha": "abc",
+            "lastSyncedAt": 123,
+            "lastDirection": "backup"
+        }"#;
+        let parsed: AppCloudState = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.app_id, 620);
+        assert!(parsed.custom_save_paths.is_empty());
+        assert_eq!(parsed.save_source, None);
     }
 }

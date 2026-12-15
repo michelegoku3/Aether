@@ -390,6 +390,8 @@ mod tests {
             updated_at: 2000,
             content_sha256: "sha2".to_string(),
             machine_id: "pc-b".to_string(),
+            save_source: crate::cloud::types::SavePathSource::Ludusavi,
+            custom_save_paths: Vec::new(),
         };
 
         // PC A modifies locally (sha3) and tries to push -> Conflict!

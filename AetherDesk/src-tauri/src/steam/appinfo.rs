@@ -72,7 +72,6 @@ pub struct UfsSaveFileRule {
 impl UfsSaveFileRule {
     /// Returns `true` when this savefile rule targets Windows (no restriction,
     /// `"all"`, or `"windows"`, matched case-insensitively).
-    #[allow(dead_code)]
     pub fn applies_to_windows(&self) -> bool {
         if self.platforms.is_empty() {
             return true;

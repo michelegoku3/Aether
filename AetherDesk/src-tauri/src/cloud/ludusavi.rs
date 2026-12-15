@@ -27,6 +27,13 @@ impl LudusaviBackupFormat {
     }
 }
 
+/// Custom game definition rendered under `customGames:` in `ludusavi/config.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LudusaviCustomGame {
+    pub name: String,
+    pub files: Vec<String>,
+}
+
 /// Configuration rendered to `<AetherData>/cloud/ludusavi/config.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LudusaviConfig {
@@ -34,6 +41,7 @@ pub struct LudusaviConfig {
     pub format: LudusaviBackupFormat,
     pub redirects: Vec<LudusaviRedirect>,
     pub steam_root: Option<PathBuf>,
+    pub custom_games: Vec<LudusaviCustomGame>,
 }
 
 /// Escapes a string as a YAML double-quoted scalar.
@@ -88,6 +96,27 @@ pub fn render_config_yaml(cfg: &LudusaviConfig) -> String {
     yaml.push_str(&format!("    chosen: {}\n", cfg.format.as_yaml_str()));
     yaml.push_str("restore:\n");
     yaml.push_str(&format!("  path: {}\n", yaml_quote(&backup_path)));
+    if !cfg.custom_games.is_empty() {
+        yaml.push_str("customGames:\n");
+        for game in &cfg.custom_games {
+            yaml.push_str(&format!("  - name: {}\n", yaml_quote(&game.name)));
+            yaml.push_str("    integration: override\n");
+            if game.files.is_empty() {
+                yaml.push_str("    files: []\n");
+            } else {
+                yaml.push_str("    files:\n");
+                for file in &game.files {
+                    let norm = normalize_path(file);
+                    if !norm.is_empty() {
+                        yaml.push_str(&format!("      - {}\n", yaml_quote(&norm)));
+                    }
+                }
+            }
+            yaml.push_str("    registry: []\n");
+            yaml.push_str("    installDir: []\n");
+            yaml.push_str("    winePrefix: []\n");
+        }
+    }
     yaml
 }
 
@@ -468,6 +497,7 @@ mod tests {
                 target: "C:/Users/Bob".to_string(),
             }],
             steam_root: Some(PathBuf::from(r"C:\Program Files (x86)\Steam")),
+            custom_games: Vec::new(),
         };
 
         let path = write_config_yaml(tmp.path(), &cfg).unwrap();
@@ -486,10 +516,34 @@ mod tests {
             format: LudusaviBackupFormat::Zip,
             redirects: Vec::new(),
             steam_root: None,
+            custom_games: Vec::new(),
         };
         let raw = render_config_yaml(&cfg);
         assert!(raw.contains("roots: []\n"));
         assert!(raw.contains("redirects: []\n"));
         assert!(!raw.contains("redirects:\n"));
+        assert!(!raw.contains("customGames:"));
+    }
+
+    #[test]
+    fn render_config_yaml_serializes_custom_games_with_override_schema() {
+        let cfg = LudusaviConfig {
+            backup_path: PathBuf::from(r"C:\Aether\saves"),
+            format: LudusaviBackupFormat::Zip,
+            redirects: Vec::new(),
+            steam_root: None,
+            custom_games: vec![LudusaviCustomGame {
+                name: "AetherApp_3618390".to_string(),
+                files: vec![r"C:\Users\Alice\AppData\LocalLow\Studio\Gamblers Table".to_string()],
+            }],
+        };
+        let raw = render_config_yaml(&cfg);
+        assert!(raw.contains("customGames:\n"));
+        assert!(raw.contains("  - name: \"AetherApp_3618390\"\n"));
+        assert!(raw.contains("    integration: override\n"));
+        assert!(raw.contains("      - \"C:/Users/Alice/AppData/LocalLow/Studio/Gamblers Table\"\n"));
+        assert!(raw.contains("    registry: []\n"));
+        assert!(raw.contains("    installDir: []\n"));
+        assert!(raw.contains("    winePrefix: []\n"));
     }
 }

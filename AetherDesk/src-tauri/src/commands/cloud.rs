@@ -536,6 +536,7 @@ fn run_sync_all_blocking(
             format: LudusaviBackupFormat::Zip,
             redirects: Vec::new(),
             steam_root: Some(steam_root.to_path_buf()),
+            custom_games: Vec::new(),
         };
         write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
         Some(LudusaviAdapter::new(
@@ -735,6 +736,8 @@ fn run_sync_all_blocking(
                                     updated_at: now,
                                     content_sha256: local_sha.clone(),
                                     machine_id: sync_state.machine_id.clone(),
+                                    save_source: crate::cloud::types::SavePathSource::Ludusavi,
+                                    custom_save_paths: Vec::new(),
                                 };
                                 let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| {
                                     CloudError::InvalidData(format!("serialize meta: {e}"))
@@ -1127,6 +1130,7 @@ fn run_backup_game_blocking(
             format: LudusaviBackupFormat::Zip,
             redirects: Vec::new(),
             steam_root: Some(steam_root.to_path_buf()),
+            custom_games: Vec::new(),
         };
         write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
 
@@ -1194,6 +1198,8 @@ fn run_backup_game_blocking(
                     updated_at: now,
                     content_sha256: local_sha.clone(),
                     machine_id: sync_state.machine_id.clone(),
+                    save_source: crate::cloud::types::SavePathSource::Ludusavi,
+                    custom_save_paths: Vec::new(),
                 };
                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                     .map_err(|e| CloudError::InvalidData(format!("serialize meta: {e}")))?;
@@ -1407,6 +1413,7 @@ fn run_restore_game_blocking(
             format: LudusaviBackupFormat::Zip,
             redirects,
             steam_root: Some(steam_root.to_path_buf()),
+            custom_games: Vec::new(),
         };
         write_config_yaml(&ludusavi_cfg_dir, &cfg)?;
 

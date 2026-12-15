@@ -141,6 +141,8 @@ mod tests {
             updated_at: 1_700_000_000,
             content_sha256: "abc".to_string(),
             machine_id: "pc-a".to_string(),
+            save_source: crate::cloud::types::SavePathSource::Ludusavi,
+            custom_save_paths: Vec::new(),
         }
     }
 

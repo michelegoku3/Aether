@@ -10,5 +10,6 @@ pub mod rclone;
 pub mod redirects;
 pub mod runner;
 pub mod safety;
+pub mod save_paths;
 pub mod state;
 pub mod types;

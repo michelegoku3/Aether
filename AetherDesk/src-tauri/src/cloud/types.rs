@@ -49,6 +49,17 @@ impl From<CloudError> for String {
     }
 }
 
+/// Discovery tier that provided the local save paths for a game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SavePathSource {
+    Custom,
+    Ludusavi,
+    SteamUfs,
+    #[default]
+    None,
+}
+
 /// Origin metadata stored alongside each game's cloud save backup
 /// (`saves/.aether_meta/<app_id>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +73,10 @@ pub struct SaveMachineMeta {
     pub updated_at: u64,
     pub content_sha256: String,
     pub machine_id: String,
+    #[serde(default)]
+    pub save_source: SavePathSource,
+    #[serde(default)]
+    pub custom_save_paths: Vec<String>,
 }
 
 /// Local machine paths and active Steam account used to synthesize redirects
@@ -132,4 +147,27 @@ pub enum AppSyncPhase {
     ApplyingLocal,
     Synced,
     Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_machine_meta_deserializes_without_new_optional_fields() {
+        let json = r#"{
+            "appId": 3618390,
+            "ludusaviGameName": "Portal 2",
+            "sourceUserProfile": "C:/Users/Alice",
+            "sourceSteamRoot": "C:/Steam",
+            "sourceAccountId": "123",
+            "updatedAt": 1700000000,
+            "contentSha256": "deadbeef",
+            "machineId": "pc-a"
+        }"#;
+        let parsed: SaveMachineMeta = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.app_id, 3618390);
+        assert_eq!(parsed.save_source, SavePathSource::None);
+        assert!(parsed.custom_save_paths.is_empty());
+    }
 }
