@@ -45,7 +45,7 @@ invariants
 | `crack/` | Crack apply engine: archive extraction, destination mapping, backup, inventory, recovery. |
 | `steamless/` | Steamless runner: tool location, execution, output validation. |
 | `external_tools/` | On-demand catalog, SHA-256 downloader/extractor, manifest tracking, and strict version checks for `ExternalTools/` (Steamless, UCOnline2, Ludusavi, rclone). |
-| `cloud/` | Cloud Saves orchestration: Ludusavi CLI adapter and multi-PC redirect builder, isolated rclone transport and JSON progress parser, monotone playtime merge and lossless `localconfig.vdf` patcher, Aether artifact sync, pre-restore safety snapshots, conflict detection, inter-process lock, and headless `--cloud-sync-app` mode. |
+| `cloud/` | Cloud Saves orchestration: 3-tier save path resolver (`save_paths.rs`), Ludusavi CLI adapter with `customGames` and multi-PC redirect builder, isolated rclone transport and JSON progress parser, monotone playtime merge and lossless `localconfig.vdf` patcher, Aether artifact sync, pre-restore safety snapshots, conflict detection, inter-process lock, and headless `--cloud-sync-app` mode. |
 | `updater/` | AetherDesk and AetherDLL updates from GitHub: version check, install, uninstall, restore. |
 | `game_info/` | Per-game info and SteamDB links (cache, service, model). |
 | `achievements/` | Binary KV1 schema/stats readers and three-target transactional achievement editor. |
@@ -153,23 +153,40 @@ uses the same wait before replacing files in the Steam folder.
   playtime) in `cloud/artifacts.rs` and `cloud/playtime.rs`. `rclone.exe` (in
   `ExternalTools/Rclone/`) is the sole transport layer, isolated via
   `--config AetherData/cloud/rclone/rclone.conf`.
-- **Lock hierarchy (never invert).** Inter-process OS file lock
+- **3-tier save path discovery (`cloud/save_paths.rs`).** Each game resolves
+  save locations in strict priority order: (1) explicit user-configured folders
+  (`custom_save_paths` in `cloud_sync_state.json`), (2) Ludusavi / PCGamingWiki
+  lookup (`ludusavi find --steam-id`), and (3) Steam Cloud UFS rules from
+  `<Steam>/appcache/appinfo.vdf` (`steam/appinfo.rs` `ufs.savefiles` and
+  `ufs.rootoverrides`) plus `<Steam>/userdata/<accountId>/<appId>/remote/`.
+  Tiers 1 and 3 are emitted as `customGames` (`AetherApp_<app_id>`) in
+  `ludusavi/config.yaml` so they share zip archiving, conflict hashing, and
+  multi-PC redirect translation.
+- **Lock hierarchy (never invert).** Runtime guards (`evaluate_sync_guards`,
+  such as `STEAM_RUNNING`) are checked before acquiring locks so blocked
+  operations fail immediately. Lock order is inter-process OS file lock
   (`AetherData/state/cloud_sync.lock`) → `CLOUD_CONFIG_LOCK` →
   `PLAYTIME_GLOBAL_LOCK` → `core::game_mutations::acquire`. No synchronous
   mutex is held across `.await`.
 - **Multi-PC safety and conflict handling.** Each save upload stores origin
-  metadata (`saves/.aether_meta/<app_id>.json`). Restores synthesize Ludusavi
-  path redirects (`cloud/redirects.rs`) for differing user profiles, Steam
-  roots or account IDs, and capture a rotating pre-restore safety snapshot
-  (last 3 per game in `AetherData/cloud/safety/`). Divergent remote hashes
-  pause with a conflict surfaced by `CloudConflictModal` (`KeepLocal` vs
-  `UseRemote`) instead of overwriting silently.
-- **Settings and UI.** Opt-out inclusion toggles (`cloud_include_saves`,
-  `cloud_include_achievements`, `cloud_include_playtime`,
-  `cloud_include_lua_manifests`) and `cloud_auto_sync_on_exit` live in
-  `AppSettings` and are configured in `BackupView.tsx`; per-game
-  sync, safety backup restore and Steam-close confirmation flow through
-  `useCloudSaves.ts` and `LibraryGameActionsModal.tsx`.
+  metadata (`saves/.aether_meta/<app_id>.json`, including `saveSource` and
+  `customSavePaths` for custom/UFS games). Restores synthesize Ludusavi path
+  redirects (`cloud/redirects.rs`) and `customGames` entries for differing user
+  profiles, Steam roots or account IDs, download Aether app artifacts in a
+  single `rclone copy` per app with live progress and cancellation support, and
+  capture a rotating pre-restore safety snapshot (last 3 per game in
+  `AetherData/cloud/safety/`). Divergent remote hashes pause with a conflict
+  surfaced by `CloudConflictModal` (`KeepLocal` vs `UseRemote`) instead of
+  overwriting silently.
+- **Settings and UI.** `BackupView.tsx` is the single Cloud Saves control
+  center: collapsible setup/provider panel, sync scope selector
+  (`cloud_include_saves`, `cloud_include_achievements`, `cloud_include_playtime`,
+  `cloud_include_lua_manifests`), managed games catalog
+  (`cloud_list_backup_games`), per-game Backup/Restore with `scopeOverride`,
+  native custom save path picker (`cloud_pick_save_folder`,
+  `cloud_set_custom_save_paths`), safety snapshot restore, conflict resolution
+  (`CloudConflictModal`), and Steam-close confirmation
+  (`SteamCloseConfirmModal`) via `useCloudSaves.ts`.
 
 ### Per-game mutations
 
