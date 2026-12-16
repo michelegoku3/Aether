@@ -21,7 +21,9 @@ import {
   type CloudStatusSnapshot,
   type CloudSyncBatchProgress,
   type CloudSyncScopeOverride,
+  type CloudSyncStatus,
   type CloudTransferProgress,
+  type RemoteAppStatus,
   type SafetyBackupInfo,
   type SavePathSource,
 } from '../types/cloud';
@@ -117,6 +119,43 @@ function formatTimestamp(epochSecs: number | null): string {
   return new Date(epochSecs * 1000).toLocaleString();
 }
 
+function formatRelativeTime(epochSecs: number | null): string {
+  if (!epochSecs) return 'Unknown time';
+  const deltaSecs = Math.max(0, Math.floor(Date.now() / 1000) - epochSecs);
+  if (deltaSecs < 60) return 'just now';
+  if (deltaSecs < 3600) return `${Math.floor(deltaSecs / 60)}m ago`;
+  if (deltaSecs < 86400) return `${Math.floor(deltaSecs / 3600)}h ago`;
+  if (deltaSecs < 86400 * 30) return `${Math.floor(deltaSecs / 86400)}d ago`;
+  return new Date(epochSecs * 1000).toLocaleDateString();
+}
+
+function cloudStatusPillMeta(status: CloudSyncStatus): { label: string; className: string } | null {
+  switch (status) {
+    case 'upToDate':
+      return { label: 'Up to date', className: 'backup-status-pill backup-status-pill--upToDate' };
+    case 'cloudNewer':
+      return { label: 'Cloud newer ↓', className: 'backup-status-pill backup-status-pill--cloudNewer' };
+    case 'localOnly':
+      return { label: 'Local only ↑', className: 'backup-status-pill backup-status-pill--localOnly' };
+    case 'conflict':
+      return { label: 'Conflict !', className: 'backup-status-pill backup-status-pill--conflict' };
+    default:
+      return null;
+  }
+}
+
+function formatRemoteMetaSubtitle(remote: RemoteAppStatus): string | null {
+  if (!remote.remoteUpdatedAt) return null;
+  const parts: string[] = [];
+  const host = remote.remoteMachineName?.trim() || remote.remoteMachineId?.trim();
+  if (host) parts.push(host);
+  parts.push(formatRelativeTime(remote.remoteUpdatedAt));
+  if (typeof remote.remoteTotalBytes === 'number' && Number.isFinite(remote.remoteTotalBytes)) {
+    parts.push(formatKilobytes(remote.remoteTotalBytes));
+  }
+  return parts.join(' · ');
+}
+
 export const BackupView = memo(function BackupView({ onSettingsUpdated }: BackupViewProps) {
   const [status, setStatus] = useState<CloudStatusSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -124,6 +163,10 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const [loadingGames, setLoadingGames] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [gamesFilter, setGamesFilter] = useState<GamesFilter>('all');
+  const [hideWithoutSaves, setHideWithoutSaves] = useState(false);
+  const [driveAdvancedExpanded, setDriveAdvancedExpanded] = useState(false);
+  const [openMenuAppId, setOpenMenuAppId] = useState<number | null>(null);
+  const autoCheckedCloudRef = useRef(false);
 
   const [setupExpanded, setSetupExpanded] = useState(true);
   const userToggledSetupRef = useRef(false);
@@ -472,6 +515,12 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     await refreshAll();
   };
 
+  const handleGameSmartSync = async (entry: BackupGameEntry) => {
+    setCancellingSync(false);
+    await cloud.smartSyncGame(entry.appId, { scopeOverride: activeScope });
+    await refreshAll();
+  };
+
   const openPathsModal = (entry: BackupGameEntry) => {
     setPathsModalGame(entry);
     setDraftCustomPaths([...entry.customSavePaths]);
@@ -585,6 +634,32 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const anySyncBusy = syncingAll || cloud.busy;
   const activeTransfer = transferProgress ?? cloud.progress;
 
+  useEffect(() => {
+    if (!cloudReady || autoCheckedCloudRef.current) return;
+    autoCheckedCloudRef.current = true;
+    void cloud.refreshRemoteStatus();
+  }, [cloudReady, cloud.refreshRemoteStatus]);
+
+  useEffect(() => {
+    if (openMenuAppId === null) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.backup-overflow-wrap')) return;
+      setOpenMenuAppId(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenuAppId(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuAppId]);
+
   const testDisabledTitle = !toolsReady
     ? 'Install Ludusavi and rclone first'
     : !configuredProvider
@@ -604,13 +679,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return games.filter((g) => {
+      if (hideWithoutSaves && g.saveSource === 'none') return false;
       if (gamesFilter === 'withSaves' && g.saveSource === 'none') return false;
       if (gamesFilter === 'noSaves' && g.saveSource !== 'none') return false;
       if (gamesFilter === 'conflicts' && !g.pendingConflict) return false;
       if (!q) return true;
       return g.name.toLowerCase().includes(q) || String(g.appId).includes(q);
     });
-  }, [games, gamesFilter, searchQuery]);
+  }, [games, gamesFilter, hideWithoutSaves, searchQuery]);
 
   const conflictGameName = useMemo(() => {
     if (!cloud.conflict) return undefined;
@@ -639,6 +715,28 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               </span>
             </div>
             <div className="backup-topbar-actions">
+              {cloudReady && (
+                <>
+                  <label className="backup-topbar-toggle" title="Automatically back up saves when a managed game exits">
+                    <input
+                      type="checkbox"
+                      aria-label="Auto-sync on exit"
+                      checked={cloudAutoSyncOnExit}
+                      disabled={savingSetting}
+                      onChange={(e) => void persistCloudPatch({ cloud_auto_sync_on_exit: e.target.checked })}
+                    />
+                    <span>Auto-sync</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="action-btn"
+                    disabled={testing || authorizing || anySyncBusy}
+                    onClick={() => void handleTestConnection()}
+                  >
+                    {testing ? 'Testing...' : 'Test'}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="action-btn"
@@ -667,7 +765,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                   setSetupExpanded((prev) => !prev);
                 }}
               >
-                {setupExpanded ? 'Hide setup' : 'Setup'}
+                {setupExpanded ? 'Hide setup' : 'Configure'}
               </button>
             </div>
           </div>
@@ -799,32 +897,44 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                 </div>
 
                 {selectedProvider === 'drive' && (
-                  <>
-                    <p style={{ fontSize: '0.85rem', opacity: 0.8, margin: '4px 0' }}>
-                      Optional: rclone&apos;s shared Google OAuth client is rate-limited. Provide your own OAuth
-                      credentials for reliable access —{' '}
-                      <a href={GOOGLE_DRIVE_CLIENT_ID_DOC_URL} target="_blank" rel="noreferrer">
-                        how to create a Google Drive Client ID
-                      </a>
-                      .
-                    </p>
-                    <input
-                      type="text"
-                      aria-label="Google Drive Client ID"
-                      className="settings-input"
-                      value={driveClientId}
-                      onChange={(e) => setDriveClientId(e.target.value)}
-                      placeholder="Client ID (optional)"
-                    />
-                    <input
-                      type="password"
-                      aria-label="Google Drive Client Secret"
-                      className="settings-input"
-                      value={driveClientSecret}
-                      onChange={(e) => setDriveClientSecret(e.target.value)}
-                      placeholder="Client Secret (optional)"
-                    />
-                  </>
+                  <div className="backup-advanced-oauth">
+                    <button
+                      type="button"
+                      className="backup-advanced-toggle"
+                      aria-expanded={driveAdvancedExpanded}
+                      onClick={() => setDriveAdvancedExpanded((prev) => !prev)}
+                    >
+                      {driveAdvancedExpanded ? '▾' : '▸'} Advanced: Custom OAuth Client ID / Secret
+                    </button>
+                    {driveAdvancedExpanded && (
+                      <div className="backup-advanced-oauth-fields">
+                        <p className="backup-advanced-oauth-hint">
+                          Optional: override Aether&apos;s built-in Google Drive OAuth client with your own Desktop
+                          OAuth credentials —{' '}
+                          <a href={GOOGLE_DRIVE_CLIENT_ID_DOC_URL} target="_blank" rel="noreferrer">
+                            how to create a Google Drive Client ID
+                          </a>
+                          .
+                        </p>
+                        <input
+                          type="text"
+                          aria-label="Google Drive Client ID"
+                          className="settings-input"
+                          value={driveClientId}
+                          onChange={(e) => setDriveClientId(e.target.value)}
+                          placeholder="Client ID (optional)"
+                        />
+                        <input
+                          type="password"
+                          aria-label="Google Drive Client Secret"
+                          className="settings-input"
+                          value={driveClientSecret}
+                          onChange={(e) => setDriveClientSecret(e.target.value)}
+                          placeholder="Client Secret (optional)"
+                        />
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {selectedProvider === 's3' && (
@@ -928,7 +1038,13 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                     title={!toolsReady ? 'Install Ludusavi and rclone first' : undefined}
                     onClick={() => void handleConnectProvider()}
                   >
-                    {authorizing ? (isOAuth ? 'Authorizing...' : 'Connecting...') : 'Connect'}
+                    {authorizing
+                      ? isOAuth
+                        ? 'Authorizing...'
+                        : 'Connecting...'
+                      : selectedProvider === 'drive'
+                        ? 'Connect Google Drive'
+                        : 'Connect'}
                   </button>
                   {authorizing && isOAuth && (
                     <button type="button" className="action-btn" onClick={() => void handleCancelAuth()}>
@@ -1001,9 +1117,20 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         <div className="settings-group">
           <div className="backup-games-header">
             <label className="settings-label">Managed Games ({filteredGames.length})</label>
-            <button type="button" className="action-btn" disabled={loadingGames} onClick={() => void refreshGames()}>
-              {loadingGames ? 'Refreshing...' : 'Refresh'}
-            </button>
+            <div className="backup-games-header-actions">
+              <button
+                type="button"
+                className="action-btn"
+                disabled={cloud.checkingCloud || anySyncBusy || !cloudReady}
+                title={testDisabledTitle}
+                onClick={() => void cloud.refreshRemoteStatus()}
+              >
+                {cloud.checkingCloud ? 'Checking...' : 'Check cloud'}
+              </button>
+              <button type="button" className="action-btn" disabled={loadingGames} onClick={() => void refreshGames()}>
+                {loadingGames ? 'Refreshing...' : 'Refresh'}
+              </button>
+            </div>
           </div>
 
           <div className="backup-games-toolbar">
@@ -1015,6 +1142,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
+            <label className="backup-hide-nosaves">
+              <input
+                type="checkbox"
+                checked={hideWithoutSaves}
+                onChange={(e) => setHideWithoutSaves(e.target.checked)}
+              />
+              <span>Hide games without saves</span>
+            </label>
             <div className="backup-filter-tabs" role="tablist" aria-label="Filter backup games">
               {(
                 [
@@ -1048,8 +1183,24 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
             <div className="backup-games-list">
               {filteredGames.map((entry) => {
                 const badge = saveSourceMeta(entry.saveSource);
+                const remoteStatus = cloud.remoteStatusByApp[entry.appId];
+                const effectiveStatus: CloudSyncStatus = entry.pendingConflict
+                  ? 'conflict'
+                  : (remoteStatus?.status ?? 'unknown');
+                const statusPill = cloudStatusPillMeta(effectiveStatus);
+                const remoteSubtitle = remoteStatus ? formatRemoteMetaSubtitle(remoteStatus) : null;
                 const isRowBusy = cloud.activeAppId === entry.appId;
+                const isMenuOpen = openMenuAppId === entry.appId;
                 const pathsTooltip = entry.resolvedPaths.length > 0 ? entry.resolvedPaths.join('\n') : undefined;
+
+                const primaryLabel = isRowBusy
+                  ? 'Working...'
+                  : effectiveStatus === 'cloudNewer'
+                    ? 'Restore ↓'
+                    : effectiveStatus === 'localOnly'
+                      ? 'Backup ↑'
+                      : 'Sync';
+
                 return (
                   <div className="backup-game-row" key={entry.appId}>
                     <div className="backup-game-info">
@@ -1059,16 +1210,24 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                         <span className={badge.className} title={pathsTooltip}>
                           {badge.label}
                         </span>
-                        {entry.pendingConflict && (
-                          <span className="backup-source-badge backup-source-badge--conflict">Conflict</span>
-                        )}
+                        {statusPill && <span className={statusPill.className}>{statusPill.label}</span>}
                       </div>
                       <div className="backup-game-meta">
-                        <span>
-                          {entry.lastSyncedAt
-                            ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
-                            : 'Never synced'}
-                        </span>
+                        {remoteSubtitle ? (
+                          <span
+                            title={
+                              remoteStatus?.remoteUpdatedAt ? formatTimestamp(remoteStatus.remoteUpdatedAt) : undefined
+                            }
+                          >
+                            {remoteSubtitle}
+                          </span>
+                        ) : (
+                          <span>
+                            {entry.lastSyncedAt
+                              ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
+                              : 'Never synced'}
+                          </span>
+                        )}
                         {entry.resolvedPaths.length > 0 && (
                           <span className="backup-game-path-preview" title={pathsTooltip}>
                             {entry.resolvedPaths[0]}
@@ -1079,52 +1238,91 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                     </div>
 
                     <div className="backup-game-actions">
-                      {entry.pendingConflict && (
+                      {entry.pendingConflict ? (
                         <button
                           type="button"
                           className="action-btn backup-btn-conflict"
                           disabled={anySyncBusy}
                           onClick={() => cloud.openConflict(entry.pendingConflict!)}
                         >
-                          Resolve Conflict
+                          Resolve !
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="action-btn backup-btn-primary"
+                          disabled={anySyncBusy || !cloudReady}
+                          title={testDisabledTitle}
+                          onClick={() => void handleGameSmartSync(entry)}
+                        >
+                          {primaryLabel}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="action-btn"
-                        disabled={anySyncBusy || !cloudReady}
-                        title={testDisabledTitle}
-                        onClick={() => void handleGameBackup(entry)}
-                      >
-                        {isRowBusy ? 'Working...' : 'Backup'}
-                      </button>
-                      <button
-                        type="button"
-                        className="action-btn"
-                        disabled={anySyncBusy || !cloudReady}
-                        title={testDisabledTitle}
-                        onClick={() => void handleGameRestore(entry)}
-                      >
-                        Restore
-                      </button>
-                      <button
-                        type="button"
-                        className="action-btn"
-                        disabled={anySyncBusy}
-                        title="Configure custom save folders"
-                        onClick={() => openPathsModal(entry)}
-                      >
-                        Paths
-                      </button>
-                      <button
-                        type="button"
-                        className="action-btn"
-                        disabled={anySyncBusy}
-                        title="View and restore local safety snapshots"
-                        onClick={() => void openSafetyModal(entry)}
-                      >
-                        Safety
-                      </button>
+                      <div className="backup-overflow-wrap">
+                        <button
+                          type="button"
+                          className="action-btn backup-overflow-trigger"
+                          aria-label={`More actions for ${entry.name}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          disabled={anySyncBusy}
+                          onClick={() => setOpenMenuAppId((prev) => (prev === entry.appId ? null : entry.appId))}
+                        >
+                          ⋯
+                        </button>
+                        {isMenuOpen && (
+                          <div className="backup-overflow-menu" role="menu">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="backup-overflow-item"
+                              disabled={anySyncBusy || !cloudReady}
+                              onClick={() => {
+                                setOpenMenuAppId(null);
+                                void handleGameBackup(entry);
+                              }}
+                            >
+                              Force Backup
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="backup-overflow-item"
+                              disabled={anySyncBusy || !cloudReady}
+                              onClick={() => {
+                                setOpenMenuAppId(null);
+                                void handleGameRestore(entry);
+                              }}
+                            >
+                              Force Restore
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="backup-overflow-item"
+                              disabled={anySyncBusy}
+                              onClick={() => {
+                                setOpenMenuAppId(null);
+                                openPathsModal(entry);
+                              }}
+                            >
+                              Save Paths
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="backup-overflow-item"
+                              disabled={anySyncBusy}
+                              onClick={() => {
+                                setOpenMenuAppId(null);
+                                void openSafetyModal(entry);
+                              }}
+                            >
+                              Safety Backups
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1298,6 +1496,16 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           onConfirm={() => {
             void cloud.confirmSteamClose().then(() => refreshAll());
           }}
+          secondaryAction={
+            cloud.pendingSteamClose.kind !== 'safety' && cloudIncludeSaves
+              ? {
+                  label: 'Restore saves only',
+                  onClick: () => {
+                    void cloud.confirmRestoreSavesOnly(activeScope).then(() => refreshAll());
+                  },
+                }
+              : null
+          }
           onCancel={cloud.cancelSteamClose}
         />
       )}
