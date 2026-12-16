@@ -26,6 +26,36 @@ pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Maximum number of state-machine iterations allowed during OAuth setup.
 const MAX_OAUTH_STEPS: usize = 12;
 
+/// Built-in Aether Google Drive Desktop OAuth credentials.
+///
+/// Injected at compile time via `AETHER_GDRIVE_CLIENT_ID` and
+/// `AETHER_GDRIVE_CLIENT_SECRET`, and overridable at runtime via
+/// `CloudProviderConfig::Drive`.
+fn builtin_drive_oauth_credentials() -> (Option<&'static str>, Option<&'static str>) {
+    let id = option_env!("AETHER_GDRIVE_CLIENT_ID").unwrap_or("").trim();
+    let secret = option_env!("AETHER_GDRIVE_CLIENT_SECRET")
+        .unwrap_or("")
+        .trim();
+    if id.is_empty() || secret.is_empty() {
+        (None, None)
+    } else {
+        (Some(id), Some(secret))
+    }
+}
+
+fn resolve_drive_oauth_credentials(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let user_id = client_id.map(str::trim).filter(|s| !s.is_empty());
+    let user_secret = client_secret.map(str::trim).filter(|s| !s.is_empty());
+    if user_id.is_some() || user_secret.is_some() {
+        return (user_id.map(str::to_string), user_secret.map(str::to_string));
+    }
+    let (def_id, def_secret) = builtin_drive_oauth_credentials();
+    (def_id.map(str::to_string), def_secret.map(str::to_string))
+}
+
 /// Global handle for cancelling an in-flight interactive OAuth child process.
 static ACTIVE_OAUTH_CHILD: Lazy<Mutex<Option<ActiveOAuthProcess>>> = Lazy::new(|| Mutex::new(None));
 static OAUTH_CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -137,7 +167,7 @@ pub fn sanitize_rclone_output(input: &str) -> String {
     });
     static QUERY_SECRET_RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(
-            r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|client_secret|secret_access_key|pass|password)=)[^\s&"']+"#,
+            r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|client_secret|secret_access_key|pass|password)=)(?:"[^"]*"|'[^']*'|[^\s&"']+)"#,
         )
         .expect("valid regex")
     });
@@ -435,6 +465,16 @@ fn format_oauth_error_detail(provider_id: &str, clean_err: String) -> String {
             "{clean_err} — The signed-in Microsoft account's OneDrive drive is unavailable or not provisioned (for example, an inactive work/school account). Sign out of that account in your browser or open onedrive.live.com once, then try Connect again."
         );
     }
+    if provider_id == "drive" {
+        let lower = clean_err.to_ascii_lowercase();
+        if lower.contains("rate_limit_exceeded")
+            || (lower.contains("403") && lower.contains("rate"))
+        {
+            return format!(
+                "{clean_err} — Google Drive OAuth rate limit exceeded. Wait a moment and retry, or supply your own Google Cloud Desktop OAuth Client ID and Secret under Advanced OAuth settings."
+            );
+        }
+    }
     clean_err
 }
 
@@ -493,18 +533,14 @@ fn build_oauth_create_args(remote_name: &str, cfg: &CloudProviderConfig) -> Vec<
         client_secret,
     } = cfg
     {
-        if let Some(id) = client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        // Restrict Google Drive access to files and folders created by Aether.
+        args.push("scope=drive.file".to_string());
+        let (resolved_id, resolved_secret) =
+            resolve_drive_oauth_credentials(client_id.as_deref(), client_secret.as_deref());
+        if let Some(id) = resolved_id {
             args.push(format!("client_id={id}"));
         }
-        if let Some(secret) = client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(secret) = resolved_secret {
             args.push(format!("client_secret={secret}"));
         }
     }
@@ -659,7 +695,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
                         );
                         return Err(CloudError::AuthExpired(detail));
                     }
-                    let detail = if !output.stderr.trim().is_empty() {
+                    let raw_detail = if !output.stderr.trim().is_empty() {
                         sanitize_rclone_output(output.stderr.trim())
                     } else if !output.stdout.trim().is_empty() {
                         sanitize_rclone_output(output.stdout.trim())
@@ -669,6 +705,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
                             output.status_code
                         )
                     };
+                    let detail = format_oauth_error_detail(provider_id, raw_detail);
                     crate::desk_log_warn!(
                         "cloud",
                         "OAuth step {} failed for '{provider_id}': {detail}",
@@ -1698,5 +1735,63 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, CloudError::Cancelled);
         reset_sync_cancel();
+    }
+
+    #[test]
+    fn drive_oauth_always_sets_drive_file_scope_and_uses_builtin_credentials_when_present() {
+        let omitted = CloudProviderConfig::Drive {
+            client_id: None,
+            client_secret: None,
+        };
+        let args = build_oauth_create_args("aether-cloud", &omitted);
+        assert!(args.contains(&"scope=drive.file".to_string()));
+        let (def_id, def_secret) = builtin_drive_oauth_credentials();
+        if let (Some(id), Some(secret)) = (def_id, def_secret) {
+            assert!(args.contains(&format!("client_id={id}")));
+            assert!(args.contains(&format!("client_secret={secret}")));
+        } else {
+            assert!(!args.iter().any(|a| a.starts_with("client_id=")));
+            assert!(!args.iter().any(|a| a.starts_with("client_secret=")));
+        }
+
+        let whitespace = CloudProviderConfig::Drive {
+            client_id: Some("   ".to_string()),
+            client_secret: Some("\t".to_string()),
+        };
+        let ws_args = build_oauth_create_args("aether-cloud", &whitespace);
+        assert_eq!(args, ws_args);
+    }
+
+    #[test]
+    fn drive_oauth_user_credentials_override_builtin_defaults() {
+        let custom = CloudProviderConfig::Drive {
+            client_id: Some(" custom-id ".to_string()),
+            client_secret: Some(" custom-secret ".to_string()),
+        };
+        let args = build_oauth_create_args("aether-cloud", &custom);
+        assert!(args.contains(&"scope=drive.file".to_string()));
+        assert!(args.contains(&"client_id=custom-id".to_string()));
+        assert!(args.contains(&"client_secret=custom-secret".to_string()));
+    }
+
+    #[test]
+    fn sanitize_rclone_output_scrubs_cli_client_secret_and_formats_drive_rate_limit() {
+        let raw = r#"rclone config create aether-cloud drive scope=drive.file client_id=abc client_secret=GOCSPX-secret-12345 --non-interactive"#;
+        let clean = sanitize_rclone_output(raw);
+        assert!(!clean.contains("GOCSPX-secret-12345"));
+        assert!(clean.contains("client_secret=[REDACTED]"));
+        assert!(clean.contains("client_id=abc"));
+
+        let quoted = r#"args: client_secret="GOCSPX-quoted-999""#;
+        let clean_quoted = sanitize_rclone_output(quoted);
+        assert!(!clean_quoted.contains("GOCSPX-quoted-999"));
+        assert!(clean_quoted.contains("client_secret=[REDACTED]"));
+
+        let hint = format_oauth_error_detail(
+            "drive",
+            "googleapi: Error 403: Rate Limit Exceeded, rate_limit_exceeded".to_string(),
+        );
+        assert!(hint.contains("rate_limit_exceeded"));
+        assert!(hint.contains("Advanced OAuth"));
     }
 }
