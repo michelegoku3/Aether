@@ -1806,6 +1806,137 @@ pub async fn cloud_pick_save_folder(app: tauri::AppHandle) -> Result<Option<Stri
     }
 }
 
+/// Strips trailing glob segments (`*`, `?`) from a resolved save path/pattern so
+/// it can be mapped to a concrete directory on disk.
+fn strip_glob_segments(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in normalized.split('/') {
+        if segment.contains('*') || segment.contains('?') {
+            break;
+        }
+        kept.push(segment);
+    }
+    let joined = kept.join("/");
+    let clean = joined.trim_end_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    // Preserve Windows drive root (e.g. "C:" -> "C:/").
+    let final_str = if clean.len() == 2 && clean.ends_with(':') {
+        format!("{clean}/")
+    } else {
+        clean.to_string()
+    };
+    Some(PathBuf::from(final_str))
+}
+
+/// Picks the best existing directory to open for a game's resolved save paths:
+/// first existing directory (or parent of an existing file), falling back to the
+/// nearest existing ancestor of the first resolved path.
+fn pick_openable_save_folder(paths: &[String]) -> Option<PathBuf> {
+    let mut first_candidate: Option<PathBuf> = None;
+
+    for raw in paths {
+        let Some(candidate) = strip_glob_segments(raw) else {
+            continue;
+        };
+        if first_candidate.is_none() {
+            first_candidate = Some(candidate.clone());
+        }
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        if candidate.is_file() {
+            if let Some(parent) = candidate.parent() {
+                if parent.is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+    }
+
+    if let Some(first) = first_candidate {
+        for ancestor in first.ancestors() {
+            if ancestor.is_dir() {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    None
+}
+
+fn open_save_folder_in_explorer(folder: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .arg(folder)
+            .creation_flags(crate::cloud::runner::CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open save folder: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(folder)
+            .spawn()
+            .map_err(|e| format!("Failed to open save folder: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(folder)
+            .spawn()
+            .map_err(|e| format!("Failed to open save folder: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Opens the resolved local save folder for `app_id` in the OS file manager.
+#[tauri::command]
+pub async fn cloud_open_save_folder(app: tauri::AppHandle, app_id: u32) -> Result<(), String> {
+    if app_id == 0 {
+        return Err("Valid Steam AppID is required.".to_string());
+    }
+    let steam_root = PathBuf::from(command_steam_path(&app)?);
+    let state_dir = LocalAppPaths::state_dir();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let sync_state = load_or_init_state(&state_dir).unwrap_or_default();
+        let app_state = sync_state.apps.get(&app_id);
+        let custom_paths = app_state
+            .map(|s| s.custom_save_paths.clone())
+            .unwrap_or_default();
+        let cached_ludusavi = app_state.and_then(|s| s.ludusavi_game_name.as_deref());
+        let ufs_cfg = read_app_ufs_config(&steam_root, app_id);
+        let install_proj = SteamLibraryScanner::new(&steam_root).install_projection();
+        let account_str = resolve_active_account_id(&steam_root).map(|id| id.to_string());
+        let path_env = WindowsPathEnv::from_system(
+            &steam_root,
+            account_str,
+            resolve_game_install_dir(&install_proj, app_id),
+        );
+        let target = resolve_save_target_fast(
+            app_id,
+            &custom_paths,
+            cached_ludusavi,
+            ufs_cfg.as_ref(),
+            &path_env,
+        );
+        let folder = pick_openable_save_folder(&target.custom_files)
+            .ok_or_else(|| format!("No local save folder found for App {app_id}."))?;
+        open_save_folder_in_explorer(&folder)
+    })
+    .await
+    .map_err(|e| format!("Failed to open save folder: {e}"))?
+}
+
 #[tauri::command]
 pub fn cloud_list_safety_backups(app_id: u32) -> Result<Vec<SafetyBackupInfo>, String> {
     if app_id == 0 {
@@ -2734,5 +2865,37 @@ mod tests {
             select_safety_restore_game_name(&["Portal 2".to_string()], None).as_deref(),
             Some("Portal 2")
         );
+    }
+
+    #[test]
+    fn pick_openable_save_folder_prefers_existing_dir_handles_globs_and_falls_back_to_ancestor() {
+        let tmp = TempDir::new().unwrap();
+        let existing_dir = tmp.path().join("Studio").join("Game");
+        fs::create_dir_all(&existing_dir).unwrap();
+        let save_file = existing_dir.join("slot0.sav");
+        fs::write(&save_file, b"save").unwrap();
+
+        let missing_dir = tmp.path().join("Studio").join("NotCreatedYet").join("Deep");
+
+        // Picks first existing directory even when an earlier entry does not exist yet.
+        let picked = pick_openable_save_folder(&[
+            missing_dir.to_string_lossy().to_string(),
+            format!("{}/**/*.sav", existing_dir.to_string_lossy()),
+        ]);
+        assert_eq!(picked.as_deref(), Some(existing_dir.as_path()));
+
+        // File path resolves to its parent directory.
+        let from_file = pick_openable_save_folder(&[save_file.to_string_lossy().to_string()]);
+        assert_eq!(from_file.as_deref(), Some(existing_dir.as_path()));
+
+        // Missing path falls back to the nearest existing ancestor.
+        let fallback = pick_openable_save_folder(&[missing_dir.to_string_lossy().to_string()]);
+        assert_eq!(
+            fallback.as_deref(),
+            Some(tmp.path().join("Studio").as_path())
+        );
+
+        // Empty list returns None.
+        assert_eq!(pick_openable_save_folder(&[]), None);
     }
 }

@@ -80,6 +80,10 @@ export function cloudPickSaveFolder(): Promise<string | null> {
   return invoke<string | null>('cloud_pick_save_folder');
 }
 
+export function cloudOpenSaveFolder(appId: number): Promise<void> {
+  return invoke<void>('cloud_open_save_folder', { appId });
+}
+
 export function cloudListSafetyBackups(appId: number): Promise<SafetyBackupInfo[]> {
   return invoke<SafetyBackupInfo[]>('cloud_list_safety_backups', { appId });
 }

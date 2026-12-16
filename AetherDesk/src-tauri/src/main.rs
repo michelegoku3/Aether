@@ -347,6 +347,7 @@ fn main() {
             commands::cloud::cloud_list_backup_games,
             commands::cloud::cloud_set_custom_save_paths,
             commands::cloud::cloud_pick_save_folder,
+            commands::cloud::cloud_open_save_folder,
             commands::cloud::cloud_list_safety_backups,
             commands::cloud::cloud_restore_safety_backup,
             commands::window::force_close_window,

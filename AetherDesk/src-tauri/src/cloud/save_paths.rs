@@ -2,13 +2,13 @@
 //!
 //! Resolution order for any Steam AppID:
 //! 1. **Custom** — user-configured override folders (`custom_save_paths`), which
-//!    always take precedence as an explicit last resort.
-//! 2. **Ludusavi** — PCGamingWiki manifest match via `ludusavi find --steam-id`.
-//! 3. **SteamUfs** — automatic fallback from Steam's `appcache/appinfo.vdf`
-//!    (`ufs.savefiles` + `ufs.rootoverrides`) and `<Steam>/userdata/<acc>/<id>/remote/`.
+//!    always take precedence as an explicit override.
+//! 2. **SteamUfs** — Steam's `appcache/appinfo.vdf` (`ufs.savefiles` +
+//!    `ufs.rootoverrides`) and `<Steam>/userdata/<acc>/<id>/remote/`.
+//! 3. **Ludusavi** — PCGamingWiki manifest fallback via `ludusavi find --steam-id`.
 //! 4. **None** — no save paths discovered; only Aether artifacts are synced.
 //!
-//! Tiers 1 and 3 are injected into `ludusavi/config.yaml` as `customGames`
+//! Tiers 1 and 2 are injected into `ludusavi/config.yaml` as `customGames`
 //! (`AetherApp_<app_id>`) so they inherit zip archiving, conflict hashing, and
 //! multi-PC redirect translation.
 
@@ -298,7 +298,7 @@ pub fn resolve_ufs_windows_paths(
 }
 
 /// Resolves the save target for `app_id` using the full 3-tier strategy:
-/// `Custom` > `Ludusavi` (invoking `ludusavi_finder`) > `SteamUfs` > `None`.
+/// `Custom` > `SteamUfs` > `Ludusavi` (invoking `ludusavi_finder`) > `None`.
 pub fn resolve_save_target_with_finder<F>(
     app_id: u32,
     custom_save_paths: &[String],
@@ -318,6 +318,15 @@ where
         });
     }
 
+    let ufs_paths = resolve_ufs_windows_paths(app_id, ufs, env);
+    if !ufs_paths.is_empty() {
+        return Ok(ResolvedSaveTarget {
+            source: SavePathSource::SteamUfs,
+            game_name: Some(synthetic_custom_game_name(app_id)),
+            custom_files: ufs_paths,
+        });
+    }
+
     if let Some(game_name) = ludusavi_finder(app_id)? {
         let trimmed = game_name.trim();
         if !trimmed.is_empty() {
@@ -329,15 +338,6 @@ where
         }
     }
 
-    let ufs_paths = resolve_ufs_windows_paths(app_id, ufs, env);
-    if !ufs_paths.is_empty() {
-        return Ok(ResolvedSaveTarget {
-            source: SavePathSource::SteamUfs,
-            game_name: Some(synthetic_custom_game_name(app_id)),
-            custom_files: ufs_paths,
-        });
-    }
-
     Ok(ResolvedSaveTarget {
         source: SavePathSource::None,
         game_name: None,
@@ -346,7 +346,8 @@ where
 }
 
 /// Fast, non-blocking 3-tier preview used when rendering the Backup games list
-/// without spawning `ludusavi.exe` per game.
+/// without spawning `ludusavi.exe` per game:
+/// `Custom` > `SteamUfs` > `Ludusavi` (cached) > `None`.
 pub fn resolve_save_target_fast(
     app_id: u32,
     custom_save_paths: &[String],
@@ -363,6 +364,15 @@ pub fn resolve_save_target_fast(
         };
     }
 
+    let ufs_paths = resolve_ufs_windows_paths(app_id, ufs, env);
+    if !ufs_paths.is_empty() {
+        return ResolvedSaveTarget {
+            source: SavePathSource::SteamUfs,
+            game_name: Some(synthetic_custom_game_name(app_id)),
+            custom_files: ufs_paths,
+        };
+    }
+
     if let Some(name) = cached_ludusavi_name
         .map(str::trim)
         .filter(|s| !s.is_empty() && !is_synthetic_custom_game_name(s))
@@ -371,15 +381,6 @@ pub fn resolve_save_target_fast(
             source: SavePathSource::Ludusavi,
             game_name: Some(name.to_string()),
             custom_files: Vec::new(),
-        };
-    }
-
-    let ufs_paths = resolve_ufs_windows_paths(app_id, ufs, env);
-    if !ufs_paths.is_empty() {
-        return ResolvedSaveTarget {
-            source: SavePathSource::SteamUfs,
-            game_name: Some(synthetic_custom_game_name(app_id)),
-            custom_files: ufs_paths,
         };
     }
 
@@ -582,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn resolver_enforces_priority_custom_over_ludusavi_over_ufs_over_none() {
+    fn resolver_enforces_priority_custom_over_ufs_over_ludusavi_over_none() {
         let env = test_env("C:/Steam", None);
         let ufs = AppUfsConfig {
             savefiles: vec![UfsSaveFileRule {
@@ -595,7 +596,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Tier 1: Custom wins even if Ludusavi would match.
+        // Tier 1: Custom wins even if SteamUfs and Ludusavi would match.
         let mut finder_called = false;
         let t1 = resolve_save_target_with_finder(
             3618390,
@@ -613,29 +614,54 @@ mod tests {
         assert_eq!(t1.game_name.as_deref(), Some("AetherApp_3618390"));
         assert_eq!(t1.custom_files, vec!["C:/Custom/Saves"]);
 
-        // Tier 2: Ludusavi wins over SteamUfs when no custom path.
+        // Tier 2: SteamUfs wins over Ludusavi when no custom path (finder not invoked).
+        let mut finder_called_ufs = false;
         let t2 = resolve_save_target_with_finder(3618390, &[], Some(&ufs), &env, |_| {
+            finder_called_ufs = true;
             Ok(Some("Gamblers Table".to_string()))
         })
         .unwrap();
-        assert_eq!(t2.source, SavePathSource::Ludusavi);
-        assert_eq!(t2.game_name.as_deref(), Some("Gamblers Table"));
-        assert!(t2.custom_files.is_empty());
-
-        // Tier 3: SteamUfs wins when Ludusavi returns None.
-        let t3 =
-            resolve_save_target_with_finder(3618390, &[], Some(&ufs), &env, |_| Ok(None)).unwrap();
-        assert_eq!(t3.source, SavePathSource::SteamUfs);
-        assert_eq!(t3.game_name.as_deref(), Some("AetherApp_3618390"));
+        assert!(!finder_called_ufs);
+        assert_eq!(t2.source, SavePathSource::SteamUfs);
+        assert_eq!(t2.game_name.as_deref(), Some("AetherApp_3618390"));
         assert_eq!(
-            t3.custom_files,
+            t2.custom_files,
             vec!["C:/Users/Alice/AppData/LocalLow/Studio/Game"]
         );
+
+        // Tier 3: Ludusavi is used as fallback when no SteamUfs paths exist.
+        let t3 = resolve_save_target_with_finder(3618390, &[], None, &env, |_| {
+            Ok(Some("Gamblers Table".to_string()))
+        })
+        .unwrap();
+        assert_eq!(t3.source, SavePathSource::Ludusavi);
+        assert_eq!(t3.game_name.as_deref(), Some("Gamblers Table"));
+        assert!(t3.custom_files.is_empty());
 
         // Tier 4: None when nothing matches.
         let t4 = resolve_save_target_with_finder(3618390, &[], None, &env, |_| Ok(None)).unwrap();
         assert_eq!(t4.source, SavePathSource::None);
         assert_eq!(t4.game_name, None);
         assert!(t4.custom_files.is_empty());
+
+        // Fast preview also enforces Custom > SteamUfs > Ludusavi > None.
+        let f1 = resolve_save_target_fast(
+            3618390,
+            &[r"C:\Custom\Saves\".to_string()],
+            Some("Gamblers Table"),
+            Some(&ufs),
+            &env,
+        );
+        assert_eq!(f1.source, SavePathSource::Custom);
+
+        let f2 = resolve_save_target_fast(3618390, &[], Some("Gamblers Table"), Some(&ufs), &env);
+        assert_eq!(f2.source, SavePathSource::SteamUfs);
+
+        let f3 = resolve_save_target_fast(3618390, &[], Some("Gamblers Table"), None, &env);
+        assert_eq!(f3.source, SavePathSource::Ludusavi);
+        assert_eq!(f3.game_name.as_deref(), Some("Gamblers Table"));
+
+        let f4 = resolve_save_target_fast(3618390, &[], None, None, &env);
+        assert_eq!(f4.source, SavePathSource::None);
     }
 }

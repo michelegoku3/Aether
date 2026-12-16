@@ -926,6 +926,7 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("cloud_list_backup_games", &[]),
         ("cloud_set_custom_save_paths", &["appId", "paths"]),
         ("cloud_pick_save_folder", &[]),
+        ("cloud_open_save_folder", &["appId"]),
         ("cloud_list_safety_backups", &["appId"]),
         (
             "cloud_restore_safety_backup",
