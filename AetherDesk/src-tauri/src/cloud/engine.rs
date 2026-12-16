@@ -162,6 +162,17 @@ pub fn evaluate_sync_guards(
     Ok(())
 }
 
+/// Local save snapshot metadata passed into conflict detection.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalSaveSnapshot<'a> {
+    pub sha256: &'a str,
+    pub updated_at: u64,
+    pub machine_id: &'a str,
+    pub machine_name: Option<&'a str>,
+    pub file_count: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
+
 /// Detects whether remote saves have diverged from the last checkpoint synced
 /// by this machine.
 ///
@@ -171,13 +182,11 @@ pub fn evaluate_sync_guards(
 pub fn detect_save_conflict(
     app_id: u32,
     local_state: Option<&AppCloudState>,
-    local_sha256: &str,
-    local_updated_at: u64,
-    local_machine_id: &str,
+    local: &LocalSaveSnapshot<'_>,
     remote_meta: Option<&SaveMachineMeta>,
 ) -> Option<CloudConflictInfo> {
     let remote = remote_meta?;
-    if remote.content_sha256.is_empty() || remote.content_sha256 == local_sha256 {
+    if remote.content_sha256.is_empty() || remote.content_sha256 == local.sha256 {
         return None;
     }
 
@@ -188,12 +197,18 @@ pub fn detect_save_conflict(
 
     Some(CloudConflictInfo {
         app_id,
-        local_sha256: local_sha256.to_string(),
-        local_updated_at,
-        local_machine_id: local_machine_id.to_string(),
+        local_sha256: local.sha256.to_string(),
+        local_updated_at: local.updated_at,
+        local_machine_id: local.machine_id.to_string(),
         remote_sha256: remote.content_sha256.clone(),
         remote_updated_at: remote.updated_at,
         remote_machine_id: remote.machine_id.clone(),
+        local_machine_name: local.machine_name.map(str::to_string),
+        local_file_count: local.file_count,
+        local_total_bytes: local.total_bytes,
+        remote_machine_name: remote.machine_name.clone(),
+        remote_file_count: remote.file_count,
+        remote_total_bytes: remote.total_bytes,
     })
 }
 
@@ -320,23 +335,33 @@ pub fn dir_has_files(dir: &Path) -> bool {
     false
 }
 
-/// Computes a deterministic SHA-256 digest over all files inside `dir`
-/// (sorted by relative path).
-pub fn hash_directory_contents(dir: &Path) -> Result<String, CloudError> {
+/// Computes a deterministic SHA-256 digest, total file count, and total byte
+/// size over all files inside `dir` (sorted by relative path) in a single pass.
+pub fn summarize_directory_contents(dir: &Path) -> Result<(String, u64, u64), CloudError> {
     let mut files = Vec::new();
     collect_files_sorted(dir, dir, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut hasher = Sha256::new();
+    let mut file_count = 0u64;
+    let mut total_bytes = 0u64;
     for (rel, full_path) in files {
         hasher.update(rel.as_bytes());
         hasher.update([0u8]);
         let bytes = fs::read(&full_path)
             .map_err(|e| CloudError::Io(format!("read {}: {e}", full_path.display())))?;
+        file_count += 1;
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
         hasher.update(bytes.len().to_le_bytes());
         hasher.update(&bytes);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok((format!("{:x}", hasher.finalize()), file_count, total_bytes))
+}
+
+/// Computes a deterministic SHA-256 digest over all files inside `dir`
+/// (sorted by relative path).
+pub fn hash_directory_contents(dir: &Path) -> Result<String, CloudError> {
+    summarize_directory_contents(dir).map(|(sha, _, _)| sha)
 }
 
 fn collect_files_sorted(
@@ -469,21 +494,32 @@ mod tests {
             machine_id: "pc-b".to_string(),
             save_source: crate::cloud::types::SavePathSource::Ludusavi,
             custom_save_paths: Vec::new(),
+            machine_name: Some("LAPTOP-B".to_string()),
+            file_count: Some(5),
+            total_bytes: Some(4096),
         };
 
         // PC A modifies locally (sha3) and tries to push -> Conflict!
-        let conflict = detect_save_conflict(
-            620,
-            pc_a.apps.get(&620),
-            "sha3",
-            2500,
-            &pc_a.machine_id,
-            Some(&remote_from_b),
-        )
-        .expect("divergence must produce conflict");
+        let local_snap = LocalSaveSnapshot {
+            sha256: "sha3",
+            updated_at: 2500,
+            machine_id: &pc_a.machine_id,
+            machine_name: Some("DESKTOP-A"),
+            file_count: Some(3),
+            total_bytes: Some(2048),
+        };
+        let conflict =
+            detect_save_conflict(620, pc_a.apps.get(&620), &local_snap, Some(&remote_from_b))
+                .expect("divergence must produce conflict");
         assert_eq!(conflict.local_sha256, "sha3");
         assert_eq!(conflict.remote_sha256, "sha2");
         assert_eq!(conflict.remote_machine_id, "pc-b");
+        assert_eq!(conflict.local_machine_name.as_deref(), Some("DESKTOP-A"));
+        assert_eq!(conflict.local_file_count, Some(3));
+        assert_eq!(conflict.local_total_bytes, Some(2048));
+        assert_eq!(conflict.remote_machine_name.as_deref(), Some("LAPTOP-B"));
+        assert_eq!(conflict.remote_file_count, Some(5));
+        assert_eq!(conflict.remote_total_bytes, Some(4096));
 
         record_pending_conflict(&mut pc_a, conflict);
         save_state(tmp.path(), &pc_a).unwrap();
@@ -614,6 +650,9 @@ mod tests {
             custom_save_paths: vec![
                 "C:/Users/Roberto/AppData/LocalLow/Studio/Gamblers Table".to_string()
             ],
+            machine_name: None,
+            file_count: None,
+            total_bytes: None,
         };
 
         let custom_games = build_restore_custom_games(Some(&remote_meta));
@@ -641,5 +680,18 @@ mod tests {
         manifest_meta.custom_save_paths.clear();
         assert!(build_restore_custom_games(Some(&manifest_meta)).is_empty());
         assert!(build_restore_custom_games(None).is_empty());
+    }
+
+    #[test]
+    fn summarize_directory_contents_returns_exact_sha_count_and_bytes() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("slot1")).unwrap();
+        fs::write(tmp.path().join("slot1").join("a.sav"), b"hello").unwrap();
+        fs::write(tmp.path().join("b.sav"), b"world!").unwrap();
+
+        let (sha, file_count, total_bytes) = summarize_directory_contents(tmp.path()).unwrap();
+        assert_eq!(file_count, 2);
+        assert_eq!(total_bytes, 11);
+        assert_eq!(sha, hash_directory_contents(tmp.path()).unwrap());
     }
 }

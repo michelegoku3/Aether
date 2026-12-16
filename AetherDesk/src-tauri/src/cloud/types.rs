@@ -77,6 +77,12 @@ pub struct SaveMachineMeta {
     pub save_source: SavePathSource,
     #[serde(default)]
     pub custom_save_paths: Vec<String>,
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    #[serde(default)]
+    pub file_count: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
 }
 
 /// Local machine paths and active Steam account used to synthesize redirects
@@ -169,5 +175,8 @@ mod tests {
         assert_eq!(parsed.app_id, 3618390);
         assert_eq!(parsed.save_source, SavePathSource::None);
         assert!(parsed.custom_save_paths.is_empty());
+        assert_eq!(parsed.machine_name, None);
+        assert_eq!(parsed.file_count, None);
+        assert_eq!(parsed.total_bytes, None);
     }
 }

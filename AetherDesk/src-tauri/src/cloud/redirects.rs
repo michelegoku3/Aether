@@ -143,6 +143,9 @@ mod tests {
             machine_id: "pc-a".to_string(),
             save_source: crate::cloud::types::SavePathSource::Ludusavi,
             custom_save_paths: Vec::new(),
+            machine_name: None,
+            file_count: None,
+            total_bytes: None,
         }
     }
 

@@ -25,6 +25,18 @@ pub struct CloudConflictInfo {
     pub remote_sha256: String,
     pub remote_updated_at: u64,
     pub remote_machine_id: String,
+    #[serde(default)]
+    pub local_machine_name: Option<String>,
+    #[serde(default)]
+    pub local_file_count: Option<u64>,
+    #[serde(default)]
+    pub local_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub remote_machine_name: Option<String>,
+    #[serde(default)]
+    pub remote_file_count: Option<u64>,
+    #[serde(default)]
+    pub remote_total_bytes: Option<u64>,
 }
 
 /// Persisted sync checkpoint for a single Steam AppID.
@@ -63,6 +75,17 @@ pub struct CloudSyncState {
 
 fn default_version() -> u32 {
     CLOUD_SYNC_STATE_VERSION
+}
+
+/// Returns a human-readable label for the current machine (`COMPUTERNAME` or
+/// `HOSTNAME`), falling back to `"This PC"` when unavailable.
+pub fn current_machine_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "This PC".to_string())
 }
 
 /// Computes a stable, lowercase fingerprint of the current Windows host + user
@@ -265,6 +288,12 @@ mod tests {
                     remote_sha256: "remote".to_string(),
                     remote_updated_at: 20,
                     remote_machine_id: "pc-c".to_string(),
+                    local_machine_name: None,
+                    local_file_count: None,
+                    local_total_bytes: None,
+                    remote_machine_name: None,
+                    remote_file_count: None,
+                    remote_total_bytes: None,
                 }),
                 custom_save_paths: vec!["C:/Saves/Portal2".to_string()],
                 save_source: Some(SavePathSource::Custom),
@@ -315,5 +344,32 @@ mod tests {
             loaded.apps[&620].last_synced_sha.as_deref(),
             Some("keep-me")
         );
+    }
+
+    #[test]
+    fn cloud_conflict_info_deserializes_without_human_readable_fields() {
+        let json = r#"{
+            "appId": 620,
+            "localSha256": "aaa",
+            "localUpdatedAt": 100,
+            "localMachineId": "pc-a",
+            "remoteSha256": "bbb",
+            "remoteUpdatedAt": 200,
+            "remoteMachineId": "pc-b"
+        }"#;
+        let parsed: CloudConflictInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.app_id, 620);
+        assert_eq!(parsed.local_machine_name, None);
+        assert_eq!(parsed.local_file_count, None);
+        assert_eq!(parsed.local_total_bytes, None);
+        assert_eq!(parsed.remote_machine_name, None);
+        assert_eq!(parsed.remote_file_count, None);
+        assert_eq!(parsed.remote_total_bytes, None);
+    }
+
+    #[test]
+    fn current_machine_name_returns_non_empty_label() {
+        let name = current_machine_name();
+        assert!(!name.trim().is_empty());
     }
 }

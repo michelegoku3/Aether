@@ -10,8 +10,8 @@ use crate::cloud::artifacts::{
     collect_app_artifacts, stage_collected_artifacts, ArtifactSyncOptions,
 };
 use crate::cloud::engine::{
-    detect_save_conflict, dir_has_files, hash_directory_contents, record_artifact_sync_checkpoint,
-    record_pending_conflict, record_save_source, record_sync_checkpoint,
+    detect_save_conflict, dir_has_files, record_artifact_sync_checkpoint, record_pending_conflict,
+    record_save_source, record_sync_checkpoint, summarize_directory_contents, LocalSaveSnapshot,
 };
 use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
@@ -20,7 +20,7 @@ use crate::cloud::ludusavi::{
 use crate::cloud::rclone::{remote_spec, RcloneAdapter};
 use crate::cloud::runner::SystemProcessRunner;
 use crate::cloud::save_paths::{resolve_save_target_with_finder, WindowsPathEnv};
-use crate::cloud::state::{load_or_init_state, save_state};
+use crate::cloud::state::{current_machine_name, load_or_init_state, save_state};
 use crate::cloud::types::{CloudError, CloudSyncDirection, SaveMachineMeta};
 use crate::core::paths::LocalAppPaths;
 use crate::core::settings::AppSettings;
@@ -247,7 +247,9 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
             );
             let game_staging_dir = staging_saves.join(&game_name);
             if dir_has_files(&game_staging_dir) {
-                let local_sha = hash_directory_contents(&game_staging_dir)?;
+                let (local_sha, local_file_count, local_total_bytes) =
+                    summarize_directory_contents(&game_staging_dir)?;
+                let machine_name = current_machine_name();
 
                 // Check remote metadata for divergence before overwriting.
                 let remote_meta_spec = format!("{remote_base}/saves/.aether_meta/{app_id}.json");
@@ -265,12 +267,18 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     None
                 };
 
+                let local_snapshot = LocalSaveSnapshot {
+                    sha256: &local_sha,
+                    updated_at: now,
+                    machine_id: &sync_state.machine_id,
+                    machine_name: Some(&machine_name),
+                    file_count: Some(local_file_count),
+                    total_bytes: Some(local_total_bytes),
+                };
                 if let Some(conflict) = detect_save_conflict(
                     app_id,
                     sync_state.apps.get(&app_id),
-                    &local_sha,
-                    now,
-                    &sync_state.machine_id,
+                    &local_snapshot,
                     remote_meta.as_ref(),
                 ) {
                     record_pending_conflict(&mut sync_state, conflict);
@@ -299,6 +307,9 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     machine_id: sync_state.machine_id.clone(),
                     save_source: target.source,
                     custom_save_paths: target.custom_files,
+                    machine_name: Some(machine_name),
+                    file_count: Some(local_file_count),
+                    total_bytes: Some(local_total_bytes),
                 };
                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                     .map_err(|e| CloudError::InvalidData(format!("serialize meta: {e}")))?;

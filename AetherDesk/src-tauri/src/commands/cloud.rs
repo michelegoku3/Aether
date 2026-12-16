@@ -13,8 +13,8 @@ use crate::cloud::engine::{
     build_restore_custom_games, detect_save_conflict, dir_has_files, evaluate_sync_guards,
     format_backup_message, format_restore_message, hash_directory_contents,
     plan_conflict_resolution, record_artifact_sync_checkpoint, record_pending_conflict,
-    record_save_source, record_sync_checkpoint, SyncRunResult, SyncScopeFlags, CLOUD_CONFIG_LOCK,
-    PLAYTIME_GLOBAL_LOCK,
+    record_save_source, record_sync_checkpoint, summarize_directory_contents, LocalSaveSnapshot,
+    SyncRunResult, SyncScopeFlags, CLOUD_CONFIG_LOCK, PLAYTIME_GLOBAL_LOCK,
 };
 use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
@@ -36,7 +36,9 @@ use crate::cloud::save_paths::{
     is_synthetic_custom_game_name, normalize_custom_paths, resolve_save_target_fast,
     resolve_save_target_with_finder, WindowsPathEnv,
 };
-use crate::cloud::state::{load_or_init_state, save_state, AppCloudState, CloudConflictInfo};
+use crate::cloud::state::{
+    current_machine_name, load_or_init_state, save_state, AppCloudState, CloudConflictInfo,
+};
 use crate::cloud::types::{
     AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncBatchProgress, CloudSyncDirection,
     CloudTransferProgress, LocalMachineContext, SaveMachineMeta, SavePathSource,
@@ -799,8 +801,14 @@ fn run_sync_all_blocking(
                                                 if is_sync_cancelled() {
                                                     return Err(CloudError::Cancelled);
                                                 }
-                                                let local_sha =
-                                                    hash_directory_contents(&game_staging_dir)?;
+                                                let (
+                                                    local_sha,
+                                                    local_file_count,
+                                                    local_total_bytes,
+                                                ) = summarize_directory_contents(
+                                                    &game_staging_dir,
+                                                )?;
+                                                let machine_name = current_machine_name();
                                                 let remote_meta_spec = format!(
                                                 "{remote_base}/saves/.aether_meta/{app_id}.json"
                                             );
@@ -822,12 +830,18 @@ fn run_sync_all_blocking(
                                                     None
                                                 };
 
+                                                let local_snapshot = LocalSaveSnapshot {
+                                                    sha256: &local_sha,
+                                                    updated_at: now,
+                                                    machine_id: &sync_state.machine_id,
+                                                    machine_name: Some(&machine_name),
+                                                    file_count: Some(local_file_count),
+                                                    total_bytes: Some(local_total_bytes),
+                                                };
                                                 if let Some(conflict) = detect_save_conflict(
                                                     app_id,
                                                     sync_state.apps.get(&app_id),
-                                                    &local_sha,
-                                                    now,
-                                                    &sync_state.machine_id,
+                                                    &local_snapshot,
                                                     remote_meta.as_ref(),
                                                 ) {
                                                     record_pending_conflict(
@@ -893,6 +907,9 @@ fn run_sync_all_blocking(
                                                     machine_id: sync_state.machine_id.clone(),
                                                     save_source: resolved_save_source,
                                                     custom_save_paths: target.custom_files.clone(),
+                                                    machine_name: Some(machine_name),
+                                                    file_count: Some(local_file_count),
+                                                    total_bytes: Some(local_total_bytes),
                                                 };
                                                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                                                     .map_err(|e| {
@@ -1649,7 +1666,9 @@ fn run_backup_game_blocking(
             );
             let game_staging_dir = staging_saves.join(&game_name);
             if dir_has_files(&game_staging_dir) {
-                let local_sha = hash_directory_contents(&game_staging_dir)?;
+                let (local_sha, local_file_count, local_total_bytes) =
+                    summarize_directory_contents(&game_staging_dir)?;
+                let machine_name = current_machine_name();
 
                 let remote_meta_spec = format!("{remote_base}/saves/.aether_meta/{app_id}.json");
                 let temp_meta =
@@ -1666,12 +1685,18 @@ fn run_backup_game_blocking(
                     None
                 };
 
+                let local_snapshot = LocalSaveSnapshot {
+                    sha256: &local_sha,
+                    updated_at: now,
+                    machine_id: &sync_state.machine_id,
+                    machine_name: Some(&machine_name),
+                    file_count: Some(local_file_count),
+                    total_bytes: Some(local_total_bytes),
+                };
                 if let Some(conflict) = detect_save_conflict(
                     app_id,
                     sync_state.apps.get(&app_id),
-                    &local_sha,
-                    now,
-                    &sync_state.machine_id,
+                    &local_snapshot,
                     remote_meta.as_ref(),
                 ) {
                     record_pending_conflict(&mut sync_state, conflict.clone());
@@ -1708,6 +1733,9 @@ fn run_backup_game_blocking(
                     machine_id: sync_state.machine_id.clone(),
                     save_source: resolved_save_source,
                     custom_save_paths: target.custom_files,
+                    machine_name: Some(machine_name),
+                    file_count: Some(local_file_count),
+                    total_bytes: Some(local_total_bytes),
                 };
                 let meta_bytes = serde_json::to_vec_pretty(&meta)
                     .map_err(|e| CloudError::InvalidData(format!("serialize meta: {e}")))?;
