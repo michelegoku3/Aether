@@ -152,7 +152,11 @@ uses the same wait before replacing files in the Steam folder.
   handles Aether-specific artifacts (`.lua`, `.manifest`, achievements and
   playtime) in `cloud/artifacts.rs` and `cloud/playtime.rs`. `rclone.exe` (in
   `ExternalTools/Rclone/`) is the sole transport layer, isolated via
-  `--config AetherData/cloud/rclone/rclone.conf`.
+  `--config AetherData/cloud/rclone/rclone.conf`. Google Drive remotes always
+  pass `scope=drive.file` and resolve OAuth credentials in priority order:
+  user-supplied override, compile-time `AETHER_GDRIVE_CLIENT_ID` /
+  `AETHER_GDRIVE_CLIENT_SECRET`, and built-in Aether Desktop OAuth defaults,
+  with `client_secret` scrubbed from all logs and errors.
 - **3-tier save path discovery (`cloud/save_paths.rs`).** Each game resolves
   save locations in strict priority order: (1) explicit user-configured folders
   (`custom_save_paths` in `cloud_sync_state.json`), (2) Ludusavi / PCGamingWiki
@@ -169,23 +173,31 @@ uses the same wait before replacing files in the Steam folder.
   `PLAYTIME_GLOBAL_LOCK` → `core::game_mutations::acquire`. No synchronous
   mutex is held across `.await`.
 - **Multi-PC safety and conflict handling.** Each save upload stores origin
-  metadata (`saves/.aether_meta/<app_id>.json`, including `saveSource` and
-  `customSavePaths` for custom/UFS games). Restores synthesize Ludusavi path
-  redirects (`cloud/redirects.rs`) and `customGames` entries for differing user
-  profiles, Steam roots or account IDs, download Aether app artifacts in a
-  single `rclone copy` per app with live progress and cancellation support, and
-  capture a rotating pre-restore safety snapshot (last 3 per game in
-  `AetherData/cloud/safety/`). Divergent remote hashes pause with a conflict
-  surfaced by `CloudConflictModal` (`KeepLocal` vs `UseRemote`) instead of
-  overwriting silently.
+  metadata (`saves/.aether_meta/<app_id>.json`, including `machineName`,
+  `fileCount`, `totalBytes`, `saveSource`, and `customSavePaths` for
+  custom/UFS games). `cloud_fetch_remote_status` inspects `saves/.aether_meta`
+  in a single read-only `rclone copy` call, and `cloud_smart_sync_game` uses a
+  3-way decision (`cloud/engine.rs::decide_smart_sync`) to fast-forward Backup
+  or Restore without overwriting divergent local saves. Restores synthesize
+  Ludusavi path redirects (`cloud/redirects.rs`) and `customGames` entries for
+  differing user profiles, Steam roots or account IDs, download Aether app
+  artifacts in a single `rclone copy` per app with live progress and
+  cancellation support, and capture a rotating pre-restore safety snapshot
+  (last 3 per game in `AetherData/cloud/safety/`). Divergent remote hashes
+  pause with a conflict surfaced by `CloudConflictModal` (`KeepLocal` vs
+  `UseRemote`) instead of overwriting silently.
 - **Settings and UI.** `BackupView.tsx` is the single Cloud Saves control
-  center: collapsible setup/provider panel, sync scope selector
-  (`cloud_include_saves`, `cloud_include_achievements`, `cloud_include_playtime`,
+  center: collapsible setup/provider panel with Google Drive advanced OAuth
+  override, sync scope selector (`cloud_include_saves`,
+  `cloud_include_achievements`, `cloud_include_playtime`,
   `cloud_include_lua_manifests`), managed games catalog
-  (`cloud_list_backup_games`), per-game Backup/Restore with `scopeOverride`,
-  native custom save path picker (`cloud_pick_save_folder`,
-  `cloud_set_custom_save_paths`), safety snapshot restore, conflict resolution
-  (`CloudConflictModal`), and Steam-close confirmation
+  (`cloud_list_backup_games`) with cloud status badges
+  (`cloud_fetch_remote_status`), context-aware per-game Smart Sync
+  (`cloud_smart_sync_game`) plus overflow actions (`Force Backup`,
+  `Force Restore`, `Save Paths`, `Safety Backups`), native custom save path
+  picker (`cloud_pick_save_folder`, `cloud_set_custom_save_paths`), safety
+  snapshot restore, human-readable conflict resolution (`CloudConflictModal`),
+  and Steam-close confirmation with a saves-only restore option
   (`SteamCloseConfirmModal`) via `useCloudSaves.ts`.
 
 ### Per-game mutations
