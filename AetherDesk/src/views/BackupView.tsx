@@ -4,14 +4,11 @@ import { listen } from '@tauri-apps/api/event';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import { useCloudSaves } from '../hooks/useCloudSaves';
 import { CloudConflictModal } from '../modals/CloudConflictModal';
+import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { ModalShell } from '../ui/ModalShell';
-import {
-  EXTERNAL_TOOL_PROGRESS_EVENT,
-  type ExternalToolId,
-  type ExternalToolInstallProgress,
-  type ExternalToolStatus,
-} from '../types/externalTools';
+import { RefreshIcon } from '../ui/icons';
+import type { ExternalToolStatus } from '../types/externalTools';
 import {
   CLOUD_SYNC_BATCH_PROGRESS_EVENT,
   CLOUD_TRANSFER_PROGRESS_EVENT,
@@ -33,6 +30,7 @@ import {
   cloudConfigureProvider,
   cloudGetStatus,
   cloudListBackupGames,
+  cloudOpenSaveFolder,
   cloudPickSaveFolder,
   cloudSetCustomSavePaths,
   cloudSyncAll,
@@ -45,6 +43,7 @@ export interface BackupViewProps {
   onSettingsUpdated?: (settings: AppSettings) => void;
 }
 
+type BackupTab = 'games' | 'setup';
 type GamesFilter = 'all' | 'withSaves' | 'noSaves' | 'conflicts';
 
 const PROVIDER_OPTIONS: Array<{ id: CloudProviderId; label: string }> = [
@@ -73,12 +72,6 @@ function normalizeProviderId(raw: string): CloudProviderId {
     default:
       return 'drive';
   }
-}
-
-function providerDisplayLabel(raw: string): string {
-  if (!raw.trim()) return 'Not configured';
-  const normalized = normalizeProviderId(raw);
-  return PROVIDER_OPTIONS.find((opt) => opt.id === normalized)?.label ?? raw;
 }
 
 function saveSourceMeta(source: SavePathSource): { label: string; className: string } {
@@ -156,25 +149,49 @@ function formatRemoteMetaSubtitle(remote: RemoteAppStatus): string | null {
   return parts.join(' · ');
 }
 
+function describeToolState(tool: ExternalToolStatus): string {
+  switch (tool.state) {
+    case 'ready':
+      return tool.installedVersion ? `Ready (${tool.installedVersion})` : 'Ready';
+    case 'outdated':
+      return 'Update required';
+    case 'corrupted':
+      return 'Reinstall required';
+    default:
+      return 'Not installed';
+  }
+}
+
+function gateActionLabel(ludusavi: ExternalToolStatus, rclone: ExternalToolStatus): string {
+  const ludusaviMissing = ludusavi.state !== 'ready';
+  const rcloneMissing = rclone.state !== 'ready';
+  if (ludusaviMissing && rcloneMissing) {
+    return 'Install required tools';
+  }
+  const target = ludusaviMissing ? ludusavi : rclone;
+  if (target.state === 'outdated') return `Update ${target.displayName}`;
+  if (target.state === 'corrupted') return `Reinstall ${target.displayName}`;
+  return `Install ${target.displayName}`;
+}
+
 export const BackupView = memo(function BackupView({ onSettingsUpdated }: BackupViewProps) {
   const [status, setStatus] = useState<CloudStatusSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [games, setGames] = useState<BackupGameEntry[]>([]);
   const [loadingGames, setLoadingGames] = useState(false);
+  const [activeTab, setActiveTab] = useState<BackupTab>('games');
+  const userSelectedTabRef = useRef(false);
+
+  const [toolInstallTarget, setToolInstallTarget] = useState<ExternalToolStatus | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [gamesFilter, setGamesFilter] = useState<GamesFilter>('all');
-  const [hideWithoutSaves, setHideWithoutSaves] = useState(false);
   const [driveAdvancedExpanded, setDriveAdvancedExpanded] = useState(false);
   const [openMenuAppId, setOpenMenuAppId] = useState<number | null>(null);
   const autoCheckedCloudRef = useRef(false);
 
-  const [setupExpanded, setSetupExpanded] = useState(true);
-  const userToggledSetupRef = useRef(false);
-
   const [selectedProvider, setSelectedProvider] = useState<CloudProviderId>('drive');
   const [remotePath, setRemotePath] = useState('AetherCloud');
-  const [installingTool, setInstallingTool] = useState<ExternalToolId | null>(null);
-  const [installProgress, setInstallProgress] = useState<ExternalToolInstallProgress | null>(null);
   const [authorizing, setAuthorizing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -232,17 +249,18 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (): Promise<CloudStatusSnapshot | null> => {
     const [statusResult, settingsResult, gamesResult] = await Promise.allSettled([
       cloudGetStatus(),
       getSettings(),
       cloudListBackupGames(),
     ]);
+    let snap: CloudStatusSnapshot | null = null;
     if (statusResult.status === 'fulfilled') {
-      const snap = statusResult.value;
+      snap = statusResult.value;
       setStatus(snap);
-      if (!userToggledSetupRef.current) {
-        setSetupExpanded(snap.setupState !== 'ready');
+      if (!userSelectedTabRef.current) {
+        setActiveTab(snap.setupState === 'ready' ? 'games' : 'setup');
       }
       if (snap.activeBatch?.active) {
         setSyncingAll(true);
@@ -257,6 +275,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     if (gamesResult.status === 'fulfilled') {
       setGames(gamesResult.value);
     }
+    return snap;
   }, []);
 
   useEffect(() => {
@@ -286,12 +305,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         })
         .catch(() => {});
     };
-
-    register<ExternalToolInstallProgress>(EXTERNAL_TOOL_PROGRESS_EVENT, (payload) => {
-      if (payload.toolId === 'ludusavi' || payload.toolId === 'rclone') {
-        setInstallProgress(payload);
-      }
-    });
 
     register<CloudSyncBatchProgress>(CLOUD_SYNC_BATCH_PROGRESS_EVENT, (payload) => {
       if (payload.active) {
@@ -336,18 +349,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     [onSettingsUpdated, showToast]
   );
 
-  const handleInstallTool = async (toolId: ExternalToolId) => {
-    setInstallingTool(toolId);
-    setInstallProgress(null);
-    try {
-      await invoke<ExternalToolStatus>('install_external_tool', { toolId });
-      await refreshAll();
-      showToast(`${toolId === 'ludusavi' ? 'Ludusavi' : 'rclone'} installed.`, 'success');
-    } catch (err) {
-      showToast(toErrorMessage(err), 'error');
-    } finally {
-      setInstallingTool(null);
-      setInstallProgress(null);
+  const handleToolInstalled = async () => {
+    setToolInstallTarget(null);
+    const snap = await refreshAll();
+    if (!snap) return;
+    if (snap.ludusavi.state !== 'ready') {
+      setToolInstallTarget(snap.ludusavi);
+    } else if (snap.rclone.state !== 'ready') {
+      setToolInstallTarget(snap.rclone);
     }
   };
 
@@ -398,9 +407,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       });
       setStatus(snap);
       userEditedProviderRef.current = false;
-      if (snap.setupState === 'ready' && !userToggledSetupRef.current) {
-        setSetupExpanded(false);
-      }
       try {
         const refreshed = await getSettings();
         setSettings(refreshed);
@@ -521,6 +527,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     await refreshAll();
   };
 
+  const handleOpenSaveFolder = async (entry: BackupGameEntry) => {
+    try {
+      await cloudOpenSaveFolder(entry.appId);
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    }
+  };
+
   const openPathsModal = (entry: BackupGameEntry) => {
     setPathsModalGame(entry);
     setDraftCustomPaths([...entry.customSavePaths]);
@@ -590,46 +604,9 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     }
   };
 
-  const renderToolRow = (tool: ExternalToolStatus | undefined, toolId: ExternalToolId, label: string) => {
-    const state = tool?.state ?? 'missing';
-    const isInstalling = installingTool === toolId;
-    const pct =
-      isInstalling && installProgress?.totalBytes
-        ? Math.min(100, Math.round((installProgress.downloadedBytes / installProgress.totalBytes) * 100))
-        : null;
-
-    return (
-      <div className="settings-toggle-row" key={toolId}>
-        <span className="settings-toggle-text">
-          {label}{' '}
-          <small style={{ opacity: 0.75 }}>({state === 'ready' ? (tool?.installedVersion ?? 'ready') : state})</small>
-        </span>
-        {state !== 'ready' ? (
-          <button
-            type="button"
-            className="action-btn"
-            disabled={installingTool !== null}
-            onClick={() => void handleInstallTool(toolId)}
-          >
-            {isInstalling
-              ? pct !== null
-                ? `Installing ${pct}%`
-                : 'Installing...'
-              : state === 'corrupted'
-                ? `Repair ${label}`
-                : `Install ${label}`}
-          </button>
-        ) : (
-          <span className="settings-tool-ready">Ready</span>
-        )}
-      </div>
-    );
-  };
-
   const isOAuth = selectedProvider === 'drive' || selectedProvider === 'oneDrive' || selectedProvider === 'dropbox';
   const toolsReady = status?.ludusavi.state === 'ready' && status?.rclone.state === 'ready';
-  const cloudReady = toolsReady && Boolean(configuredProvider);
-  const cloudSavesEnabled = Boolean(settings?.cloud_saves_enabled ?? status?.enabled ?? false);
+  const cloudReady = Boolean(toolsReady && configuredProvider);
   const cloudAutoSyncOnExit = settings?.cloud_auto_sync_on_exit !== false;
   const anySyncBusy = syncingAll || cloud.busy;
   const activeTransfer = transferProgress ?? cloud.progress;
@@ -660,38 +637,33 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     };
   }, [openMenuAppId]);
 
-  const testDisabledTitle = !toolsReady
-    ? 'Install Ludusavi and rclone first'
-    : !configuredProvider
-      ? 'Connect a cloud provider first'
-      : undefined;
-
-  const syncedAppsCount = useMemo(
-    () =>
-      games.length > 0
-        ? games.filter((g) => g.lastSyncedAt !== null).length
-        : (status?.apps.filter((a) => a.lastSyncedAt !== null).length ?? 0),
-    [games, status]
-  );
+  const providerDisabledTitle = !configuredProvider ? 'Connect a cloud provider in Setup first' : undefined;
 
   const conflictCount = useMemo(() => games.filter((g) => g.pendingConflict !== null).length, [games]);
 
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return games.filter((g) => {
-      if (hideWithoutSaves && g.saveSource === 'none') return false;
       if (gamesFilter === 'withSaves' && g.saveSource === 'none') return false;
       if (gamesFilter === 'noSaves' && g.saveSource !== 'none') return false;
       if (gamesFilter === 'conflicts' && !g.pendingConflict) return false;
       if (!q) return true;
       return g.name.toLowerCase().includes(q) || String(g.appId).includes(q);
     });
-  }, [games, gamesFilter, hideWithoutSaves, searchQuery]);
+  }, [games, gamesFilter, searchQuery]);
 
   const conflictGameName = useMemo(() => {
     if (!cloud.conflict) return undefined;
     return games.find((g) => g.appId === cloud.conflict?.appId)?.name;
   }, [cloud.conflict, games]);
+
+  const nextMissingTool = status
+    ? status.ludusavi.state !== 'ready'
+      ? status.ludusavi
+      : status.rclone.state !== 'ready'
+        ? status.rclone
+        : null
+    : null;
 
   return (
     <div className="settings-view backup-view">
@@ -703,634 +675,650 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       </div>
       <div className="settings-separator"></div>
 
-      <div className="settings-form">
-        {/* Compact Top Bar */}
-        <div className="settings-group">
-          <div className="backup-topbar">
-            <div className="backup-topbar-info">
-              <span className="settings-toggle-text">
-                Provider: <strong>{providerDisplayLabel(configuredProvider)}</strong>
-                {configuredProvider ? ` (${remotePath || 'AetherCloud'})` : ''}
-                {syncedAppsCount > 0 ? ` — ${syncedAppsCount} synced game(s)` : ''}
-              </span>
+      {status === null ? (
+        <div className="dlc-modal-center backup-loading-state">
+          <p className="dlc-modal-muted">Checking backup tools...</p>
+        </div>
+      ) : !toolsReady && nextMissingTool ? (
+        <div className="backup-gate-wrap">
+          <div className="backup-gate-card">
+            <h2 className="backup-gate-title">Backup tools required</h2>
+            <p className="backup-gate-copy">
+              Backup requires <strong>Ludusavi</strong> to detect and archive game saves and <strong>rclone</strong> to
+              sync them with your cloud storage.
+            </p>
+            <div className="backup-gate-tools">
+              <div className="backup-gate-tool-row">
+                <span className="backup-gate-tool-name">{status.ludusavi.displayName}</span>
+                <span
+                  className={`backup-gate-tool-state${
+                    status.ludusavi.state === 'ready' ? ' backup-gate-tool-state--ready' : ''
+                  }`}
+                >
+                  {describeToolState(status.ludusavi)}
+                </span>
+              </div>
+              <div className="backup-gate-tool-row">
+                <span className="backup-gate-tool-name">{status.rclone.displayName}</span>
+                <span
+                  className={`backup-gate-tool-state${
+                    status.rclone.state === 'ready' ? ' backup-gate-tool-state--ready' : ''
+                  }`}
+                >
+                  {describeToolState(status.rclone)}
+                </span>
+              </div>
             </div>
-            <div className="backup-topbar-actions">
-              {cloudReady && (
-                <>
-                  <label className="backup-topbar-toggle" title="Automatically back up saves when a managed game exits">
+            <button type="button" className="save-settings-btn" onClick={() => setToolInstallTarget(nextMissingTool)}>
+              {gateActionLabel(status.ludusavi, status.rclone)}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="settings-form backup-content">
+          <div className="version-tabs backup-tabs" role="tablist" aria-label="Backup sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'games'}
+              className={`version-tab${activeTab === 'games' ? ' active' : ''}`}
+              onClick={() => {
+                userSelectedTabRef.current = true;
+                setActiveTab('games');
+              }}
+            >
+              Games
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'setup'}
+              className={`version-tab${activeTab === 'setup' ? ' active' : ''}`}
+              onClick={() => {
+                userSelectedTabRef.current = true;
+                setActiveTab('setup');
+              }}
+            >
+              Setup
+            </button>
+          </div>
+
+          {activeTab === 'games' && (
+            <div className="backup-games-panel">
+              {anySyncBusy && (
+                <div className="backup-progress-panel">
+                  <div className="backup-progress-header">
+                    <span>
+                      {batchProgress
+                        ? `Syncing ${batchProgress.completed}/${batchProgress.total}` +
+                          (batchProgress.currentAppId ? ` — App ${batchProgress.currentAppId}` : '') +
+                          ` · ${batchProgress.currentStage}`
+                        : cloud.activeAppId
+                          ? `Syncing App ${cloud.activeAppId}...`
+                          : 'Syncing to cloud...'}
+                    </span>
+                    {activeTransfer && activeTransfer.totalBytes > 0 && (
+                      <span>
+                        {formatMegabytes(activeTransfer.transferredBytes)} /{' '}
+                        {formatMegabytes(activeTransfer.totalBytes)}
+                        {activeTransfer.speedBps > 0 ? ` · ${formatSpeed(activeTransfer.speedBps)}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  {activeTransfer?.currentFile && (
+                    <div className="backup-progress-file" title={activeTransfer.currentFile}>
+                      {activeTransfer.currentFile}
+                    </div>
+                  )}
+                  <div className="tool-install-progress-track">
+                    <div
+                      className="tool-install-progress-bar"
+                      style={{
+                        width: `${
+                          activeTransfer && activeTransfer.totalBytes > 0
+                            ? Math.min(
+                                100,
+                                Math.round((activeTransfer.transferredBytes / activeTransfer.totalBytes) * 100)
+                              )
+                            : batchProgress && batchProgress.total > 0
+                              ? Math.min(100, Math.round((batchProgress.completed / batchProgress.total) * 100))
+                              : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="dlc-toolbar backup-games-toolbar">
+                <input
+                  type="text"
+                  aria-label="Search backup games"
+                  className="dlc-search-input"
+                  placeholder="Search games or AppID..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <div className="backup-filter-group" role="group" aria-label="Filter backup games">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'withSaves', label: 'With saves' },
+                      { id: 'noSaves', label: 'No saves' },
+                      { id: 'conflicts', label: conflictCount > 0 ? `Conflicts (${conflictCount})` : 'Conflicts' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-pressed={gamesFilter === tab.id}
+                      className={`dlc-toolbar-btn backup-toolbar-btn${
+                        gamesFilter === tab.id ? ' dlc-toolbar-btn--active' : ''
+                      }`}
+                      onClick={() => setGamesFilter(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="dlc-toolbar-btn backup-toolbar-btn"
+                  disabled={cloud.checkingCloud || anySyncBusy || !cloudReady}
+                  title={providerDisabledTitle}
+                  onClick={() => void cloud.refreshRemoteStatus()}
+                >
+                  {cloud.checkingCloud ? 'Checking...' : 'Check cloud'}
+                </button>
+                {anySyncBusy ? (
+                  <button
+                    type="button"
+                    className="dlc-btn dlc-btn-danger backup-toolbar-primary"
+                    disabled={cancellingSync}
+                    onClick={() => void handleCancelSync()}
+                  >
+                    {cancellingSync ? 'Cancelling...' : 'Cancel'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="dlc-btn dlc-btn-primary backup-toolbar-primary"
+                    disabled={anySyncBusy || authorizing || !cloudReady}
+                    title={providerDisabledTitle}
+                    onClick={() => void handleSyncAll()}
+                  >
+                    Sync all
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dlc-toolbar-icon-btn"
+                  title="Refresh"
+                  aria-label="Refresh"
+                  disabled={loadingGames}
+                  onClick={() => void refreshGames()}
+                >
+                  <RefreshIcon size={15} />
+                </button>
+              </div>
+
+              <h4 className="ach-section-header dlc-section-header">MANAGED GAMES ({filteredGames.length})</h4>
+
+              {filteredGames.length === 0 ? (
+                <div className="dlc-modal-center dlc-list-empty">
+                  <p className="dlc-modal-muted">
+                    {games.length === 0
+                      ? 'No managed games found in Steam yet.'
+                      : 'No games match the current search or filter.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="dlc-list backup-games-list">
+                  {filteredGames.map((entry) => {
+                    const badge = saveSourceMeta(entry.saveSource);
+                    const remoteStatus = cloud.remoteStatusByApp[entry.appId];
+                    const effectiveStatus: CloudSyncStatus = entry.pendingConflict
+                      ? 'conflict'
+                      : (remoteStatus?.status ?? 'unknown');
+                    const statusPill = cloudStatusPillMeta(effectiveStatus);
+                    const remoteSubtitle = remoteStatus ? formatRemoteMetaSubtitle(remoteStatus) : null;
+                    const isRowBusy = cloud.activeAppId === entry.appId;
+                    const isMenuOpen = openMenuAppId === entry.appId;
+                    const pathsTooltip = entry.resolvedPaths.length > 0 ? entry.resolvedPaths.join('\n') : undefined;
+
+                    const primaryLabel = isRowBusy
+                      ? 'Working...'
+                      : effectiveStatus === 'cloudNewer'
+                        ? 'Restore ↓'
+                        : effectiveStatus === 'localOnly'
+                          ? 'Backup ↑'
+                          : 'Sync';
+
+                    return (
+                      <div className="dlc-row backup-game-row" key={entry.appId}>
+                        <div className="dlc-row-info">
+                          <div className="dlc-row-title">{entry.name}</div>
+                          <div className="dlc-row-sub">
+                            <span>App ID {entry.appId}</span>
+                            <span>·</span>
+                            {remoteSubtitle ? (
+                              <span
+                                title={
+                                  remoteStatus?.remoteUpdatedAt
+                                    ? formatTimestamp(remoteStatus.remoteUpdatedAt)
+                                    : undefined
+                                }
+                              >
+                                {remoteSubtitle}
+                              </span>
+                            ) : (
+                              <span>
+                                {entry.lastSyncedAt
+                                  ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
+                                  : 'Never synced'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="dlc-row-badges backup-row-badges">
+                          <span className={badge.className} title={pathsTooltip}>
+                            {badge.label}
+                          </span>
+                          {statusPill && <span className={statusPill.className}>{statusPill.label}</span>}
+                        </div>
+
+                        <div className="backup-game-actions">
+                          {entry.pendingConflict ? (
+                            <button
+                              type="button"
+                              className="dlc-btn dlc-btn-danger backup-row-action-btn"
+                              disabled={anySyncBusy}
+                              onClick={() => cloud.openConflict(entry.pendingConflict!)}
+                            >
+                              Resolve !
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dlc-btn dlc-btn-primary backup-row-action-btn"
+                              disabled={anySyncBusy || !cloudReady}
+                              title={providerDisabledTitle}
+                              onClick={() => void handleGameSmartSync(entry)}
+                            >
+                              {primaryLabel}
+                            </button>
+                          )}
+                          <div className="backup-overflow-wrap">
+                            <button
+                              type="button"
+                              className="dlc-toolbar-icon-btn backup-overflow-trigger"
+                              aria-label={`More actions for ${entry.name}`}
+                              aria-haspopup="menu"
+                              aria-expanded={isMenuOpen}
+                              disabled={anySyncBusy}
+                              onClick={() => setOpenMenuAppId((prev) => (prev === entry.appId ? null : entry.appId))}
+                            >
+                              ⋯
+                            </button>
+                            {isMenuOpen && (
+                              <div className="backup-overflow-menu" role="menu">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy || entry.resolvedPaths.length === 0}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    void handleOpenSaveFolder(entry);
+                                  }}
+                                >
+                                  Open save folder
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy || !cloudReady}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    void handleGameBackup(entry);
+                                  }}
+                                >
+                                  Force Backup
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy || !cloudReady}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    void handleGameRestore(entry);
+                                  }}
+                                >
+                                  Force Restore
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    openPathsModal(entry);
+                                  }}
+                                >
+                                  Save Paths
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    void openSafetyModal(entry);
+                                  }}
+                                >
+                                  Safety Backups
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'setup' && (
+            <div className="backup-setup-panel">
+              <div className="settings-group">
+                <label className="settings-label">Cloud Provider</label>
+                <div className="settings-sub-options">
+                  <div className="settings-toggle-row">
+                    <span className="settings-toggle-text">Cloud provider</span>
+                    <select
+                      aria-label="Cloud provider"
+                      className="settings-front-filter-select"
+                      value={selectedProvider}
+                      onChange={(e) => {
+                        userEditedProviderRef.current = true;
+                        setSelectedProvider(e.target.value as CloudProviderId);
+                      }}
+                    >
+                      {PROVIDER_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="settings-toggle-row">
+                    <span className="settings-toggle-text">Remote folder</span>
+                    <input
+                      type="text"
+                      aria-label="Remote folder"
+                      className="settings-input"
+                      value={remotePath}
+                      onChange={(e) => setRemotePath(e.target.value)}
+                      onBlur={() => {
+                        const trimmed = remotePath.trim() || 'AetherCloud';
+                        if (trimmed !== (settings?.cloud_remote_path || 'AetherCloud')) {
+                          void persistCloudPatch({ cloud_remote_path: trimmed });
+                        }
+                      }}
+                      placeholder="AetherCloud"
+                    />
+                  </div>
+
+                  {selectedProvider === 'drive' && (
+                    <div className="backup-advanced-oauth">
+                      <button
+                        type="button"
+                        className="backup-advanced-toggle"
+                        aria-expanded={driveAdvancedExpanded}
+                        onClick={() => setDriveAdvancedExpanded((prev) => !prev)}
+                      >
+                        {driveAdvancedExpanded ? '▾' : '▸'} Advanced: Custom OAuth Client ID / Secret
+                      </button>
+                      {driveAdvancedExpanded && (
+                        <div className="backup-advanced-oauth-fields">
+                          <p className="backup-advanced-oauth-hint">
+                            Optional: override Aether&apos;s built-in Google Drive OAuth client with your own Desktop
+                            OAuth credentials —{' '}
+                            <a href={GOOGLE_DRIVE_CLIENT_ID_DOC_URL} target="_blank" rel="noreferrer">
+                              how to create a Google Drive Client ID
+                            </a>
+                            .
+                          </p>
+                          <input
+                            type="text"
+                            aria-label="Google Drive Client ID"
+                            className="settings-input"
+                            value={driveClientId}
+                            onChange={(e) => setDriveClientId(e.target.value)}
+                            placeholder="Client ID (optional)"
+                          />
+                          <input
+                            type="password"
+                            aria-label="Google Drive Client Secret"
+                            className="settings-input"
+                            value={driveClientSecret}
+                            onChange={(e) => setDriveClientSecret(e.target.value)}
+                            placeholder="Client Secret (optional)"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedProvider === 's3' && (
+                    <>
+                      <input
+                        type="text"
+                        aria-label="S3 Endpoint"
+                        className="settings-input"
+                        value={s3Endpoint}
+                        onChange={(e) => setS3Endpoint(e.target.value)}
+                        placeholder="Endpoint URL (e.g. https://<account>.r2.cloudflarestorage.com)"
+                      />
+                      <input
+                        type="text"
+                        aria-label="S3 Bucket"
+                        className="settings-input"
+                        value={s3Bucket}
+                        onChange={(e) => setS3Bucket(e.target.value)}
+                        placeholder="Bucket name"
+                      />
+                      <input
+                        type="text"
+                        aria-label="S3 Region"
+                        className="settings-input"
+                        value={s3Region}
+                        onChange={(e) => setS3Region(e.target.value)}
+                        placeholder="Region (auto)"
+                      />
+                      <input
+                        type="text"
+                        aria-label="S3 Access Key"
+                        className="settings-input"
+                        value={s3AccessKey}
+                        onChange={(e) => setS3AccessKey(e.target.value)}
+                        placeholder="Access Key ID"
+                      />
+                      <input
+                        type="password"
+                        aria-label="S3 Secret Key"
+                        className="settings-input"
+                        value={s3SecretKey}
+                        onChange={(e) => setS3SecretKey(e.target.value)}
+                        placeholder="Secret Access Key"
+                      />
+                    </>
+                  )}
+
+                  {selectedProvider === 'webdav' && (
+                    <>
+                      <input
+                        type="text"
+                        aria-label="WebDAV URL"
+                        className="settings-input"
+                        value={webdavUrl}
+                        onChange={(e) => setWebdavUrl(e.target.value)}
+                        placeholder="https://dav.example.com/remote.php/dav/files/user/"
+                      />
+                      <input
+                        type="text"
+                        aria-label="WebDAV Vendor"
+                        className="settings-input"
+                        value={webdavVendor}
+                        onChange={(e) => setWebdavVendor(e.target.value)}
+                        placeholder="Vendor (nextcloud, owncloud, other)"
+                      />
+                      <input
+                        type="text"
+                        aria-label="WebDAV Username"
+                        className="settings-input"
+                        value={webdavUser}
+                        onChange={(e) => setWebdavUser(e.target.value)}
+                        placeholder="Username"
+                      />
+                      <input
+                        type="password"
+                        aria-label="WebDAV Password"
+                        className="settings-input"
+                        value={webdavPass}
+                        onChange={(e) => setWebdavPass(e.target.value)}
+                        placeholder="Password"
+                      />
+                    </>
+                  )}
+
+                  {selectedProvider === 'local' && (
+                    <input
+                      type="text"
+                      aria-label="Local sync folder"
+                      className="settings-input"
+                      value={localPath}
+                      onChange={(e) => setLocalPath(e.target.value)}
+                      placeholder="D:\\Backups\\AetherCloud"
+                    />
+                  )}
+
+                  <div className="backup-setup-actions">
+                    <button
+                      type="button"
+                      className="save-settings-btn"
+                      disabled={authorizing}
+                      onClick={() => void handleConnectProvider()}
+                    >
+                      {authorizing
+                        ? isOAuth
+                          ? 'Authorizing...'
+                          : 'Connecting...'
+                        : selectedProvider === 'drive'
+                          ? 'Connect Google Drive'
+                          : 'Connect'}
+                    </button>
+                    {authorizing && isOAuth && (
+                      <button type="button" className="settings-secondary-btn" onClick={() => void handleCancelAuth()}>
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="settings-secondary-btn"
+                      disabled={testing || authorizing || !configuredProvider}
+                      title={providerDisabledTitle}
+                      onClick={() => void handleTestConnection()}
+                    >
+                      {testing ? 'Testing...' : 'Test connection'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-separator"></div>
+
+              <div className="settings-group">
+                <label className="settings-label">What to Sync</label>
+                <div className="backup-scope-bar">
+                  <label className="backup-scope-chip">
                     <input
                       type="checkbox"
-                      aria-label="Auto-sync on exit"
+                      checked={cloudIncludeSaves}
+                      disabled={savingSetting}
+                      onChange={(e) => void persistCloudPatch({ cloud_include_saves: e.target.checked })}
+                    />
+                    <span>Game Saves</span>
+                  </label>
+                  <label className="backup-scope-chip">
+                    <input
+                      type="checkbox"
+                      checked={cloudIncludeAchievements}
+                      disabled={savingSetting}
+                      onChange={(e) => void persistCloudPatch({ cloud_include_achievements: e.target.checked })}
+                    />
+                    <span>Achievements</span>
+                  </label>
+                  <label className="backup-scope-chip">
+                    <input
+                      type="checkbox"
+                      checked={cloudIncludePlaytime}
+                      disabled={savingSetting}
+                      onChange={(e) => void persistCloudPatch({ cloud_include_playtime: e.target.checked })}
+                    />
+                    <span>Playtime</span>
+                  </label>
+                  <label className="backup-scope-chip">
+                    <input
+                      type="checkbox"
+                      checked={cloudIncludeLuaManifests}
+                      disabled={savingSetting}
+                      onChange={(e) => void persistCloudPatch({ cloud_include_lua_manifests: e.target.checked })}
+                    />
+                    <span>Lua &amp; Manifests</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="settings-separator"></div>
+
+              <div className="settings-group">
+                <div className="settings-toggle-row" title="Automatically back up saves when a managed game exits">
+                  <span className="settings-toggle-text">Auto-backup on game exit</span>
+                  <label className="version-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="Auto-backup on game exit"
                       checked={cloudAutoSyncOnExit}
                       disabled={savingSetting}
                       onChange={(e) => void persistCloudPatch({ cloud_auto_sync_on_exit: e.target.checked })}
                     />
-                    <span>Auto-sync</span>
+                    <span></span>
                   </label>
-                  <button
-                    type="button"
-                    className="action-btn"
-                    disabled={testing || authorizing || anySyncBusy}
-                    onClick={() => void handleTestConnection()}
-                  >
-                    {testing ? 'Testing...' : 'Test'}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="action-btn"
-                disabled={anySyncBusy || authorizing || !cloudReady}
-                title={testDisabledTitle}
-                onClick={() => void handleSyncAll()}
-              >
-                {syncingAll ? 'Syncing...' : 'Sync all'}
-              </button>
-              {anySyncBusy && (
-                <button
-                  type="button"
-                  className="action-btn"
-                  disabled={cancellingSync}
-                  onClick={() => void handleCancelSync()}
-                >
-                  {cancellingSync ? 'Cancelling...' : 'Cancel'}
-                </button>
-              )}
-              <button
-                type="button"
-                className="action-btn"
-                aria-expanded={setupExpanded}
-                onClick={() => {
-                  userToggledSetupRef.current = true;
-                  setSetupExpanded((prev) => !prev);
-                }}
-              >
-                {setupExpanded ? 'Hide setup' : 'Configure'}
-              </button>
-            </div>
-          </div>
-
-          {anySyncBusy && (
-            <div className="backup-progress-panel">
-              <div className="backup-progress-header">
-                <span>
-                  {batchProgress
-                    ? `Syncing ${batchProgress.completed}/${batchProgress.total}` +
-                      (batchProgress.currentAppId ? ` — App ${batchProgress.currentAppId}` : '') +
-                      ` · ${batchProgress.currentStage}`
-                    : cloud.activeAppId
-                      ? `Syncing App ${cloud.activeAppId}...`
-                      : 'Syncing to cloud...'}
-                </span>
-                {activeTransfer && activeTransfer.totalBytes > 0 && (
-                  <span>
-                    {formatMegabytes(activeTransfer.transferredBytes)} / {formatMegabytes(activeTransfer.totalBytes)}
-                    {activeTransfer.speedBps > 0 ? ` · ${formatSpeed(activeTransfer.speedBps)}` : ''}
-                  </span>
-                )}
-              </div>
-              {activeTransfer?.currentFile && (
-                <div className="backup-progress-file" title={activeTransfer.currentFile}>
-                  {activeTransfer.currentFile}
                 </div>
-              )}
-              <div className="tool-install-progress-track">
-                <div
-                  className="tool-install-progress-bar"
-                  style={{
-                    width: `${
-                      activeTransfer && activeTransfer.totalBytes > 0
-                        ? Math.min(100, Math.round((activeTransfer.transferredBytes / activeTransfer.totalBytes) * 100))
-                        : batchProgress && batchProgress.total > 0
-                          ? Math.min(100, Math.round((batchProgress.completed / batchProgress.total) * 100))
-                          : 0
-                    }%`,
-                  }}
-                />
               </div>
             </div>
           )}
         </div>
+      )}
 
-        {/* Collapsible Setup & Configuration */}
-        {setupExpanded && (
-          <>
-            <div className="settings-separator"></div>
-            <div className="settings-group">
-              <label className="settings-label">Cloud Options</label>
-              <div className="settings-toggle-row" title="Enable Cloud Saves sync controls and automatic exit backup">
-                <span className="settings-toggle-text">Enable Cloud Saves</span>
-                <label className="version-switch">
-                  <input
-                    type="checkbox"
-                    aria-label="Enable Cloud Saves"
-                    checked={cloudSavesEnabled}
-                    disabled={savingSetting}
-                    onChange={(e) => void persistCloudPatch({ cloud_saves_enabled: e.target.checked })}
-                  />
-                  <span></span>
-                </label>
-              </div>
-              <div className="settings-toggle-row" title="Automatically back up saves when a managed game exits">
-                <span className="settings-toggle-text">Auto-backup on game exit</span>
-                <label className="version-switch">
-                  <input
-                    type="checkbox"
-                    aria-label="Auto-backup on game exit"
-                    checked={cloudAutoSyncOnExit}
-                    disabled={savingSetting}
-                    onChange={(e) => void persistCloudPatch({ cloud_auto_sync_on_exit: e.target.checked })}
-                  />
-                  <span></span>
-                </label>
-              </div>
-            </div>
-
-            <div className="settings-separator"></div>
-            <div className="settings-group">
-              <label className="settings-label">External Tools</label>
-              <div className="settings-sub-options">
-                {renderToolRow(status?.ludusavi, 'ludusavi', 'Ludusavi')}
-                {renderToolRow(status?.rclone, 'rclone', 'rclone')}
-              </div>
-            </div>
-
-            <div className="settings-separator"></div>
-            <div className="settings-group">
-              <label className="settings-label">Cloud Provider</label>
-              <div className="settings-sub-options">
-                <div className="settings-toggle-row">
-                  <span className="settings-toggle-text">Cloud provider</span>
-                  <select
-                    aria-label="Cloud provider"
-                    className="settings-front-filter-select"
-                    value={selectedProvider}
-                    onChange={(e) => {
-                      userEditedProviderRef.current = true;
-                      setSelectedProvider(e.target.value as CloudProviderId);
-                    }}
-                  >
-                    {PROVIDER_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="settings-toggle-row">
-                  <span className="settings-toggle-text">Remote folder</span>
-                  <input
-                    type="text"
-                    aria-label="Remote folder"
-                    className="settings-input"
-                    value={remotePath}
-                    onChange={(e) => setRemotePath(e.target.value)}
-                    onBlur={() => {
-                      const trimmed = remotePath.trim() || 'AetherCloud';
-                      if (trimmed !== (settings?.cloud_remote_path || 'AetherCloud')) {
-                        void persistCloudPatch({ cloud_remote_path: trimmed });
-                      }
-                    }}
-                    placeholder="AetherCloud"
-                  />
-                </div>
-
-                {selectedProvider === 'drive' && (
-                  <div className="backup-advanced-oauth">
-                    <button
-                      type="button"
-                      className="backup-advanced-toggle"
-                      aria-expanded={driveAdvancedExpanded}
-                      onClick={() => setDriveAdvancedExpanded((prev) => !prev)}
-                    >
-                      {driveAdvancedExpanded ? '▾' : '▸'} Advanced: Custom OAuth Client ID / Secret
-                    </button>
-                    {driveAdvancedExpanded && (
-                      <div className="backup-advanced-oauth-fields">
-                        <p className="backup-advanced-oauth-hint">
-                          Optional: override Aether&apos;s built-in Google Drive OAuth client with your own Desktop
-                          OAuth credentials —{' '}
-                          <a href={GOOGLE_DRIVE_CLIENT_ID_DOC_URL} target="_blank" rel="noreferrer">
-                            how to create a Google Drive Client ID
-                          </a>
-                          .
-                        </p>
-                        <input
-                          type="text"
-                          aria-label="Google Drive Client ID"
-                          className="settings-input"
-                          value={driveClientId}
-                          onChange={(e) => setDriveClientId(e.target.value)}
-                          placeholder="Client ID (optional)"
-                        />
-                        <input
-                          type="password"
-                          aria-label="Google Drive Client Secret"
-                          className="settings-input"
-                          value={driveClientSecret}
-                          onChange={(e) => setDriveClientSecret(e.target.value)}
-                          placeholder="Client Secret (optional)"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {selectedProvider === 's3' && (
-                  <>
-                    <input
-                      type="text"
-                      aria-label="S3 Endpoint"
-                      className="settings-input"
-                      value={s3Endpoint}
-                      onChange={(e) => setS3Endpoint(e.target.value)}
-                      placeholder="Endpoint URL (e.g. https://<account>.r2.cloudflarestorage.com)"
-                    />
-                    <input
-                      type="text"
-                      aria-label="S3 Bucket"
-                      className="settings-input"
-                      value={s3Bucket}
-                      onChange={(e) => setS3Bucket(e.target.value)}
-                      placeholder="Bucket name"
-                    />
-                    <input
-                      type="text"
-                      aria-label="S3 Region"
-                      className="settings-input"
-                      value={s3Region}
-                      onChange={(e) => setS3Region(e.target.value)}
-                      placeholder="Region (auto)"
-                    />
-                    <input
-                      type="text"
-                      aria-label="S3 Access Key"
-                      className="settings-input"
-                      value={s3AccessKey}
-                      onChange={(e) => setS3AccessKey(e.target.value)}
-                      placeholder="Access Key ID"
-                    />
-                    <input
-                      type="password"
-                      aria-label="S3 Secret Key"
-                      className="settings-input"
-                      value={s3SecretKey}
-                      onChange={(e) => setS3SecretKey(e.target.value)}
-                      placeholder="Secret Access Key"
-                    />
-                  </>
-                )}
-
-                {selectedProvider === 'webdav' && (
-                  <>
-                    <input
-                      type="text"
-                      aria-label="WebDAV URL"
-                      className="settings-input"
-                      value={webdavUrl}
-                      onChange={(e) => setWebdavUrl(e.target.value)}
-                      placeholder="https://dav.example.com/remote.php/dav/files/user/"
-                    />
-                    <input
-                      type="text"
-                      aria-label="WebDAV Vendor"
-                      className="settings-input"
-                      value={webdavVendor}
-                      onChange={(e) => setWebdavVendor(e.target.value)}
-                      placeholder="Vendor (nextcloud, owncloud, other)"
-                    />
-                    <input
-                      type="text"
-                      aria-label="WebDAV Username"
-                      className="settings-input"
-                      value={webdavUser}
-                      onChange={(e) => setWebdavUser(e.target.value)}
-                      placeholder="Username"
-                    />
-                    <input
-                      type="password"
-                      aria-label="WebDAV Password"
-                      className="settings-input"
-                      value={webdavPass}
-                      onChange={(e) => setWebdavPass(e.target.value)}
-                      placeholder="Password"
-                    />
-                  </>
-                )}
-
-                {selectedProvider === 'local' && (
-                  <input
-                    type="text"
-                    aria-label="Local sync folder"
-                    className="settings-input"
-                    value={localPath}
-                    onChange={(e) => setLocalPath(e.target.value)}
-                    placeholder="D:\\Backups\\AetherCloud"
-                  />
-                )}
-
-                <div className="settings-toggle-row">
-                  <button
-                    type="button"
-                    className="action-btn"
-                    disabled={authorizing || !toolsReady}
-                    title={!toolsReady ? 'Install Ludusavi and rclone first' : undefined}
-                    onClick={() => void handleConnectProvider()}
-                  >
-                    {authorizing
-                      ? isOAuth
-                        ? 'Authorizing...'
-                        : 'Connecting...'
-                      : selectedProvider === 'drive'
-                        ? 'Connect Google Drive'
-                        : 'Connect'}
-                  </button>
-                  {authorizing && isOAuth && (
-                    <button type="button" className="action-btn" onClick={() => void handleCancelAuth()}>
-                      Cancel
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="action-btn"
-                    disabled={testing || authorizing || !configuredProvider || !toolsReady}
-                    title={testDisabledTitle}
-                    onClick={() => void handleTestConnection()}
-                  >
-                    {testing ? 'Testing...' : 'Test connection'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </>
-        )}
-
-        <div className="settings-separator"></div>
-
-        {/* Sync Scope Picker */}
-        <div className="settings-group">
-          <label className="settings-label">What to Sync</label>
-          <div className="backup-scope-bar">
-            <label className="backup-scope-chip">
-              <input
-                type="checkbox"
-                checked={cloudIncludeSaves}
-                disabled={savingSetting}
-                onChange={(e) => void persistCloudPatch({ cloud_include_saves: e.target.checked })}
-              />
-              <span>Game Saves</span>
-            </label>
-            <label className="backup-scope-chip">
-              <input
-                type="checkbox"
-                checked={cloudIncludeAchievements}
-                disabled={savingSetting}
-                onChange={(e) => void persistCloudPatch({ cloud_include_achievements: e.target.checked })}
-              />
-              <span>Achievements</span>
-            </label>
-            <label className="backup-scope-chip">
-              <input
-                type="checkbox"
-                checked={cloudIncludePlaytime}
-                disabled={savingSetting}
-                onChange={(e) => void persistCloudPatch({ cloud_include_playtime: e.target.checked })}
-              />
-              <span>Playtime</span>
-            </label>
-            <label className="backup-scope-chip">
-              <input
-                type="checkbox"
-                checked={cloudIncludeLuaManifests}
-                disabled={savingSetting}
-                onChange={(e) => void persistCloudPatch({ cloud_include_lua_manifests: e.target.checked })}
-              />
-              <span>Lua &amp; Manifests</span>
-            </label>
-          </div>
-        </div>
-
-        <div className="settings-separator"></div>
-
-        {/* Managed Games List */}
-        <div className="settings-group">
-          <div className="backup-games-header">
-            <label className="settings-label">Managed Games ({filteredGames.length})</label>
-            <div className="backup-games-header-actions">
-              <button
-                type="button"
-                className="action-btn"
-                disabled={cloud.checkingCloud || anySyncBusy || !cloudReady}
-                title={testDisabledTitle}
-                onClick={() => void cloud.refreshRemoteStatus()}
-              >
-                {cloud.checkingCloud ? 'Checking...' : 'Check cloud'}
-              </button>
-              <button type="button" className="action-btn" disabled={loadingGames} onClick={() => void refreshGames()}>
-                {loadingGames ? 'Refreshing...' : 'Refresh'}
-              </button>
-            </div>
-          </div>
-
-          <div className="backup-games-toolbar">
-            <input
-              type="text"
-              aria-label="Search backup games"
-              className="settings-input backup-search-input"
-              placeholder="Search games or AppID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <label className="backup-hide-nosaves">
-              <input
-                type="checkbox"
-                checked={hideWithoutSaves}
-                onChange={(e) => setHideWithoutSaves(e.target.checked)}
-              />
-              <span>Hide games without saves</span>
-            </label>
-            <div className="backup-filter-tabs" role="tablist" aria-label="Filter backup games">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'withSaves', label: 'With saves' },
-                  { id: 'noSaves', label: 'No saves' },
-                  { id: 'conflicts', label: conflictCount > 0 ? `Conflicts (${conflictCount})` : 'Conflicts' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={gamesFilter === tab.id}
-                  className={`backup-filter-tab${gamesFilter === tab.id ? ' backup-filter-tab--active' : ''}`}
-                  onClick={() => setGamesFilter(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {filteredGames.length === 0 ? (
-            <div className="backup-empty-state">
-              {games.length === 0
-                ? 'No managed games found in Steam yet.'
-                : 'No games match the current search or filter.'}
-            </div>
-          ) : (
-            <div className="backup-games-list">
-              {filteredGames.map((entry) => {
-                const badge = saveSourceMeta(entry.saveSource);
-                const remoteStatus = cloud.remoteStatusByApp[entry.appId];
-                const effectiveStatus: CloudSyncStatus = entry.pendingConflict
-                  ? 'conflict'
-                  : (remoteStatus?.status ?? 'unknown');
-                const statusPill = cloudStatusPillMeta(effectiveStatus);
-                const remoteSubtitle = remoteStatus ? formatRemoteMetaSubtitle(remoteStatus) : null;
-                const isRowBusy = cloud.activeAppId === entry.appId;
-                const isMenuOpen = openMenuAppId === entry.appId;
-                const pathsTooltip = entry.resolvedPaths.length > 0 ? entry.resolvedPaths.join('\n') : undefined;
-
-                const primaryLabel = isRowBusy
-                  ? 'Working...'
-                  : effectiveStatus === 'cloudNewer'
-                    ? 'Restore ↓'
-                    : effectiveStatus === 'localOnly'
-                      ? 'Backup ↑'
-                      : 'Sync';
-
-                return (
-                  <div className="backup-game-row" key={entry.appId}>
-                    <div className="backup-game-info">
-                      <div className="backup-game-title-line">
-                        <span className="backup-game-name">{entry.name}</span>
-                        <span className="backup-game-appid">{entry.appId}</span>
-                        <span className={badge.className} title={pathsTooltip}>
-                          {badge.label}
-                        </span>
-                        {statusPill && <span className={statusPill.className}>{statusPill.label}</span>}
-                      </div>
-                      <div className="backup-game-meta">
-                        {remoteSubtitle ? (
-                          <span
-                            title={
-                              remoteStatus?.remoteUpdatedAt ? formatTimestamp(remoteStatus.remoteUpdatedAt) : undefined
-                            }
-                          >
-                            {remoteSubtitle}
-                          </span>
-                        ) : (
-                          <span>
-                            {entry.lastSyncedAt
-                              ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
-                              : 'Never synced'}
-                          </span>
-                        )}
-                        {entry.resolvedPaths.length > 0 && (
-                          <span className="backup-game-path-preview" title={pathsTooltip}>
-                            {entry.resolvedPaths[0]}
-                            {entry.resolvedPaths.length > 1 ? ` (+${entry.resolvedPaths.length - 1})` : ''}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="backup-game-actions">
-                      {entry.pendingConflict ? (
-                        <button
-                          type="button"
-                          className="action-btn backup-btn-conflict"
-                          disabled={anySyncBusy}
-                          onClick={() => cloud.openConflict(entry.pendingConflict!)}
-                        >
-                          Resolve !
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="action-btn backup-btn-primary"
-                          disabled={anySyncBusy || !cloudReady}
-                          title={testDisabledTitle}
-                          onClick={() => void handleGameSmartSync(entry)}
-                        >
-                          {primaryLabel}
-                        </button>
-                      )}
-                      <div className="backup-overflow-wrap">
-                        <button
-                          type="button"
-                          className="action-btn backup-overflow-trigger"
-                          aria-label={`More actions for ${entry.name}`}
-                          aria-haspopup="menu"
-                          aria-expanded={isMenuOpen}
-                          disabled={anySyncBusy}
-                          onClick={() => setOpenMenuAppId((prev) => (prev === entry.appId ? null : entry.appId))}
-                        >
-                          ⋯
-                        </button>
-                        {isMenuOpen && (
-                          <div className="backup-overflow-menu" role="menu">
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="backup-overflow-item"
-                              disabled={anySyncBusy || !cloudReady}
-                              onClick={() => {
-                                setOpenMenuAppId(null);
-                                void handleGameBackup(entry);
-                              }}
-                            >
-                              Force Backup
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="backup-overflow-item"
-                              disabled={anySyncBusy || !cloudReady}
-                              onClick={() => {
-                                setOpenMenuAppId(null);
-                                void handleGameRestore(entry);
-                              }}
-                            >
-                              Force Restore
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="backup-overflow-item"
-                              disabled={anySyncBusy}
-                              onClick={() => {
-                                setOpenMenuAppId(null);
-                                openPathsModal(entry);
-                              }}
-                            >
-                              Save Paths
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="backup-overflow-item"
-                              disabled={anySyncBusy}
-                              onClick={() => {
-                                setOpenMenuAppId(null);
-                                void openSafetyModal(entry);
-                              }}
-                            >
-                              Safety Backups
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+      {/* External Tool Install Gate Modal */}
+      {toolInstallTarget && (
+        <ExternalToolInstallModal
+          key={toolInstallTarget.toolId}
+          status={toolInstallTarget}
+          onInstalled={() => void handleToolInstalled()}
+          onCancel={() => setToolInstallTarget(null)}
+        />
+      )}
 
       {/* Custom Save Paths Modal */}
       {pathsModalGame && (
@@ -1342,7 +1330,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         >
           <p className="uninstall-modal-lead">
             Add one or more folders to override automatic save detection for App {pathsModalGame.appId}. Leave empty to
-            use PCGamingWiki / Steam Cloud automatic discovery.
+            use Steam Cloud / PCGamingWiki automatic discovery.
           </p>
 
           {pathsModalGame.saveSource !== 'custom' && pathsModalGame.resolvedPaths.length > 0 && (
@@ -1357,7 +1345,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           )}
 
           <div className="backup-paths-controls">
-            <button type="button" className="action-btn" onClick={() => void handlePickCustomFolder()}>
+            <button type="button" className="dlc-btn dlc-btn-ghost" onClick={() => void handlePickCustomFolder()}>
               Pick folder
             </button>
             <input
@@ -1374,7 +1362,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                 }
               }}
             />
-            <button type="button" className="action-btn" onClick={handleAddManualPath}>
+            <button type="button" className="dlc-btn dlc-btn-ghost" onClick={handleAddManualPath}>
               Add
             </button>
           </div>
@@ -1388,7 +1376,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                   <span title={pathItem}>{pathItem}</span>
                   <button
                     type="button"
-                    className="action-btn"
+                    className="dlc-btn dlc-btn-ghost"
                     onClick={() => setDraftCustomPaths((prev) => prev.filter((p) => p !== pathItem))}
                   >
                     Remove
@@ -1453,7 +1441,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                   </span>
                   <button
                     type="button"
-                    className="action-btn"
+                    className="dlc-btn dlc-btn-ghost"
                     disabled={cloud.busy}
                     onClick={() => void handleRestoreSafetySnapshot(snap.snapshotId)}
                   >

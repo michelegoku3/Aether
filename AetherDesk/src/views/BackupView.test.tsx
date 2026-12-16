@@ -15,32 +15,41 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
-const makeStatus = (ready: boolean, provider = ready ? 'drive' : ''): CloudStatusSnapshot => ({
-  setupState: ready ? (provider ? 'ready' : 'providerUnconfigured') : 'toolsMissing',
-  enabled: Boolean(provider),
-  autoSyncOnExit: true,
-  provider,
-  remoteName: 'aether-cloud',
-  remotePath: 'AetherCloud',
-  machineId: 'pc-test',
-  ludusavi: {
+const makeStatus = (
+  ready: boolean,
+  provider = ready ? 'drive' : '',
+  overrides?: Partial<Pick<CloudStatusSnapshot, 'ludusavi' | 'rclone'>>
+): CloudStatusSnapshot => {
+  const ludusavi = overrides?.ludusavi ?? {
     toolId: 'ludusavi',
     displayName: 'Ludusavi',
     state: ready ? 'ready' : 'missing',
     installedVersion: ready ? 'v0.31.0' : null,
     requiredVersion: 'v0.31.0',
     downloadSizeBytes: 13_802_820,
-  },
-  rclone: {
+  };
+  const rclone = overrides?.rclone ?? {
     toolId: 'rclone',
     displayName: 'rclone',
     state: ready ? 'ready' : 'missing',
     installedVersion: ready ? 'v1.76.1' : null,
     requiredVersion: 'v1.76.1',
     downloadSizeBytes: 31_728_496,
-  },
-  apps: [],
-});
+  };
+  const bothReady = ludusavi.state === 'ready' && rclone.state === 'ready';
+  return {
+    setupState: bothReady ? (provider ? 'ready' : 'providerUnconfigured') : 'toolsMissing',
+    enabled: Boolean(provider),
+    autoSyncOnExit: true,
+    provider,
+    remoteName: 'aether-cloud',
+    remotePath: 'AetherCloud',
+    machineId: 'pc-test',
+    ludusavi,
+    rclone,
+    apps: [],
+  };
+};
 
 const makeSettings = (overrides: Partial<AppSettings> = {}): AppSettings => ({
   hubcap_api_key: '',
@@ -154,45 +163,95 @@ describe('BackupView', () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'get_settings') return makeSettings();
       if (cmd === 'save_settings') return (args as { settings: AppSettings }).settings;
-      if (cmd === 'install_external_tool') return makeStatus(true).ludusavi;
+      if (cmd === 'install_external_tool') {
+        const toolId = (args as { toolId: string }).toolId;
+        return toolId === 'rclone' ? makeStatus(true).rclone : makeStatus(true).ludusavi;
+      }
       return undefined;
     });
   });
 
-  it('expands setup by default when tools are missing and shows install buttons', async () => {
-    vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue(makeStatus(false));
+  it('gates Backup behind ExternalToolInstallModal and chains Ludusavi then rclone seamlessly', async () => {
+    let ludusaviReady = false;
+    let rcloneReady = false;
+    vi.spyOn(cloudApi, 'cloudGetStatus').mockImplementation(async () =>
+      makeStatus(ludusaviReady && rcloneReady, '', {
+        ludusavi: makeStatus(ludusaviReady).ludusavi,
+        rclone: makeStatus(rcloneReady).rclone,
+      })
+    );
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_settings') return makeSettings();
+      if (cmd === 'save_settings') return (args as { settings: AppSettings }).settings;
+      if (cmd === 'install_external_tool') {
+        const toolId = (args as { toolId: string }).toolId;
+        if (toolId === 'ludusavi') {
+          ludusaviReady = true;
+          return makeStatus(true).ludusavi;
+        }
+        rcloneReady = true;
+        return makeStatus(true).rclone;
+      }
+      return undefined;
+    });
 
     render(<BackupView />);
 
-    const installBtn = await screen.findByRole('button', { name: 'Install Ludusavi' });
-    const testBtn = screen.getByRole('button', { name: 'Test connection' });
-    expect(testBtn).toBeDisabled();
-    expect(testBtn).toHaveAttribute('title', 'Install Ludusavi and rclone first');
+    // Gate card is shown and tabs are hidden while tools are missing.
+    const gateBtn = await screen.findByRole('button', { name: 'Install required tools' });
+    expect(screen.queryByRole('tab', { name: 'Games' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Setup' })).toBeNull();
 
-    fireEvent.click(installBtn);
+    // First click opens ExternalToolInstallModal for Ludusavi.
+    fireEvent.click(gateBtn);
+    expect(await screen.findByText('Install Ludusavi')).toBeTruthy();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('install_external_tool', { toolId: 'ludusavi' });
     });
+
+    // Closing the completed Ludusavi modal automatically prompts for rclone.
+    expect(await screen.findByText('Ludusavi installed')).toBeTruthy();
+    fireEvent.click(screen.getByText('Close'));
+    const rcloneDialog = await screen.findByRole('dialog');
+    expect(within(rcloneDialog).getByText('Install rclone')).toBeTruthy();
+
+    fireEvent.click(within(rcloneDialog).getByRole('button', { name: 'Install' }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('install_external_tool', { toolId: 'rclone' });
+    });
+
+    // Closing the completed rclone modal unlocks Backup on the Setup tab (provider unconfigured).
+    expect(await screen.findByText('rclone installed')).toBeTruthy();
+    fireEvent.click(screen.getByText('Close'));
+    expect(await screen.findByRole('tab', { name: 'Setup', selected: true })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Games', selected: false })).toBeTruthy();
   });
 
-  it('collapses setup automatically when ready and reveals Google Drive advanced OAuth fields on toggle', async () => {
+  it('defaults to Games tab when ready, exposes Setup tab without redundant sections, and reveals Google Drive OAuth', async () => {
     vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue(makeStatus(true, 'onedrive'));
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'get_settings') return makeSettings({ cloud_provider: 'onedrive', cloud_saves_enabled: true });
       return undefined;
     });
 
-    render(<BackupView />);
+    const { container } = render(<BackupView />);
 
-    const configureBtn = await screen.findByRole('button', { name: 'Configure' });
+    expect(await screen.findByRole('tab', { name: 'Games', selected: true })).toBeTruthy();
     expect(screen.queryByLabelText('Cloud provider')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
+    expect(container.querySelector('.action-btn')).toBeNull();
 
-    fireEvent.click(configureBtn);
+    fireEvent.click(screen.getByRole('tab', { name: 'Setup' }));
 
     const select = (await screen.findByLabelText('Cloud provider')) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe('oneDrive'));
+
+    // Redundant Cloud Options / External Tools sections are gone.
+    expect(screen.queryByLabelText('Enable Cloud Saves')).toBeNull();
+    expect(screen.queryByText('External Tools')).toBeNull();
+    expect(screen.getByLabelText('Auto-backup on game exit')).toBeTruthy();
+    expect(screen.getByText('What to Sync')).toBeTruthy();
 
     fireEvent.change(select, { target: { value: 'drive' } });
     expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeTruthy();
@@ -208,6 +267,7 @@ describe('BackupView', () => {
       'href',
       'https://rclone.org/drive/#making-your-own-client-id'
     );
+    expect(container.querySelector('.action-btn')).toBeNull();
   });
 
   it('suppresses red error toast when OAuth connect rejects with CANCELLED', async () => {
@@ -238,10 +298,11 @@ describe('BackupView', () => {
     expect(toastSpy).not.toHaveBeenCalledWith(expect.stringContaining('CANCELLED'), 'error', expect.anything());
   });
 
-  it('auto-checks cloud status, filters games, runs smart sync, and exposes overflow actions', async () => {
+  it('auto-checks cloud status, renders AddDlcModal rows with center-right badges, and exposes Open save folder & overflow actions', async () => {
     vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue(makeStatus(true, 'drive'));
     vi.spyOn(cloudApi, 'cloudListBackupGames').mockResolvedValue(sampleGames);
     const fetchStatusSpy = vi.spyOn(cloudApi, 'cloudFetchRemoteStatus').mockResolvedValue(sampleRemoteStatuses);
+    const openFolderSpy = vi.spyOn(cloudApi, 'cloudOpenSaveFolder').mockResolvedValue(undefined);
     const smartSyncSpy = vi.spyOn(cloudApi, 'cloudSmartSyncGame').mockResolvedValue({
       appId: 3618390,
       phase: 'synced',
@@ -287,25 +348,29 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    const { container } = render(<BackupView />);
 
     expect(await screen.findByText('Gamblers Table')).toBeTruthy();
     await waitFor(() => expect(fetchStatusSpy).toHaveBeenCalledOnce());
 
-    // Cloud status pill and remote metadata subtitle appear
-    const gamblersRow = screen.getByText('Gamblers Table').closest('.backup-game-row') as HTMLElement;
-    expect(within(gamblersRow).getByText('Cloud newer ↓')).toBeTruthy();
+    // AddDlcModal row styling with center-right badges and NO truncated path preview.
+    const gamblersRow = screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement;
+    expect(gamblersRow).toBeTruthy();
+    expect(gamblersRow.querySelector('.backup-game-path-preview')).toBeNull();
+    const badgesEl = gamblersRow.querySelector('.dlc-row-badges') as HTMLElement;
+    expect(within(badgesEl).getByText('Steam Cloud')).toBeTruthy();
+    expect(within(badgesEl).getByText('Cloud newer ↓')).toBeTruthy();
     expect(within(gamblersRow).getByText(/DESKTOP-ROBERTO/)).toBeTruthy();
     expect(within(gamblersRow).getByText(/9\.2 KB/)).toBeTruthy();
+    expect(container.querySelector('.action-btn')).toBeNull();
 
-    // Hide games without saves toggle hides Unknown Indie
-    const hideNoSavesToggle = screen.getByLabelText('Hide games without saves');
-    fireEvent.click(hideNoSavesToggle);
+    // Filter buttons hide Unknown Indie under "With saves".
+    fireEvent.click(screen.getByRole('button', { name: 'With saves' }));
     expect(screen.queryByText('Unknown Indie')).toBeNull();
-    fireEvent.click(hideNoSavesToggle);
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
     expect(screen.getByText('Unknown Indie')).toBeTruthy();
 
-    // Primary smart sync button for cloudNewer is "Restore ↓" and invokes cloudSmartSyncGame
+    // Primary smart sync button for cloudNewer is "Restore ↓" and invokes cloudSmartSyncGame.
     fireEvent.click(within(gamblersRow).getByRole('button', { name: 'Restore ↓' }));
     await waitFor(() => {
       expect(smartSyncSpy).toHaveBeenCalledWith({
@@ -320,7 +385,18 @@ describe('BackupView', () => {
       });
     });
 
-    // Overflow menu exposes Force Backup and Force Restore
+    // Overflow menu exposes Open save folder (enabled for Gamblers Table, disabled for Unknown Indie).
+    fireEvent.click(within(gamblersRow).getByRole('button', { name: 'More actions for Gamblers Table' }));
+    const openFolderItem = await screen.findByRole('menuitem', { name: 'Open save folder' });
+    expect(openFolderItem).toBeEnabled();
+    fireEvent.click(openFolderItem);
+    await waitFor(() => expect(openFolderSpy).toHaveBeenCalledWith(3618390));
+
+    const indieRow = screen.getByText('Unknown Indie').closest('.dlc-row') as HTMLElement;
+    fireEvent.click(within(indieRow).getByRole('button', { name: 'More actions for Unknown Indie' }));
+    expect(await screen.findByRole('menuitem', { name: 'Open save folder' })).toBeDisabled();
+
+    // Overflow menu exposes Force Backup and Force Restore.
     fireEvent.click(within(gamblersRow).getByRole('button', { name: 'More actions for Gamblers Table' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Force Backup' }));
     await waitFor(() => {
@@ -374,7 +450,7 @@ describe('BackupView', () => {
 
     render(<BackupView />);
 
-    const gamblersRow = (await screen.findByText('Gamblers Table')).closest('.backup-game-row') as HTMLElement;
+    const gamblersRow = (await screen.findByText('Gamblers Table')).closest('.dlc-row') as HTMLElement;
     await waitFor(() => expect(within(gamblersRow).getByRole('button', { name: 'Restore ↓' })).toBeTruthy());
 
     fireEvent.click(within(gamblersRow).getByRole('button', { name: 'Restore ↓' }));
@@ -410,7 +486,7 @@ describe('BackupView', () => {
 
     render(<BackupView />);
 
-    const indieRow = (await screen.findByText('Unknown Indie')).closest('.backup-game-row') as HTMLElement;
+    const indieRow = (await screen.findByText('Unknown Indie')).closest('.dlc-row') as HTMLElement;
     fireEvent.click(within(indieRow).getByRole('button', { name: 'More actions for Unknown Indie' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Save Paths' }));
 
