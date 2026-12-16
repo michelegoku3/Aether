@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
   CLOUD_TRANSFER_PROGRESS_EVENT,
@@ -8,15 +8,18 @@ import {
   type CloudStatusSnapshot,
   type CloudSyncScopeOverride,
   type CloudTransferProgress,
+  type RemoteAppStatus,
   type SafetyBackupInfo,
   type SyncRunResult,
 } from '../types/cloud';
 import {
   cloudBackupGame,
+  cloudFetchRemoteStatus,
   cloudGetStatus,
   cloudListSafetyBackups,
   cloudRestoreGame,
   cloudRestoreSafetyBackup,
+  cloudSmartSyncGame,
   cloudSyncAll,
 } from '../util/cloudApi';
 import { isCancelledError, toErrorMessage } from '../util/errors';
@@ -26,6 +29,11 @@ type PendingSteamCloseAction =
       kind: 'restore';
       appId: number;
       conflictResolution: CloudConflictResolution | null;
+      scopeOverride: CloudSyncScopeOverride | null;
+    }
+  | {
+      kind: 'smartSync';
+      appId: number;
       scopeOverride: CloudSyncScopeOverride | null;
     }
   | { kind: 'safety'; appId: number; snapshotId: string };
@@ -39,7 +47,10 @@ export interface UseCloudSavesResult {
   resolvingConflictChoice: CloudConflictResolution | null;
   pendingSteamClose: PendingSteamCloseAction | null;
   safetyBackups: SafetyBackupInfo[];
+  remoteStatusByApp: Record<number, RemoteAppStatus>;
+  checkingCloud: boolean;
   refresh: () => Promise<void>;
+  refreshRemoteStatus: () => Promise<Record<number, RemoteAppStatus>>;
   getAppState: (appId: number) => AppCloudState | undefined;
   backupGame: (appId: number, scopeOverride?: CloudSyncScopeOverride | null) => Promise<SyncRunResult | null>;
   restoreGame: (
@@ -50,10 +61,18 @@ export interface UseCloudSavesResult {
       scopeOverride?: CloudSyncScopeOverride | null;
     }
   ) => Promise<SyncRunResult | null>;
+  smartSyncGame: (
+    appId: number,
+    options?: {
+      allowSteamKill?: boolean;
+      scopeOverride?: CloudSyncScopeOverride | null;
+    }
+  ) => Promise<SyncRunResult | null>;
   openConflict: (info: CloudConflictInfo) => void;
   resolveConflict: (resolution: CloudConflictResolution) => Promise<SyncRunResult | null>;
   dismissConflict: () => void;
   confirmSteamClose: () => Promise<void>;
+  confirmRestoreSavesOnly: (fallbackScope?: CloudSyncScopeOverride) => Promise<void>;
   cancelSteamClose: () => void;
   loadSafetyBackups: (appId: number) => Promise<SafetyBackupInfo[]>;
   restoreSafetyBackup: (appId: number, snapshotId: string, allowSteamKill?: boolean) => Promise<boolean>;
@@ -71,6 +90,9 @@ export function useCloudSaves(
   const [resolvingConflictChoice, setResolvingConflictChoice] = useState<CloudConflictResolution | null>(null);
   const [pendingSteamClose, setPendingSteamClose] = useState<PendingSteamCloseAction | null>(null);
   const [safetyBackups, setSafetyBackups] = useState<SafetyBackupInfo[]>([]);
+  const [remoteStatusByApp, setRemoteStatusByApp] = useState<Record<number, RemoteAppStatus>>({});
+  const [checkingCloud, setCheckingCloud] = useState(false);
+  const remoteStatusRequestIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
@@ -79,6 +101,51 @@ export function useCloudSaves(
     } catch {
       // Ignore when cloud status cannot be read in non-Tauri environments.
     }
+  }, []);
+
+  const refreshRemoteStatus = useCallback(async (): Promise<Record<number, RemoteAppStatus>> => {
+    const requestId = ++remoteStatusRequestIdRef.current;
+    setCheckingCloud(true);
+    try {
+      const list = await cloudFetchRemoteStatus();
+      const map: Record<number, RemoteAppStatus> = {};
+      for (const item of list) {
+        map[item.appId] = item;
+      }
+      if (requestId === remoteStatusRequestIdRef.current) {
+        setRemoteStatusByApp(map);
+      }
+      return map;
+    } catch (err) {
+      if (requestId === remoteStatusRequestIdRef.current) {
+        onStatus?.(toErrorMessage(err), 'error');
+      }
+      return {};
+    } finally {
+      if (requestId === remoteStatusRequestIdRef.current) {
+        setCheckingCloud(false);
+      }
+    }
+  }, [onStatus]);
+
+  const markAppSyncedInRemoteCache = useCallback((appId: number, syncedAt: number | null) => {
+    remoteStatusRequestIdRef.current += 1;
+    setRemoteStatusByApp((prev) => ({
+      ...prev,
+      [appId]: {
+        ...(prev[appId] ?? {
+          appId,
+          remoteMachineName: null,
+          remoteMachineId: null,
+          remoteFileCount: null,
+          remoteTotalBytes: null,
+          remoteSha256: null,
+        }),
+        appId,
+        status: 'upToDate',
+        remoteUpdatedAt: syncedAt ?? prev[appId]?.remoteUpdatedAt ?? null,
+      },
+    }));
   }, []);
 
   useEffect(() => {
@@ -117,6 +184,9 @@ export function useCloudSaves(
           setConflict(result.conflict);
           onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
         } else {
+          if (result.phase === 'synced' && result.savesSynced) {
+            markAppSyncedInRemoteCache(appId, result.syncedAt);
+          }
           onStatus?.(result.message || 'Cloud backup completed.', 'success');
         }
         await refresh();
@@ -134,7 +204,7 @@ export function useCloudSaves(
         setProgress(null);
       }
     },
-    [onStatus, refresh]
+    [markAppSyncedInRemoteCache, onStatus, refresh]
   );
 
   const restoreGame = useCallback(
@@ -160,6 +230,9 @@ export function useCloudSaves(
           scopeOverride,
         });
         setConflict(null);
+        if (result.phase === 'synced' && result.savesSynced) {
+          markAppSyncedInRemoteCache(appId, result.syncedAt);
+        }
         onStatus?.(result.message || 'Cloud restore completed.', 'success');
         await refresh();
         return result;
@@ -182,7 +255,60 @@ export function useCloudSaves(
         setProgress(null);
       }
     },
-    [onStatus, refresh]
+    [markAppSyncedInRemoteCache, onStatus, refresh]
+  );
+
+  const smartSyncGame = useCallback(
+    async (
+      appId: number,
+      options?: {
+        allowSteamKill?: boolean;
+        scopeOverride?: CloudSyncScopeOverride | null;
+      }
+    ): Promise<SyncRunResult | null> => {
+      const allowSteamKill = options?.allowSteamKill ?? false;
+      const scopeOverride = options?.scopeOverride ?? null;
+      setBusy(true);
+      setActiveAppId(appId);
+      setProgress(null);
+      try {
+        const result = await cloudSmartSyncGame({
+          appId,
+          allowSteamKill,
+          scopeOverride,
+        });
+        if (result.phase === 'conflict' && result.conflict) {
+          setConflict(result.conflict);
+          onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
+        } else {
+          setConflict(null);
+          if (result.phase === 'synced') {
+            markAppSyncedInRemoteCache(appId, result.syncedAt);
+          }
+          onStatus?.(result.message || 'Cloud sync completed.', 'success');
+        }
+        await refresh();
+        return result;
+      } catch (err) {
+        if (isCancelledError(err)) {
+          onStatus?.('Cloud sync cancelled.', 'info');
+          return null;
+        }
+        const msg = toErrorMessage(err);
+        if (msg.startsWith('STEAM_RUNNING:')) {
+          setConflict(null);
+          setPendingSteamClose({ kind: 'smartSync', appId, scopeOverride });
+          return null;
+        }
+        onStatus?.(msg, 'error');
+        return null;
+      } finally {
+        setBusy(false);
+        setActiveAppId(null);
+        setProgress(null);
+      }
+    },
+    [markAppSyncedInRemoteCache, onStatus, refresh]
   );
 
   const resolveConflict = useCallback(
@@ -242,10 +368,43 @@ export function useCloudSaves(
         conflictResolution: action.conflictResolution,
         scopeOverride: action.scopeOverride,
       });
+    } else if (action.kind === 'smartSync') {
+      await smartSyncGame(action.appId, {
+        allowSteamKill: true,
+        scopeOverride: action.scopeOverride,
+      });
     } else {
       await restoreSafetyBackup(action.appId, action.snapshotId, true);
     }
-  }, [pendingSteamClose, restoreGame, restoreSafetyBackup]);
+  }, [pendingSteamClose, restoreGame, restoreSafetyBackup, smartSyncGame]);
+
+  const confirmRestoreSavesOnly = useCallback(
+    async (fallbackScope?: CloudSyncScopeOverride) => {
+      const action = pendingSteamClose;
+      setPendingSteamClose(null);
+      if (!action || action.kind === 'safety') return;
+      const baseScope = action.scopeOverride ?? fallbackScope;
+      const savesOnlyScope: CloudSyncScopeOverride = {
+        includeSaves: true,
+        includeAchievements: false,
+        includePlaytime: false,
+        includeLuaManifests: baseScope?.includeLuaManifests ?? true,
+      };
+      if (action.kind === 'restore') {
+        await restoreGame(action.appId, {
+          allowSteamKill: false,
+          conflictResolution: action.conflictResolution,
+          scopeOverride: savesOnlyScope,
+        });
+      } else {
+        await smartSyncGame(action.appId, {
+          allowSteamKill: false,
+          scopeOverride: savesOnlyScope,
+        });
+      }
+    },
+    [pendingSteamClose, restoreGame, smartSyncGame]
+  );
 
   const syncAll = useCallback(async (): Promise<SyncRunResult[]> => {
     setBusy(true);
@@ -271,14 +430,19 @@ export function useCloudSaves(
     resolvingConflictChoice,
     pendingSteamClose,
     safetyBackups,
+    remoteStatusByApp,
+    checkingCloud,
     refresh,
+    refreshRemoteStatus,
     getAppState,
     backupGame,
     restoreGame,
+    smartSyncGame,
     openConflict: (info: CloudConflictInfo) => setConflict(info),
     resolveConflict,
     dismissConflict: () => setConflict(null),
     confirmSteamClose,
+    confirmRestoreSavesOnly,
     cancelSteamClose: () => setPendingSteamClose(null),
     loadSafetyBackups,
     restoreSafetyBackup,

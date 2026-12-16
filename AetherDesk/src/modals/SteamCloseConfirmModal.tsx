@@ -1,5 +1,10 @@
 import { ModalShell } from '../ui/ModalShell';
 
+export interface SteamCloseConfirmSecondaryAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface SteamCloseConfirmModalProps {
   /** User accepted closing Steam. The caller runs the operation with the kill allowed. */
   onConfirm: () => void;
@@ -11,6 +16,8 @@ export interface SteamCloseConfirmModalProps {
    * keeps uninstalling). Without it NO is a plain dismissal.
    */
   onReject?: () => void;
+  /** Optional middle action (for example, restoring saves only while keeping Steam open). */
+  secondaryAction?: SteamCloseConfirmSecondaryAction | null;
 }
 
 /**
@@ -22,7 +29,12 @@ export interface SteamCloseConfirmModalProps {
  * The dialog owns no progress state: the caller dismisses it before starting
  * the operation, so the panel behind it carries the locked "working" state.
  */
-export const SteamCloseConfirmModal = ({ onConfirm, onCancel, onReject }: SteamCloseConfirmModalProps) => (
+export const SteamCloseConfirmModal = ({
+  onConfirm,
+  onCancel,
+  onReject,
+  secondaryAction,
+}: SteamCloseConfirmModalProps) => (
   <ModalShell
     title="Close Steam?"
     onClose={onCancel}
@@ -36,6 +48,11 @@ export const SteamCloseConfirmModal = ({ onConfirm, onCancel, onReject }: SteamC
       <button type="button" className="uninstall-btn uninstall-btn-danger" onClick={onConfirm}>
         Yes
       </button>
+      {secondaryAction && (
+        <button type="button" className="uninstall-btn uninstall-btn-secondary" onClick={secondaryAction.onClick}>
+          {secondaryAction.label}
+        </button>
+      )}
       <button type="button" className="uninstall-btn uninstall-btn-secondary" onClick={onReject ?? onCancel}>
         No
       </button>

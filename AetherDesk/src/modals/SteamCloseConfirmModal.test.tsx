@@ -46,4 +46,23 @@ describe('SteamCloseConfirmModal', () => {
     expect(onCancel).toHaveBeenCalledOnce();
     expect(onConfirm).not.toHaveBeenCalled();
   });
+
+  it('renders and invokes optional secondaryAction without breaking default buttons', () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const onSecondary = vi.fn();
+    render(
+      <SteamCloseConfirmModal
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+        secondaryAction={{ label: 'Restore saves only', onClick: onSecondary }}
+      />
+    );
+
+    const btn = screen.getByRole('button', { name: 'Restore saves only' });
+    fireEvent.click(btn);
+    expect(onSecondary).toHaveBeenCalledOnce();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
 });

@@ -87,4 +87,28 @@ describe('CloudConflictModal', () => {
     expect(screen.getByRole('button', { name: 'Keeping local…' })).toBeDisabled();
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
   });
+
+  it('renders friendly machine names, file counts and formatted sizes when provided', () => {
+    render(
+      <CloudConflictModal
+        gameName="Portal 2"
+        conflict={{
+          ...sampleConflict,
+          localMachineName: 'DESKTOP-ROBERTO',
+          localFileCount: 1,
+          localTotalBytes: 2048,
+          remoteMachineName: 'LAPTOP-ROBERTO',
+          remoteFileCount: 4,
+          remoteTotalBytes: 9420,
+        }}
+        onResolve={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('This PC (DESKTOP-ROBERTO)')).toBeTruthy();
+    expect(screen.getByText('Cloud (LAPTOP-ROBERTO)')).toBeTruthy();
+    expect(screen.getByText('1 file · 2.0 KB')).toBeTruthy();
+    expect(screen.getByText('4 files · 9.2 KB')).toBeTruthy();
+  });
 });
