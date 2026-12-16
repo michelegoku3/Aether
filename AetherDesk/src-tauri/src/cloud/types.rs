@@ -137,6 +137,42 @@ pub enum CloudConflictResolution {
     UseRemote,
 }
 
+/// High-level cloud sync status for an AppID derived from remote metadata and
+/// local sync checkpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudSyncStatus {
+    UpToDate,
+    CloudNewer,
+    LocalOnly,
+    Conflict,
+    Unknown,
+}
+
+/// Remote metadata and classified sync status for a single AppID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAppStatus {
+    pub app_id: u32,
+    pub status: CloudSyncStatus,
+    pub remote_updated_at: Option<u64>,
+    pub remote_machine_name: Option<String>,
+    pub remote_machine_id: Option<String>,
+    pub remote_file_count: Option<u64>,
+    pub remote_total_bytes: Option<u64>,
+    pub remote_sha256: Option<String>,
+}
+
+/// Pure 3-way smart sync decision for a single game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SmartSyncDecision {
+    Backup,
+    Restore,
+    UpToDate,
+    Conflict,
+}
+
 /// Explicit per-app sync state machine phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,8 +4,10 @@ import type {
   CloudConfigureProviderArgs,
   CloudRestoreGameArgs,
   CloudRestoreSafetyBackupArgs,
+  CloudSmartSyncGameArgs,
   CloudStatusSnapshot,
   CloudSyncScopeOverride,
+  RemoteAppStatus,
   SafetyBackupInfo,
   SyncRunResult,
 } from '../types/cloud';
@@ -52,6 +54,18 @@ export function cloudRestoreGame(args: CloudRestoreGameArgs): Promise<SyncRunRes
 
 export function cloudSyncAll(): Promise<SyncRunResult[]> {
   return invoke<SyncRunResult[]>('cloud_sync_all');
+}
+
+export function cloudFetchRemoteStatus(): Promise<RemoteAppStatus[]> {
+  return invoke<RemoteAppStatus[]>('cloud_fetch_remote_status');
+}
+
+export function cloudSmartSyncGame(args: CloudSmartSyncGameArgs): Promise<SyncRunResult> {
+  return invoke<SyncRunResult>('cloud_smart_sync_game', {
+    appId: args.appId,
+    allowSteamKill: args.allowSteamKill,
+    scopeOverride: args.scopeOverride ?? null,
+  });
 }
 
 export function cloudListBackupGames(): Promise<BackupGameEntry[]> {

@@ -918,6 +918,11 @@ fn documented_command_contracts_have_the_expected_keys() {
             ],
         ),
         ("cloud_sync_all", &[]),
+        ("cloud_fetch_remote_status", &[]),
+        (
+            "cloud_smart_sync_game",
+            &["appId", "allowSteamKill", "scopeOverride"],
+        ),
         ("cloud_list_backup_games", &[]),
         ("cloud_set_custom_save_paths", &["appId", "paths"]),
         ("cloud_pick_save_folder", &[]),

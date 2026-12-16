@@ -1072,6 +1072,25 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         }
     }
 
+    /// Copies an optional remote directory with `--retries 1`.
+    ///
+    /// Returns `Ok(true)` if the directory was copied, `Ok(false)` when it does
+    /// not exist yet, or `Err(CloudError::AuthExpired(..))` on expired OAuth.
+    pub fn copy_dir_optional(&self, source: &str, destination: &str) -> Result<bool, CloudError> {
+        let args = vec![
+            "copy".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--retries".to_string(),
+            "1".to_string(),
+        ];
+        match self.run_checked(&args) {
+            Ok(_) => Ok(true),
+            Err(CloudError::AuthExpired(msg)) => Err(CloudError::AuthExpired(msg)),
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Lists entries at `remote_target` as structured JSON (`rclone lsjson`).
     pub fn list_remote_json(
         &self,
@@ -1793,5 +1812,27 @@ mod tests {
         );
         assert!(hint.contains("rate_limit_exceeded"));
         assert!(hint.contains("Advanced OAuth"));
+    }
+
+    #[test]
+    fn copy_dir_optional_uses_single_retry_and_returns_false_when_missing() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(3),
+            stdout: String::new(),
+            stderr: "Failed to copy: directory not found".to_string(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner.clone());
+
+        let found = adapter
+            .copy_dir_optional("remote:saves/.aether_meta", "probe_dir")
+            .unwrap();
+        assert!(!found);
+
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&"copy".to_string()));
+        assert!(calls[0].windows(2).any(|w| w == ["--retries", "1"]));
     }
 }

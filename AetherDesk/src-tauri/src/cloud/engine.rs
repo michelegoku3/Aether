@@ -10,8 +10,8 @@
 use crate::cloud::ludusavi::LudusaviCustomGame;
 use crate::cloud::state::{AppCloudState, CloudConflictInfo, CloudSyncState};
 use crate::cloud::types::{
-    AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncDirection, SaveMachineMeta,
-    SavePathSource,
+    AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncDirection, CloudSyncStatus,
+    RemoteAppStatus, SaveMachineMeta, SavePathSource, SmartSyncDecision,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -210,6 +210,67 @@ pub fn detect_save_conflict(
         remote_file_count: remote.file_count,
         remote_total_bytes: remote.total_bytes,
     })
+}
+
+/// Evaluates the 3-way smart sync decision from remote, local, and last-synced
+/// content hashes.
+///
+/// Never silently overwrites differing local saves when `last_synced_sha` is
+/// absent or matches neither side; those cases return `SmartSyncDecision::Conflict`.
+pub fn decide_smart_sync(
+    remote_sha: Option<&str>,
+    local_sha: Option<&str>,
+    last_synced_sha: Option<&str>,
+) -> SmartSyncDecision {
+    let remote = remote_sha.map(str::trim).filter(|s| !s.is_empty());
+    let local = local_sha.map(str::trim).filter(|s| !s.is_empty());
+    let base = last_synced_sha.map(str::trim).filter(|s| !s.is_empty());
+
+    match (remote, local) {
+        (None, _) => SmartSyncDecision::Backup,
+        (Some(_), None) => SmartSyncDecision::Restore,
+        (Some(r), Some(l)) if r == l => SmartSyncDecision::UpToDate,
+        (Some(r), Some(_)) if base == Some(r) => SmartSyncDecision::Backup,
+        (Some(_), Some(l)) if base == Some(l) => SmartSyncDecision::Restore,
+        (Some(_), Some(_)) => SmartSyncDecision::Conflict,
+    }
+}
+
+/// Classifies an app's cloud sync status from remote metadata and local sync
+/// state without reading local save files or running Ludusavi.
+pub fn classify_remote_status(
+    app_id: u32,
+    local_state: Option<&AppCloudState>,
+    remote_meta: Option<&SaveMachineMeta>,
+) -> RemoteAppStatus {
+    let valid_remote = remote_meta.filter(|m| !m.content_sha256.trim().is_empty());
+    let has_conflict = local_state
+        .and_then(|s| s.pending_conflict.as_ref())
+        .is_some();
+    let last_synced = local_state.and_then(|s| s.last_synced_sha.as_deref());
+
+    let status = if has_conflict {
+        CloudSyncStatus::Conflict
+    } else if let Some(remote) = valid_remote {
+        if last_synced == Some(remote.content_sha256.as_str()) {
+            CloudSyncStatus::UpToDate
+        } else {
+            CloudSyncStatus::CloudNewer
+        }
+    } else {
+        CloudSyncStatus::LocalOnly
+    };
+
+    RemoteAppStatus {
+        app_id,
+        status,
+        remote_updated_at: valid_remote.map(|m| m.updated_at),
+        remote_machine_name: valid_remote.and_then(|m| m.machine_name.clone()),
+        remote_machine_id: valid_remote.map(|m| m.machine_id.clone()),
+        remote_file_count: valid_remote.and_then(|m| m.file_count),
+        remote_total_bytes: valid_remote.and_then(|m| m.total_bytes),
+        remote_sha256: valid_remote.map(|m| m.content_sha256.clone()),
+    }
 }
 
 /// Applies the outcome of a sync or conflict resolution to `CloudSyncState`.
@@ -693,5 +754,113 @@ mod tests {
         assert_eq!(file_count, 2);
         assert_eq!(total_bytes, 11);
         assert_eq!(sha, hash_directory_contents(tmp.path()).unwrap());
+    }
+
+    #[test]
+    fn decide_smart_sync_covers_all_three_way_cases() {
+        // 1. No remote, local present -> Backup
+        assert_eq!(
+            decide_smart_sync(None, Some("sha-local"), None),
+            SmartSyncDecision::Backup
+        );
+        // 2. No remote, no local -> Backup (artifacts only / no saves)
+        assert_eq!(
+            decide_smart_sync(None, None, None),
+            SmartSyncDecision::Backup
+        );
+        // 3. Remote exists, no local -> Restore (fresh PC pull)
+        assert_eq!(
+            decide_smart_sync(Some("sha-remote"), None, None),
+            SmartSyncDecision::Restore
+        );
+        // 4. Remote == Local -> UpToDate
+        assert_eq!(
+            decide_smart_sync(Some("sha-same"), Some("sha-same"), None),
+            SmartSyncDecision::UpToDate
+        );
+        // 5. Remote != Local, last_synced == remote -> Backup (local fast-forward)
+        assert_eq!(
+            decide_smart_sync(Some("sha-old"), Some("sha-new"), Some("sha-old")),
+            SmartSyncDecision::Backup
+        );
+        // 6. Remote != Local, last_synced == local -> Restore (remote fast-forward)
+        assert_eq!(
+            decide_smart_sync(Some("sha-new"), Some("sha-old"), Some("sha-old")),
+            SmartSyncDecision::Restore
+        );
+        // 7a. Remote != Local, last_synced == None -> Conflict (never silently overwrite)
+        assert_eq!(
+            decide_smart_sync(Some("sha-remote"), Some("sha-local"), None),
+            SmartSyncDecision::Conflict
+        );
+        // 7b. Remote != Local, last_synced == older base -> Conflict (3-way divergence)
+        assert_eq!(
+            decide_smart_sync(Some("sha-remote"), Some("sha-local"), Some("sha-base")),
+            SmartSyncDecision::Conflict
+        );
+    }
+
+    #[test]
+    fn classify_remote_status_maps_conflict_cloud_newer_up_to_date_and_local_only() {
+        let remote = SaveMachineMeta {
+            app_id: 620,
+            ludusavi_game_name: Some("Portal 2".to_string()),
+            source_user_profile: "C:/Users/A".to_string(),
+            source_steam_root: "C:/Steam".to_string(),
+            source_account_id: None,
+            updated_at: 2000,
+            content_sha256: "sha-remote".to_string(),
+            machine_id: "pc-a".to_string(),
+            save_source: SavePathSource::Ludusavi,
+            custom_save_paths: Vec::new(),
+            machine_name: Some("DESKTOP-A".to_string()),
+            file_count: Some(4),
+            total_bytes: Some(9216),
+        };
+
+        // No remote -> LocalOnly
+        let local_only = classify_remote_status(620, None, None);
+        assert_eq!(local_only.status, CloudSyncStatus::LocalOnly);
+        assert_eq!(local_only.remote_updated_at, None);
+
+        // Remote exists, no local checkpoint -> CloudNewer
+        let newer = classify_remote_status(620, None, Some(&remote));
+        assert_eq!(newer.status, CloudSyncStatus::CloudNewer);
+        assert_eq!(newer.remote_machine_name.as_deref(), Some("DESKTOP-A"));
+        assert_eq!(newer.remote_file_count, Some(4));
+        assert_eq!(newer.remote_total_bytes, Some(9216));
+
+        // Remote exists and matches last_synced_sha -> UpToDate
+        let synced_state = AppCloudState {
+            app_id: 620,
+            last_synced_sha: Some("sha-remote".to_string()),
+            ..Default::default()
+        };
+        let up_to_date = classify_remote_status(620, Some(&synced_state), Some(&remote));
+        assert_eq!(up_to_date.status, CloudSyncStatus::UpToDate);
+
+        // Pending conflict takes precedence -> Conflict
+        let conflict_state = AppCloudState {
+            app_id: 620,
+            last_synced_sha: Some("sha-remote".to_string()),
+            pending_conflict: Some(CloudConflictInfo {
+                app_id: 620,
+                local_sha256: "l".to_string(),
+                local_updated_at: 1,
+                local_machine_id: "pc-b".to_string(),
+                remote_sha256: "r".to_string(),
+                remote_updated_at: 2,
+                remote_machine_id: "pc-a".to_string(),
+                local_machine_name: None,
+                local_file_count: None,
+                local_total_bytes: None,
+                remote_machine_name: None,
+                remote_file_count: None,
+                remote_total_bytes: None,
+            }),
+            ..Default::default()
+        };
+        let conflict = classify_remote_status(620, Some(&conflict_state), Some(&remote));
+        assert_eq!(conflict.status, CloudSyncStatus::Conflict);
     }
 }

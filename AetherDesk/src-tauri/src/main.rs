@@ -342,6 +342,8 @@ fn main() {
             commands::cloud::cloud_backup_game,
             commands::cloud::cloud_restore_game,
             commands::cloud::cloud_sync_all,
+            commands::cloud::cloud_fetch_remote_status,
+            commands::cloud::cloud_smart_sync_game,
             commands::cloud::cloud_list_backup_games,
             commands::cloud::cloud_set_custom_save_paths,
             commands::cloud::cloud_pick_save_folder,

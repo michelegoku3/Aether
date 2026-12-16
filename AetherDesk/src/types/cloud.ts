@@ -4,6 +4,19 @@ export type CloudSetupState = 'toolsMissing' | 'toolsCorrupted' | 'providerUncon
 
 export type CloudSyncDirection = 'backup' | 'restore';
 
+export type CloudSyncStatus = 'upToDate' | 'cloudNewer' | 'localOnly' | 'conflict' | 'unknown';
+
+export interface RemoteAppStatus {
+  appId: number;
+  status: CloudSyncStatus;
+  remoteUpdatedAt: number | null;
+  remoteMachineName: string | null;
+  remoteMachineId: string | null;
+  remoteFileCount: number | null;
+  remoteTotalBytes: number | null;
+  remoteSha256: string | null;
+}
+
 export type CloudConflictResolution = 'keepLocal' | 'useRemote';
 
 export type SavePathSource = 'custom' | 'ludusavi' | 'steamUfs' | 'none';
@@ -63,6 +76,12 @@ export interface CloudConflictInfo {
   remoteSha256: string;
   remoteUpdatedAt: number;
   remoteMachineId: string;
+  localMachineName?: string | null;
+  localFileCount?: number | null;
+  localTotalBytes?: number | null;
+  remoteMachineName?: string | null;
+  remoteFileCount?: number | null;
+  remoteTotalBytes?: number | null;
 }
 
 export interface AppCloudState {
@@ -157,6 +176,12 @@ export type CloudRestoreGameArgs = {
   appId: number;
   allowSteamKill: boolean;
   conflictResolution?: CloudConflictResolution | null;
+  scopeOverride?: CloudSyncScopeOverride | null;
+};
+
+export type CloudSmartSyncGameArgs = {
+  appId: number;
+  allowSteamKill: boolean;
   scopeOverride?: CloudSyncScopeOverride | null;
 };
 

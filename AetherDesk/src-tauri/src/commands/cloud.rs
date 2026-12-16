@@ -10,11 +10,12 @@ use crate::cloud::artifacts::{
     ArtifactSyncOptions,
 };
 use crate::cloud::engine::{
-    build_restore_custom_games, detect_save_conflict, dir_has_files, evaluate_sync_guards,
-    format_backup_message, format_restore_message, hash_directory_contents,
-    plan_conflict_resolution, record_artifact_sync_checkpoint, record_pending_conflict,
-    record_save_source, record_sync_checkpoint, summarize_directory_contents, LocalSaveSnapshot,
-    SyncRunResult, SyncScopeFlags, CLOUD_CONFIG_LOCK, PLAYTIME_GLOBAL_LOCK,
+    build_restore_custom_games, classify_remote_status, decide_smart_sync, detect_save_conflict,
+    dir_has_files, evaluate_sync_guards, format_backup_message, format_restore_message,
+    hash_directory_contents, plan_conflict_resolution, record_artifact_sync_checkpoint,
+    record_pending_conflict, record_save_source, record_sync_checkpoint,
+    summarize_directory_contents, LocalSaveSnapshot, SyncRunResult, SyncScopeFlags,
+    CLOUD_CONFIG_LOCK, PLAYTIME_GLOBAL_LOCK,
 };
 use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
@@ -41,7 +42,8 @@ use crate::cloud::state::{
 };
 use crate::cloud::types::{
     AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncBatchProgress, CloudSyncDirection,
-    CloudTransferProgress, LocalMachineContext, SaveMachineMeta, SavePathSource,
+    CloudTransferProgress, LocalMachineContext, RemoteAppStatus, SaveMachineMeta, SavePathSource,
+    SmartSyncDecision,
 };
 use crate::commands::command_steam_path;
 use crate::core::paths::LocalAppPaths;
@@ -563,6 +565,371 @@ pub async fn cloud_sync_all(app: tauri::AppHandle) -> Result<Vec<SyncRunResult>,
         }
     }
     result.map_err(String::from)
+}
+
+/// Fetches remote save metadata in a single `rclone copy` call and classifies
+/// each known game against local sync checkpoints without running Ludusavi or
+/// acquiring `cloud_sync.lock`.
+#[tauri::command]
+pub async fn cloud_fetch_remote_status(
+    app: tauri::AppHandle,
+) -> Result<Vec<RemoteAppStatus>, String> {
+    let steam_root = PathBuf::from(command_steam_path(&app)?);
+    let settings = SettingsManager::new(&app).load();
+    if settings.cloud_provider.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_fetch_remote_status_blocking(&steam_root, &settings)
+    })
+    .await
+    .map_err(|e| format!("Cloud remote status task failed: {e}"))?;
+
+    if let Err(err) = &result {
+        let clean = sanitize_rclone_output(&err.to_string());
+        crate::desk_log_warn!("cloud", "Cloud remote status check failed: {clean}");
+    }
+    result.map_err(String::from)
+}
+
+/// Performs a 3-way smart sync for `app_id`: backs up when local fast-forwards,
+/// restores when remote fast-forwards, reports `Synced` when identical, and
+/// pauses with `Conflict` when both sides diverged.
+#[tauri::command]
+pub async fn cloud_smart_sync_game(
+    app: tauri::AppHandle,
+    app_id: u32,
+    allow_steam_kill: bool,
+    scope_override: Option<SyncScopeFlags>,
+) -> Result<SyncRunResult, String> {
+    if app_id == 0 {
+        return Err("Valid Steam AppID is required.".to_string());
+    }
+    let steam_root = PathBuf::from(command_steam_path(&app)?);
+    let settings = SettingsManager::new(&app).load();
+    if settings.cloud_provider.trim().is_empty() {
+        return Err("Configure a cloud provider before syncing.".to_string());
+    }
+
+    let scope = scope_from_settings(&settings, scope_override);
+    evaluate_sync_guards(
+        app_id,
+        CloudSyncDirection::Backup,
+        scope,
+        false,
+        false,
+        is_steam_running(),
+    )
+    .map_err(|(_, err)| err.to_string())?;
+
+    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
+    let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
+    let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_smart_sync")
+        .await
+        .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
+    reset_sync_cancel();
+
+    let app_handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_smart_sync_game_blocking(
+            &app_handle,
+            &steam_root,
+            &settings,
+            app_id,
+            allow_steam_kill,
+            scope_override,
+        )
+    })
+    .await
+    .map_err(|e| format!("Cloud smart sync task failed: {e}"))?;
+
+    if let Err(err) = &result {
+        if !matches!(err, CloudError::Cancelled | CloudError::SteamRunning(_)) {
+            let clean = sanitize_rclone_output(&err.to_string());
+            crate::desk_log_warn!("cloud", "Cloud smart sync failed for app {app_id}: {clean}");
+        }
+    }
+    result.map_err(String::from)
+}
+
+fn run_fetch_remote_status_blocking(
+    steam_root: &Path,
+    settings: &crate::core::settings::AppSettings,
+) -> Result<Vec<RemoteAppStatus>, CloudError> {
+    let rclone_exe = require_tool_ready(ExternalToolId::Rclone)?;
+    let rclone = RcloneAdapter::new(
+        rclone_exe,
+        LocalAppPaths::cloud_rclone_config_path(),
+        SystemProcessRunner,
+    );
+
+    let data_root = LocalAppPaths::data_root();
+    let state_dir = LocalAppPaths::state_dir();
+    let remote_base = remote_spec(&settings.cloud_remote_name, &settings.cloud_remote_path);
+    let probe_dir = LocalAppPaths::cloud_staging_dir().join(format!(
+        "remote_meta_probe_{}_{}",
+        std::process::id(),
+        now_secs()
+    ));
+    let _ = fs::remove_dir_all(&probe_dir);
+    fs::create_dir_all(&probe_dir)
+        .map_err(|e| CloudError::Io(format!("create {}: {e}", probe_dir.display())))?;
+
+    let copy_res = rclone.copy_dir_optional(
+        &format!("{remote_base}/saves/.aether_meta"),
+        &probe_dir.to_string_lossy(),
+    );
+    let mut remote_by_app: BTreeMap<u32, SaveMachineMeta> = BTreeMap::new();
+    if matches!(copy_res, Ok(true)) {
+        if let Ok(entries) = fs::read_dir(&probe_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                {
+                    if let Ok(raw) = fs::read_to_string(&path) {
+                        if let Ok(meta) = serde_json::from_str::<SaveMachineMeta>(&raw) {
+                            if meta.app_id > 0 {
+                                remote_by_app.insert(meta.app_id, meta);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&probe_dir);
+    copy_res?;
+
+    let sync_state = load_or_init_state(&state_dir)?;
+    let local_entries = build_backup_game_entries(steam_root, &data_root, &sync_state);
+    let mut all_app_ids = std::collections::BTreeSet::new();
+    for entry in &local_entries {
+        all_app_ids.insert(entry.app_id);
+    }
+    for &app_id in remote_by_app.keys() {
+        all_app_ids.insert(app_id);
+    }
+
+    let statuses = all_app_ids
+        .into_iter()
+        .map(|app_id| {
+            classify_remote_status(
+                app_id,
+                sync_state.apps.get(&app_id),
+                remote_by_app.get(&app_id),
+            )
+        })
+        .collect();
+    Ok(statuses)
+}
+
+fn run_smart_sync_game_blocking(
+    app: &tauri::AppHandle,
+    steam_root: &Path,
+    settings: &crate::core::settings::AppSettings,
+    app_id: u32,
+    allow_steam_kill: bool,
+    scope_override: Option<SyncScopeFlags>,
+) -> Result<SyncRunResult, CloudError> {
+    let scope = scope_from_settings(settings, scope_override);
+    if !scope.include_saves {
+        return run_backup_game_blocking(
+            app,
+            steam_root,
+            settings,
+            app_id,
+            BackupRunOptions {
+                scope_override,
+                ..Default::default()
+            },
+        );
+    }
+
+    let rclone_exe = require_tool_ready(ExternalToolId::Rclone)?;
+    let ludusavi_exe = require_tool_ready(ExternalToolId::Ludusavi)?;
+    let rclone = RcloneAdapter::new(
+        rclone_exe,
+        LocalAppPaths::cloud_rclone_config_path(),
+        SystemProcessRunner,
+    );
+
+    let state_dir = LocalAppPaths::state_dir();
+    let staging_saves = LocalAppPaths::cloud_staging_dir().join("saves");
+    fs::create_dir_all(&staging_saves)
+        .map_err(|e| CloudError::Io(format!("create {}: {e}", staging_saves.display())))?;
+
+    let mut sync_state = load_or_init_state(&state_dir)?;
+    let remote_base = remote_spec(&settings.cloud_remote_name, &settings.cloud_remote_path);
+    let now = now_secs();
+    let account_id = resolve_active_account_id(steam_root);
+
+    let remote_meta_spec = format!("{remote_base}/saves/.aether_meta/{app_id}.json");
+    let temp_meta = LocalAppPaths::cloud_staging_dir().join(format!("smart_meta_{app_id}.json"));
+    let remote_meta: Option<SaveMachineMeta> =
+        if rclone.copy_file_optional(&remote_meta_spec, &temp_meta.to_string_lossy())? {
+            let parsed = fs::read_to_string(&temp_meta)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+            let _ = fs::remove_file(&temp_meta);
+            parsed
+        } else {
+            None
+        };
+
+    // Stage local saves into the staging directory (read-only on game files) to
+    // compute the local content digest and file/size summary.
+    let ludusavi_cfg_dir = LocalAppPaths::cloud_ludusavi_config_dir();
+    let base_cfg = LudusaviConfig {
+        backup_path: staging_saves.clone(),
+        format: LudusaviBackupFormat::Zip,
+        redirects: Vec::new(),
+        steam_root: Some(steam_root.to_path_buf()),
+        custom_games: Vec::new(),
+    };
+    write_config_yaml(&ludusavi_cfg_dir, &base_cfg)?;
+
+    let ludusavi =
+        LudusaviAdapter::new(ludusavi_exe, ludusavi_cfg_dir.clone(), SystemProcessRunner);
+    let custom_paths = sync_state
+        .apps
+        .get(&app_id)
+        .map(|s| s.custom_save_paths.clone())
+        .unwrap_or_default();
+    let ufs_cfg = read_app_ufs_config(steam_root, app_id);
+    let install_proj = SteamLibraryScanner::new(steam_root).install_projection();
+    let path_env = WindowsPathEnv::from_system(
+        steam_root,
+        account_id.map(|id| id.to_string()),
+        resolve_game_install_dir(&install_proj, app_id),
+    );
+    let target = resolve_save_target_with_finder(
+        app_id,
+        &custom_paths,
+        ufs_cfg.as_ref(),
+        &path_env,
+        |id| ludusavi.find_by_steam_id(id),
+    )?;
+    let resolved_save_source = target.source;
+    record_save_source(&mut sync_state, app_id, target.source);
+
+    let mut local_summary: Option<(String, u64, u64)> = None;
+    let resolved_game_name = target.game_name.clone();
+    if let Some(game_name) = target.game_name.clone() {
+        if let Some(custom_game) = target.to_custom_game() {
+            let mut cfg_with_custom = base_cfg;
+            cfg_with_custom.custom_games = vec![custom_game];
+            write_config_yaml(&ludusavi_cfg_dir, &cfg_with_custom)?;
+        }
+        let game_staging_dir = staging_saves.join(&game_name);
+        let _ = fs::remove_dir_all(&game_staging_dir);
+        let _ = ludusavi.backup(&game_name, false)?;
+        if dir_has_files(&game_staging_dir) {
+            local_summary = Some(summarize_directory_contents(&game_staging_dir)?);
+        }
+    }
+
+    let last_synced_sha = sync_state
+        .apps
+        .get(&app_id)
+        .and_then(|s| s.last_synced_sha.as_deref());
+    let decision = decide_smart_sync(
+        remote_meta.as_ref().map(|m| m.content_sha256.as_str()),
+        local_summary.as_ref().map(|(sha, _, _)| sha.as_str()),
+        last_synced_sha,
+    );
+
+    crate::desk_log_info!(
+        "cloud",
+        "Smart sync decision for app {app_id}: {:?} (remote={}, local={})",
+        decision,
+        remote_meta.is_some(),
+        local_summary.is_some()
+    );
+
+    match decision {
+        SmartSyncDecision::UpToDate => {
+            if let Some(remote) = remote_meta {
+                record_sync_checkpoint(
+                    &mut sync_state,
+                    app_id,
+                    resolved_game_name.or(remote.ludusavi_game_name),
+                    remote.content_sha256,
+                    now,
+                    CloudSyncDirection::Backup,
+                );
+                save_state(&state_dir, &sync_state)?;
+            }
+            Ok(SyncRunResult {
+                app_id,
+                phase: AppSyncPhase::Synced,
+                direction: CloudSyncDirection::Backup,
+                conflict: None,
+                synced_at: Some(now),
+                message: "Cloud saves are already up to date.".to_string(),
+                saves_synced: false,
+                artifacts_synced: false,
+                save_source: resolved_save_source,
+            })
+        }
+        SmartSyncDecision::Conflict => {
+            let remote = remote_meta.expect("Conflict decision requires remote metadata");
+            let (local_sha, local_file_count, local_total_bytes) =
+                local_summary.expect("Conflict decision requires local saves");
+            let conflict = CloudConflictInfo {
+                app_id,
+                local_sha256: local_sha,
+                local_updated_at: now,
+                local_machine_id: sync_state.machine_id.clone(),
+                remote_sha256: remote.content_sha256,
+                remote_updated_at: remote.updated_at,
+                remote_machine_id: remote.machine_id,
+                local_machine_name: Some(current_machine_name()),
+                local_file_count: Some(local_file_count),
+                local_total_bytes: Some(local_total_bytes),
+                remote_machine_name: remote.machine_name,
+                remote_file_count: remote.file_count,
+                remote_total_bytes: remote.total_bytes,
+            };
+            record_pending_conflict(&mut sync_state, conflict.clone());
+            save_state(&state_dir, &sync_state)?;
+            Ok(SyncRunResult {
+                app_id,
+                phase: AppSyncPhase::Conflict,
+                direction: CloudSyncDirection::Backup,
+                conflict: Some(conflict),
+                synced_at: None,
+                message: "Local and cloud saves have both changed. Choose which version to keep."
+                    .to_string(),
+                saves_synced: false,
+                artifacts_synced: false,
+                save_source: resolved_save_source,
+            })
+        }
+        SmartSyncDecision::Backup => run_backup_game_blocking(
+            app,
+            steam_root,
+            settings,
+            app_id,
+            BackupRunOptions {
+                scope_override,
+                skip_manifest_update: true,
+                ..Default::default()
+            },
+        ),
+        SmartSyncDecision::Restore => run_restore_game_blocking(
+            app,
+            steam_root,
+            settings,
+            app_id,
+            allow_steam_kill,
+            None,
+            scope_override,
+        ),
+    }
 }
 
 fn run_sync_all_blocking(
