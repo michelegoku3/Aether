@@ -32,4 +32,31 @@ describe('clearCachedCovers', () => {
 
     expect(localStorage.getItem('aether_library_filter')).toBe('installed');
   });
+
+  it('evicts the oldest persisted entries when over MAX_PERSISTED_ENTRIES', () => {
+    clearCachedCovers();
+    const baseTime = Date.now() - 10_000;
+    for (let i = 0; i < 205; i++) {
+      localStorage.setItem(
+        `aether_cover_v4_${i}`,
+        JSON.stringify({
+          v: 4,
+          url: `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${i}/library_capsule.jpg`,
+          fit: 'portrait',
+          cachedAt: baseTime + i,
+        })
+      );
+    }
+
+    // Trigger lazy sweep via getCachedCover on the newest entry.
+    expect(getCachedCover('204')).not.toBeNull();
+
+    // Oldest 5 entries (0..4) must be evicted; newest entries (5..204) kept.
+    for (let i = 0; i < 5; i++) {
+      expect(localStorage.getItem(`aether_cover_v4_${i}`)).toBeNull();
+    }
+    for (let i = 5; i < 205; i++) {
+      expect(localStorage.getItem(`aether_cover_v4_${i}`)).not.toBeNull();
+    }
+  });
 });

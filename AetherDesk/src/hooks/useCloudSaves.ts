@@ -92,7 +92,11 @@ export function useCloudSaves(
   const [safetyBackups, setSafetyBackups] = useState<SafetyBackupInfo[]>([]);
   const [remoteStatusByApp, setRemoteStatusByApp] = useState<Record<number, RemoteAppStatus>>({});
   const [checkingCloud, setCheckingCloud] = useState(false);
-  const remoteStatusRequestIdRef = useRef(0);
+  // Separate the payload-freshness epoch from the in-flight counter so an
+  // optimistic local mutation can discard a stale response without stranding
+  // `checkingCloud` in `true`.
+  const remoteStatusEpochRef = useRef(0);
+  const remoteStatusInFlightRef = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
@@ -104,32 +108,49 @@ export function useCloudSaves(
   }, []);
 
   const refreshRemoteStatus = useCallback(async (): Promise<Record<number, RemoteAppStatus>> => {
-    const requestId = ++remoteStatusRequestIdRef.current;
+    const epoch = ++remoteStatusEpochRef.current;
+    remoteStatusInFlightRef.current += 1;
     setCheckingCloud(true);
+    console.debug(`[sm=cloud_remote_status] start epoch=${epoch} in_flight=${remoteStatusInFlightRef.current}`);
     try {
       const list = await cloudFetchRemoteStatus();
       const map: Record<number, RemoteAppStatus> = {};
       for (const item of list) {
         map[item.appId] = item;
       }
-      if (requestId === remoteStatusRequestIdRef.current) {
+      if (epoch === remoteStatusEpochRef.current) {
         setRemoteStatusByApp(map);
+        console.debug(`[sm=cloud_remote_status] applied epoch=${epoch} entries=${list.length}`);
+      } else {
+        console.debug(
+          `[sm=cloud_remote_status] stale_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`
+        );
       }
       return map;
     } catch (err) {
-      if (requestId === remoteStatusRequestIdRef.current) {
+      if (epoch === remoteStatusEpochRef.current) {
+        console.warn(`[sm=cloud_remote_status] error epoch=${epoch} message=${toErrorMessage(err)}`);
         onStatus?.(toErrorMessage(err), 'error');
+      } else {
+        console.debug(
+          `[sm=cloud_remote_status] stale_error_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`
+        );
       }
       return {};
     } finally {
-      if (requestId === remoteStatusRequestIdRef.current) {
+      remoteStatusInFlightRef.current = Math.max(0, remoteStatusInFlightRef.current - 1);
+      if (remoteStatusInFlightRef.current === 0) {
         setCheckingCloud(false);
+        console.debug(`[sm=cloud_remote_status] idle epoch=${epoch}`);
       }
     }
   }, [onStatus]);
 
   const markAppSyncedInRemoteCache = useCallback((appId: number, syncedAt: number | null) => {
-    remoteStatusRequestIdRef.current += 1;
+    const nextEpoch = ++remoteStatusEpochRef.current;
+    console.debug(
+      `[sm=cloud_remote_status] optimistic_sync app_id=${appId} epoch=${nextEpoch} in_flight=${remoteStatusInFlightRef.current}`
+    );
     setRemoteStatusByApp((prev) => ({
       ...prev,
       [appId]: {

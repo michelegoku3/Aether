@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
 import { useCloudSaves } from './useCloudSaves';
 import * as cloudApi from '../util/cloudApi';
-import { CLOUD_TRANSFER_PROGRESS_EVENT, type CloudTransferProgress } from '../types/cloud';
+import { CLOUD_TRANSFER_PROGRESS_EVENT, type CloudTransferProgress, type RemoteAppStatus } from '../types/cloud';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(),
@@ -160,5 +160,62 @@ describe('useCloudSaves', () => {
       conflictResolution: 'useRemote',
       scopeOverride: null,
     });
+  });
+
+  it('clears checkingCloud when backup completes while refreshRemoteStatus is in flight', async () => {
+    let resolveRemoteStatus: ((items: RemoteAppStatus[]) => void) | null = null;
+    vi.spyOn(cloudApi, 'cloudFetchRemoteStatus').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRemoteStatus = resolve;
+        })
+    );
+    vi.spyOn(cloudApi, 'cloudBackupGame').mockResolvedValueOnce({
+      appId: 620,
+      phase: 'synced',
+      direction: 'backup',
+      savesSynced: true,
+      conflict: null,
+      syncedAt: 1_700_000_100,
+      message: 'Cloud backup completed.',
+    });
+
+    const { result } = renderHook(() => useCloudSaves());
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    let refreshPromise: Promise<unknown> | null = null;
+    act(() => {
+      refreshPromise = result.current.refreshRemoteStatus();
+    });
+    expect(result.current.checkingCloud).toBe(true);
+
+    // Completing a backup bumps the remote status epoch optimistically while
+    // refreshRemoteStatus is still in flight.
+    await act(async () => {
+      await result.current.backupGame(620);
+    });
+    expect(result.current.remoteStatusByApp[620]?.status).toBe('upToDate');
+
+    // When the stale refreshRemoteStatus resolves, it must discard its stale
+    // payload AND still reset checkingCloud back to false.
+    await act(async () => {
+      resolveRemoteStatus?.([
+        {
+          appId: 620,
+          status: 'cloudNewer',
+          remoteUpdatedAt: 1_700_000_000,
+          remoteMachineName: 'pc-2',
+          remoteMachineId: 'pc-2',
+          remoteFileCount: 1,
+          remoteTotalBytes: 100,
+          remoteSha256: 'stale',
+        },
+      ]);
+      await refreshPromise;
+    });
+
+    expect(result.current.checkingCloud).toBe(false);
+    expect(result.current.remoteStatusByApp[620]?.status).toBe('upToDate');
+    expect(result.current.remoteStatusByApp[620]?.remoteUpdatedAt).toBe(1_700_000_100);
   });
 });

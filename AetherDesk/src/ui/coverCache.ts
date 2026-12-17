@@ -9,8 +9,15 @@ const COVER_CACHE_PREFIX = 'aether_cover_v4_';
  *  long sessions browsing thousands of pages, and localStorage is swept when
  *  it exceeds MAX_PERSISTED_ENTRIES. */
 const COVER_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const COVER_CACHE_MAX_FUTURE_SKEW_MS = 60 * 1000; // 1 minute clock-skew tolerance
 const MAX_MEMORY_ENTRIES = 500;
 const MAX_PERSISTED_ENTRIES = 200;
+
+const isValidCachedAt = (cachedAt: unknown, now: number): cachedAt is number =>
+  typeof cachedAt === 'number' &&
+  Number.isFinite(cachedAt) &&
+  now - cachedAt <= COVER_CACHE_TTL_MS &&
+  cachedAt <= now + COVER_CACHE_MAX_FUTURE_SKEW_MS;
 
 /** Bounded LRU map for in-memory cover resolution. `get` promotes the key to
  *  most-recent so eviction drops the least-recently-used; `set` inserts and
@@ -66,13 +73,7 @@ const sweepStaleEntries = () => {
           continue;
         }
         const env = JSON.parse(raw) as Partial<PersistedCoverEnvelope>;
-        if (
-          env.v !== 4 ||
-          typeof env.cachedAt !== 'number' ||
-          !env.url ||
-          !isCoverAssetUrl(env.url) ||
-          now - env.cachedAt > COVER_CACHE_TTL_MS
-        ) {
+        if (env.v !== 4 || !isValidCachedAt(env.cachedAt, now) || !env.url || !isCoverAssetUrl(env.url)) {
           toRemove.push(key);
           continue;
         }
@@ -89,15 +90,23 @@ const sweepStaleEntries = () => {
       }
     });
     // If we're still over the persisted cap, evict the oldest entries.
+    let evictedCount = 0;
     if (kept.length > MAX_PERSISTED_ENTRIES) {
       kept.sort((a, b) => a.cachedAt - b.cachedAt);
-      kept.slice(MAX_PERSISTED_ENTRIES).forEach(({ key }) => {
+      const excess = kept.length - MAX_PERSISTED_ENTRIES;
+      kept.slice(0, excess).forEach(({ key }) => {
         try {
           localStorage.removeItem(key);
+          evictedCount += 1;
         } catch {
           /* ignore */
         }
       });
+    }
+    if (toRemove.length > 0 || evictedCount > 0) {
+      console.debug(
+        `[sm=cover_cache] sweep expired_or_invalid=${toRemove.length} evicted_oldest=${evictedCount} kept=${kept.length - evictedCount}`
+      );
     }
   } catch {
     // localStorage unavailable (private mode / quota) — nothing to do.
@@ -112,8 +121,7 @@ const parseCachedCover = (raw: string | null): ResolvedCover | null => {
       env.v === 4 &&
       typeof env.url === 'string' &&
       (env.fit === 'portrait' || env.fit === 'landscape') &&
-      typeof env.cachedAt === 'number' &&
-      Date.now() - env.cachedAt <= COVER_CACHE_TTL_MS &&
+      isValidCachedAt(env.cachedAt, Date.now()) &&
       isCoverAssetUrl(env.url)
     ) {
       return { url: env.url, fit: env.fit };
@@ -165,6 +173,7 @@ export const saveCachedCover = (appId: string, cover: ResolvedCover) => {
  *  cached, so the next cover resolution goes back to Steam. */
 export const clearCachedCovers = () => {
   memoryCoverCache.clear();
+  haveSweptKeys = false;
   try {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith(COVER_CACHE_PREFIX)) {
