@@ -27,7 +27,7 @@ use tokio::task::JoinSet;
 use crate::steam::resolve::resolve_steam_path;
 use crate::steam::update_advisory::{
     detect_local_steam_build, detect_local_steam_channel, has_valid_manifest_url,
-    resolve_remote_policy,
+    resolve_remote_policy, SteamChannel,
 };
 use crate::steam::update_guard::SteamUpdateGuard;
 
@@ -701,8 +701,35 @@ fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String>
     }
 }
 
-/// Runs the end-to-end native Steam client downgrade to the approved Stable
-/// build published in `MigoReleases/state/steam_update.json`.
+/// Pinned sync only runs on the Stable channel; Beta installations are never
+/// altered by AetherDesk.
+pub(crate) fn require_stable_channel(channel: SteamChannel) -> Result<(), String> {
+    match channel {
+        SteamChannel::Stable => Ok(()),
+        SteamChannel::Beta => Err(
+            "Steam is on the Beta channel. Switch to Stable in Steam settings before updating or downgrading."
+                .to_string(),
+        ),
+        SteamChannel::Unknown => Err(
+            "Could not verify the Steam client channel. Ensure Steam is on the Stable channel and try again."
+                .to_string(),
+        ),
+    }
+}
+
+pub(crate) fn sync_action_past_tense(
+    initial_build: Option<u64>,
+    target_build: u64,
+) -> &'static str {
+    if initial_build.is_some_and(|b| b < target_build) {
+        "updated"
+    } else {
+        "downgraded"
+    }
+}
+
+/// Runs the end-to-end native Steam client update/downgrade to the approved
+/// Stable build published in `MigoReleases/state/steam_update.json`.
 pub async fn run_steam_downgrade<F>(
     steam_path: &str,
     allow_steam_kill: bool,
@@ -720,12 +747,14 @@ where
 
     crate::desk_log_info!(
         "steam_downgrade",
-        "Starting Steam client downgrade (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={})",
+        "Starting pinned Steam client sync (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={})",
         steam_dir.display(),
         initial_channel,
         initial_build,
         allow_steam_kill
     );
+
+    require_stable_channel(initial_channel)?;
 
     let policy = resolve_remote_policy(true).await?;
     let target_build = policy.stable.approved_build;
@@ -838,25 +867,17 @@ where
         backup.had_beta_marker
     );
 
-    // Remove `package/beta` and `steam.cfg` BEFORE running `-forcesteamupdate`:
-    // `package/beta` would otherwise ask the bootstrapper for the beta manifest,
-    // and `BootStrapperInhibitAll=Enable` can prevent the downgrade itself.
-    let beta_path = steam_dir.join("package").join("beta");
-    if beta_path.is_file() {
-        fs::remove_file(&beta_path)
-            .map_err(|e| format!("Failed to remove package/beta before downgrade: {e}"))?;
-        crate::desk_log_info!(
-            "steam_downgrade",
-            "Removed package/beta to switch to Stable"
-        );
-    }
+    // Remove `steam.cfg` BEFORE running `-forcesteamupdate`, because
+    // `BootStrapperInhibitAll=Enable` can prevent the bootstrapper from
+    // applying the pinned build.
     let cfg_path = steam_dir.join("steam.cfg");
     if cfg_path.is_file() {
         fs::remove_file(&cfg_path)
-            .map_err(|e| format!("Failed to remove steam.cfg before downgrade: {e}"))?;
+            .map_err(|e| format!("Failed to remove steam.cfg before sync: {e}"))?;
         crate::desk_log_info!(
             "steam_downgrade",
-            "Temporarily removed steam.cfg so bootstrapper can apply downgrade"
+            "Temporarily removed steam.cfg so bootstrapper can apply build {}",
+            target_build
         );
     }
 
@@ -900,10 +921,6 @@ where
     })
     .await;
 
-    if beta_path.is_file() {
-        let _ = fs::remove_file(&beta_path);
-    }
-
     let resulting_build = detect_local_steam_build(&steam_dir);
     crate::desk_log_info!(
         "steam_downgrade",
@@ -942,6 +959,7 @@ where
         target_build,
     });
 
+    let action = sync_action_past_tense(initial_build, target_build);
     let spawn_dir = steam_dir.clone();
     let spawned =
         tokio::task::spawn_blocking(move || crate::core::steam_process::spawn_steam(&spawn_dir))
@@ -950,13 +968,14 @@ where
     crate::core::steam_monitor::mark(true);
     crate::desk_log_info!(
         "steam_downgrade",
-        "Steam downgrade complete (build {}); relaunched '{}'",
+        "Steam {} to build {}; relaunched '{}'",
+        action,
         target_build,
         spawned.display()
     );
 
     Ok(format!(
-        "Steam downgraded to build {target_build}, updates locked, and Steam is restarting."
+        "Steam {action} to build {target_build}, updates locked, and Steam is restarting."
     ))
 }
 
@@ -1042,6 +1061,26 @@ mod tests {
         drop(first);
         let second = DowngradeGuard::try_acquire().expect("reacquire after drop");
         drop(second);
+    }
+
+    #[test]
+    fn sync_action_label_distinguishes_upgrade_and_downgrade() {
+        assert_eq!(
+            sync_action_past_tense(Some(1700000000), 1794536281),
+            "updated"
+        );
+        assert_eq!(
+            sync_action_past_tense(Some(1800000000), 1794536281),
+            "downgraded"
+        );
+        assert_eq!(sync_action_past_tense(None, 1794536281), "downgraded");
+    }
+
+    #[test]
+    fn require_stable_channel_rejects_beta_and_unknown() {
+        assert!(require_stable_channel(SteamChannel::Stable).is_ok());
+        assert!(require_stable_channel(SteamChannel::Beta).is_err());
+        assert!(require_stable_channel(SteamChannel::Unknown).is_err());
     }
 
     #[tokio::test]
