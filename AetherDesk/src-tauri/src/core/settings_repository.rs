@@ -19,7 +19,7 @@ pub struct SettingsManager {
 /// in size or modification time; the single-instance guard removes the other
 /// writer (a second Desk process), so mtime granularity is the only residual
 /// risk and only for same-size writes inside one timestamp tick.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
     exists: bool,
     modified: Option<std::time::SystemTime>,
@@ -79,8 +79,32 @@ fn cached_settings(config_dir: &Path) -> Option<AppSettings> {
     }
 }
 
-fn store_cached_settings(config_dir: &Path, settings: &AppSettings) {
-    let (settings_stamp, credentials_stamp) = cache_key(config_dir);
+fn invalidate_cached_settings(config_dir: &Path) {
+    if let Ok(mut cache) = settings_cache().write() {
+        cache.remove(config_dir);
+    }
+}
+
+/// Populates the in-memory settings cache only when the on-disk stamps still
+/// match the stamp captured before reading/committing. If an external writer
+/// modified either file in between, the cache entry is dropped so the next
+/// caller reloads the newer disk state instead of binding stale bytes to the
+/// new stamp.
+fn store_cached_settings(
+    config_dir: &Path,
+    settings: &AppSettings,
+    expected_stamp: (FileStamp, FileStamp),
+) {
+    let current_stamp = cache_key(config_dir);
+    if current_stamp != expected_stamp {
+        invalidate_cached_settings(config_dir);
+        crate::desk_log_warn!(
+            "settings",
+            "sm=settings_cache event=stamp_mismatch_on_store action=invalidate_cache"
+        );
+        return;
+    }
+    let (settings_stamp, credentials_stamp) = expected_stamp;
     if let Ok(mut cache) = settings_cache().write() {
         cache.insert(
             config_dir.to_path_buf(),
@@ -164,19 +188,22 @@ impl SettingsManager {
         Ok(())
     }
 
-    fn load_locked(&self) -> Result<AppSettings, String> {
+    fn load_locked_with_stamp(&self) -> Result<(AppSettings, (FileStamp, FileStamp)), String> {
         #[cfg(test)]
         if let Ok(mut counts) = load_counts().lock() {
             *counts.entry(self.config_dir.clone()).or_insert(0) += 1;
         }
         self.recover_locked()?;
+        // Capture stamps *before* reading file bytes so any concurrent external
+        // edit during the read is detected when populating the cache.
+        let stamp_before = cache_key(&self.config_dir);
         let content = match fs::read_to_string(self.get_file_path()) {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.credentials_path().exists() {
                     return Err("settings.json is missing but credentials exist; refusing first-run defaults".into());
                 }
-                return Ok(AppSettings::default());
+                return Ok((AppSettings::default(), stamp_before));
             }
             Err(e) => return Err(format!("Cannot read settings: {e}")),
         };
@@ -194,7 +221,7 @@ impl SettingsManager {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("Cannot read protected credentials: {e}")),
         }
-        Ok(settings)
+        Ok((settings, stamp_before))
     }
 
     pub fn try_load(&self) -> Result<AppSettings, String> {
@@ -207,18 +234,22 @@ impl SettingsManager {
             .lock()
             .map_err(|_| "Settings repository unavailable")?;
         let _file_lock = crate::core::state_io::lock(&self.config_dir.join("settings.lock"))?;
-        let result = self.load_locked();
-        if let Ok(settings) = &result {
-            store_cached_settings(&self.config_dir, settings);
+        let result = self.load_locked_with_stamp();
+        match result {
+            Ok((settings, stamp_before)) => {
+                store_cached_settings(&self.config_dir, &settings, stamp_before);
+                Ok(settings)
+            }
+            Err(e) => {
+                invalidate_cached_settings(&self.config_dir);
+                crate::desk_log_error!(
+                    "settings",
+                    "Load failed; no defaults will be persisted: {}",
+                    e
+                );
+                Err(e)
+            }
         }
-        if let Err(e) = &result {
-            crate::desk_log_error!(
-                "settings",
-                "Load failed; no defaults will be persisted: {}",
-                e
-            );
-        }
-        result
     }
 
     /// Legacy read-only consumers may use defaults, but mutation paths always
@@ -263,29 +294,39 @@ impl SettingsManager {
             .map_err(|_| "Settings repository unavailable")?;
         let _file_lock = crate::core::state_io::lock(&self.config_dir.join("settings.lock"))?;
         let result = (|| {
-            let previous = self.load_locked()?;
+            let (previous, stamp_before) = self.load_locked_with_stamp()?;
             let mut next = previous.clone();
             change(&mut next)?;
             normalize_settings(&mut next);
             if next == previous {
                 crate::desk_log_debug!("settings", "Mutation unchanged operation={}", operation);
-                return Ok(next);
+                return Ok((next, stamp_before));
             }
             self.commit_locked(&previous, &next)?;
+            let committed_stamp = cache_key(&self.config_dir);
             crate::desk_log_info!(
                 "settings",
                 "Mutation committed operation={} (values redacted)",
                 operation
             );
-            Ok(next)
+            Ok((next, committed_stamp))
         })();
-        if let Ok(settings) = &result {
-            store_cached_settings(&self.config_dir, settings);
+        match result {
+            Ok((settings, expected_stamp)) => {
+                store_cached_settings(&self.config_dir, &settings, expected_stamp);
+                Ok(settings)
+            }
+            Err(e) => {
+                invalidate_cached_settings(&self.config_dir);
+                crate::desk_log_error!(
+                    "settings",
+                    "Mutation failed operation={}: {}",
+                    operation,
+                    e
+                );
+                Err(e)
+            }
         }
-        if let Err(e) = &result {
-            crate::desk_log_error!("settings", "Mutation failed operation={}: {}", operation, e);
-        }
-        result
     }
 
     /// Like `update`, but when the stored state is unreadable the corrupt
@@ -306,8 +347,8 @@ impl SettingsManager {
             .lock()
             .map_err(|_| "Settings repository unavailable")?;
         let _file_lock = crate::core::state_io::lock(&self.config_dir.join("settings.lock"))?;
-        let (previous, recovered) = match self.load_locked() {
-            Ok(previous) => (previous, false),
+        let (previous, stamp_before, recovered) = match self.load_locked_with_stamp() {
+            Ok((previous, stamp_before)) => (previous, Some(stamp_before), false),
             Err(error) => {
                 crate::desk_log_warn!(
                     "settings",
@@ -315,7 +356,7 @@ impl SettingsManager {
                     error
                 );
                 self.quarantine_corrupt()?;
-                (AppSettings::default(), true)
+                (AppSettings::default(), None, true)
             }
         };
         let mut next = previous.clone();
@@ -323,16 +364,20 @@ impl SettingsManager {
         normalize_settings(&mut next);
         if next == previous && !recovered {
             crate::desk_log_debug!("settings", "Mutation unchanged operation={}", operation);
+            if let Some(stamp) = stamp_before {
+                store_cached_settings(&self.config_dir, &next, stamp);
+            }
             return Ok((next, false));
         }
         self.commit_locked(&previous, &next)?;
+        let committed_stamp = cache_key(&self.config_dir);
         crate::desk_log_info!(
             "settings",
             "Mutation committed operation={} recovered={} (values redacted)",
             operation,
             recovered
         );
-        store_cached_settings(&self.config_dir, &next);
+        store_cached_settings(&self.config_dir, &next, committed_stamp);
         Ok((next, recovered))
     }
 
@@ -888,5 +933,39 @@ mod repository_tests {
                 .unwrap()
                 .contains("test-secret-only")
         );
+    }
+
+    #[test]
+    fn cache_does_not_adopt_external_edit_stamp_for_stale_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SettingsManager {
+            config_dir: dir.path().into(),
+        };
+        let mut stale = AppSettings::default();
+        stale.custom_game_name = "stale-value".into();
+        fs::write(
+            manager.get_file_path(),
+            serde_json::to_string_pretty(&stale).unwrap(),
+        )
+        .unwrap();
+
+        let (loaded_stale, stamp_before_read) = manager.load_locked_with_stamp().unwrap();
+        assert_eq!(loaded_stale.custom_game_name, "stale-value");
+
+        // Simulate an external writer modifying settings.json after our read
+        // but before the cache entry is recorded.
+        let mut external = AppSettings::default();
+        external.custom_game_name = "external-edit-longer-value".into();
+        fs::write(
+            manager.get_file_path(),
+            serde_json::to_string_pretty(&external).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(cache_key(dir.path()), stamp_before_read);
+
+        // Recording the stale snapshot must not bind it to the newer on-disk stamp.
+        store_cached_settings(dir.path(), &loaded_stale, stamp_before_read);
+        let reloaded = manager.try_load().unwrap();
+        assert_eq!(reloaded.custom_game_name, "external-edit-longer-value");
     }
 }
