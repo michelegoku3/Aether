@@ -287,10 +287,15 @@ using ac::hooks::steamclient::policy::CheckDepotEligibility;
 using ac::hooks::steamclient::policy::DepotHostConfig;
 using ac::hooks::steamclient::policy::DepotRejectReason;
 using ac::hooks::steamclient::policy::DepotRejectReasonText;
+using ac::hooks::steamclient::policy::ExtractUserAppConfigFromLocalConfig;
 using ac::hooks::steamclient::policy::HostFilterContext;
 using ac::hooks::steamclient::policy::Is32BitArch;
 using ac::hooks::steamclient::policy::Is64BitArch;
+using ac::hooks::steamclient::policy::IsDlcLicensedBySteam;
 using ac::hooks::steamclient::policy::OsListAllowsHost;
+using ac::hooks::steamclient::policy::ParseAppId;
+using ac::hooks::steamclient::policy::ParseUserAppConfigHex;
+using ac::hooks::steamclient::policy::UserAppConfig;
 
 void KeepsADepotThatRunsHere() { CHECK(OsListAllowsHost("windows", "windows")); }
 
@@ -595,6 +600,180 @@ void DefersInstalledManagedPlanWhileLicenseRebuildIsPending() {
     CHECK(!ShouldDeferPlanForLicenseRebuild(false, true, true, true));
 }
 
+// --- Disabled DLC depots ---------------------------------------------------
+//
+// Steam omits a DLC's depots from BuildDepotDependency when the user disables
+// that DLC in Properties -> DLC. When Steam already planned own rows and holds
+// an active license for `dlcappid`, refilling that depot from `.lua` pins or
+// from the ACF would force-download or block uninstalling the disabled DLC.
+
+void ParsesAppInfoAppIdsStrictly() {
+    CHECK_EQ(ParseAppId("540810"), 540810u);
+    CHECK_EQ(ParseAppId("  540810 \r\n"), 540810u);
+    CHECK_EQ(ParseAppId("4294967295"), 4294967295u);
+    CHECK_EQ(ParseAppId("0"), 0u);
+    CHECK_EQ(ParseAppId(""), 0u);
+    CHECK_EQ(ParseAppId("   "), 0u);
+    CHECK_EQ(ParseAppId("-1"), 0u);
+    CHECK_EQ(ParseAppId("540810abc"), 0u);
+    CHECK_EQ(ParseAppId("4294967296"), 0u); // uint32 overflow
+}
+
+void EvaluatesDlcSteamLicensingAcrossRaceStates() {
+    // Non-DLC depots (0) and self-referential parent app ids are never DLC toggles.
+    CHECK(!IsDlcLicensedBySteam(377160, 0, true, false, true, true));
+    CHECK(!IsDlcLicensedBySteam(377160, 377160, true, false, true, true));
+
+    // Genuine ownership and real Steam Family shares are licensed natively by
+    // Valve regardless of whether Package 0 has settled yet.
+    CHECK(IsDlcLicensedBySteam(377160, 540810, true, false, false, false));
+    CHECK(IsDlcLicensedBySteam(377160, 540810, false, true, false, false));
+
+    // A configured DLC is licensed by Steam only after Package 0 is published
+    // with no queued hot-reload work, deferred refresh, or pending rebuild.
+    CHECK(IsDlcLicensedBySteam(377160, 540810, false, false, true, true));
+    CHECK(!IsDlcLicensedBySteam(377160, 540810, false, false, true, false));
+
+    // A minimal `.lua` that lists only a content depot without configuring its
+    // `dlcappid` leaves Steam unlicensed for that DLC, so it stays fail-open.
+    CHECK(!IsDlcLicensedBySteam(377160, 540810, false, false, false, true));
+}
+
+void DropsUnplannedLicensedDlcDepotWhenSteamAlreadyPlanned() {
+    HostFilterContext ctx;
+    ctx.dropUnplannedDlcDepots = true;
+    ctx.dropUnplannedLanguageDepots = false; // also applies to installed (ACF) plans
+
+    // Fallout 4 High Resolution Texture Pack (540810) omitted by Steam.
+    DepotHostConfig disabledDlc;
+    disabledDlc.osList = "windows";
+    disabledDlc.dlcAppId = 540810;
+    disabledDlc.dlcLicensedBySteam = true;
+    CHECK(CheckDepotEligibility(disabledDlc, ctx) == DepotRejectReason::UnplannedDlc);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::UnplannedDlc)) == "unplanned_dlc");
+
+    // A language-tagged depot of a disabled DLC is dropped even when
+    // dropUnplannedLanguageDepots is false (uninstalling a DLC from an installed app).
+    DepotHostConfig disabledDlcLang;
+    disabledDlcLang.osList = "windows";
+    disabledDlcLang.language = "english";
+    disabledDlcLang.dlcAppId = 540810;
+    disabledDlcLang.dlcLicensedBySteam = true;
+    CHECK(CheckDepotEligibility(disabledDlcLang, ctx) == DepotRejectReason::UnplannedDlc);
+
+    // Host-incompatible depots still report their platform reason first.
+    DepotHostConfig linuxDlc;
+    linuxDlc.osList = "linux";
+    linuxDlc.dlcAppId = 540810;
+    linuxDlc.dlcLicensedBySteam = true;
+    CHECK(CheckDepotEligibility(linuxDlc, ctx) == DepotRejectReason::WrongOs);
+
+    // Unlicensed DLC (Package 0 unsettled or unconfigured dlcappid) stays fail-open.
+    DepotHostConfig unlicensedDlc;
+    unlicensedDlc.osList = "windows";
+    unlicensedDlc.dlcAppId = 540810;
+    unlicensedDlc.dlcLicensedBySteam = false;
+    CHECK(CheckDepotEligibility(unlicensedDlc, ctx) == DepotRejectReason::Keep);
+
+    // Base game depot (dlcAppId == 0) is never dropped by the DLC filter.
+    DepotHostConfig baseDepot;
+    baseDepot.osList = "windows";
+    CHECK(CheckDepotEligibility(baseDepot, ctx) == DepotRejectReason::Keep);
+
+    // When Steam returned 0 own rows (dropUnplannedDlcDepots == false), keep all DLCs.
+    ctx.dropUnplannedDlcDepots = false;
+    CHECK(CheckDepotEligibility(disabledDlc, ctx) == DepotRejectReason::Keep);
+}
+
+void DropsExplicitlyDisabledDlcEvenWhenSteamOwnIsZeroAndPkg0Unsettled() {
+    HostFilterContext ctx;
+    ctx.dropUnplannedDlcDepots = false; // steam_own == 0
+
+    DepotHostConfig userDisabledDlc;
+    userDisabledDlc.osList = "windows";
+    userDisabledDlc.dlcAppId = 540810;
+    userDisabledDlc.dlcLicensedBySteam = false; // pkg0_settled == 0
+    userDisabledDlc.dlcDisabledByUser = true;
+    CHECK(CheckDepotEligibility(userDisabledDlc, ctx) == DepotRejectReason::DisabledDlc);
+    CHECK(std::string_view(DepotRejectReasonText(DepotRejectReason::DisabledDlc)) == "disabled_dlc");
+
+    // DisabledDlc also applies when the DLC depot carries a language tag.
+    userDisabledDlc.language = "english";
+    CHECK(CheckDepotEligibility(userDisabledDlc, ctx) == DepotRejectReason::DisabledDlc);
+
+    // Non-DLC depot (dlcAppId == 0) is never dropped even if the flag were set.
+    DepotHostConfig baseDepot;
+    baseDepot.osList = "windows";
+    baseDepot.dlcDisabledByUser = true;
+    CHECK(CheckDepotEligibility(baseDepot, ctx) == DepotRejectReason::Keep);
+}
+
+void ParsesRealSteamUserAppConfigHexFromLocalConfig() {
+    // Real hex blob from Steam's localconfig.vdf UserAppConfig for Fallout 4:
+    // internal { DisabledDLC = "540810", language = "english" }
+    const std::string_view realHex =
+        "00696e7465726e616c000144697361626c6564444c430035343038313000016c616e677561676500656e676c697368000808";
+    const UserAppConfig cfg = ParseUserAppConfigHex(realHex);
+    CHECK(cfg.IsDlcDisabled(540810));
+    CHECK(!cfg.IsDlcDisabled(435870));
+    CHECK_EQ(cfg.disabledDlcs.size(), 1u);
+    CHECK_EQ(cfg.language, std::string("english"));
+
+    // Extract directly from a localconfig.vdf document with sibling sections.
+    const std::string vdf = "\"UserLocalConfigStore\"\n"
+                            "{\n"
+                            "\t\"Apps\"\n"
+                            "\t{\n"
+                            "\t\t\"377160\"\n"
+                            "\t\t{\n"
+                            "\t\t\t\"377160_eula_0\"\t\t\"0\"\n"
+                            "\t\t}\n"
+                            "\t}\n"
+                            "\t\"UserAppConfig\"\n"
+                            "\t{\n"
+                            "\t\t\"431960\"\t\t\"00696e7465726e616c00016c616e6775616765006974616c69616e000808\"\n"
+                            "\t\t\"377160\"\t\t\"00696e7465726e616c000144697361626c6564444c430035343038313000016c616e67"
+                            "7561676500656e676c697368000808\"\n"
+                            "\t}\n"
+                            "}\n";
+    const UserAppConfig extracted = ExtractUserAppConfigFromLocalConfig(vdf, 377160);
+    CHECK(extracted.IsDlcDisabled(540810));
+    CHECK_EQ(extracted.language, std::string("english"));
+
+    const UserAppConfig other = ExtractUserAppConfigFromLocalConfig(vdf, 431960);
+    CHECK(other.disabledDlcs.empty());
+    CHECK_EQ(other.language, std::string("italian"));
+
+    const UserAppConfig missing = ExtractUserAppConfigFromLocalConfig(vdf, 999999);
+    CHECK(missing.disabledDlcs.empty());
+    CHECK(missing.language.empty());
+}
+
+void ParsesMultipleDisabledDlcsAndSkipsTypedBinaryFields() {
+    // Construct binary VDF:
+    // internal {
+    //   int32  "flag" = 1           (02 "flag\0" 01000000)
+    //   uint64 "ts"   = 0           (07 "ts\0"   0000000000000000)
+    //   string "DisabledDLC" = "435870, 540810"
+    // }
+    const std::string_view hex = "00696e7465726e616c00"
+                                 "02666c61670001000000"
+                                 "077473000000000000000000"
+                                 "0144697361626c6564444c43003433353837302c2035343038313000"
+                                 "0808";
+    const UserAppConfig cfg = ParseUserAppConfigHex(hex);
+    CHECK_EQ(cfg.disabledDlcs.size(), 2u);
+    CHECK(cfg.IsDlcDisabled(435870));
+    CHECK(cfg.IsDlcDisabled(540810));
+    CHECK(!cfg.IsDlcDisabled(480630));
+
+    // Corrupt / odd-length / truncated hex fails open without crashing.
+    CHECK(ParseUserAppConfigHex("").disabledDlcs.empty());
+    CHECK(ParseUserAppConfigHex("001").disabledDlcs.empty());
+    CHECK(ParseUserAppConfigHex("zzzz").disabledDlcs.empty());
+    CHECK(ParseUserAppConfigHex("00696e74").disabledDlcs.empty());
+}
+
 } // namespace
 
 void DepotPlanTest() {
@@ -651,4 +830,10 @@ void DepotPlanTest() {
     LeavesARowWithoutARecordedGid();
     UsesPublicGidInRecordedFallbackWhenUnpinned();
     DefersInstalledManagedPlanWhileLicenseRebuildIsPending();
+    ParsesAppInfoAppIdsStrictly();
+    EvaluatesDlcSteamLicensingAcrossRaceStates();
+    DropsUnplannedLicensedDlcDepotWhenSteamAlreadyPlanned();
+    DropsExplicitlyDisabledDlcEvenWhenSteamOwnIsZeroAndPkg0Unsettled();
+    ParsesRealSteamUserAppConfigHexFromLocalConfig();
+    ParsesMultipleDisabledDlcsAndSkipsTypedBinaryFields();
 }

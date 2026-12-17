@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "core/SteamTypes.h"
+#include "utils/VdfText.h"
 
 // ---------------------------------------------------------------------------
 // Depot plan policy: what Aether does with the depot rows Steam built for an
@@ -227,8 +229,9 @@ constexpr bool OsCpuAllowsHost(std::string_view osCpu, bool hostIsArm, bool host
     return !sawKnownToken;
 }
 
-// AppInfo config attributes for one depot (`depots/<id>/config/*`). Absent or
-// unreadable keys stay empty and never restrict a depot on missing evidence.
+// AppInfo config attributes for one depot (`depots/<id>/config/*` plus
+// `depots/<id>/dlcappid`). Absent or unreadable keys stay empty/zero and never
+// restrict a depot on missing evidence.
 struct DepotHostConfig {
     std::string_view osList;
     std::string_view osArch;
@@ -237,6 +240,14 @@ struct DepotHostConfig {
     std::string_view realm;
     std::string_view lowViolence;
     std::string_view language;
+    steam::AppId dlcAppId = 0;
+    // True when Steam already holds an active license for `dlcAppId`, so its
+    // omission from a non-empty Steam plan reflects a disabled DLC toggle.
+    bool dlcLicensedBySteam = false;
+    // True when `localconfig.vdf` `UserAppConfig/<app>` explicitly lists
+    // `dlcAppId` under `DisabledDLC`. Applies even when Steam returned 0 own
+    // rows or Package 0 has not settled yet.
+    bool dlcDisabledByUser = false;
 };
 
 // Host and plan-pass context used to decide whether a candidate depot belongs
@@ -254,6 +265,11 @@ struct HostFilterContext {
     // candidate refill rows declares `osarch="64"`. A 32-bit-only legacy app
     // has no 64-bit sibling, so its "32" depot stays valid on x64 Windows.
     bool has64BitDepot = false;
+    // True when Steam already returned >= 1 own row for an app: Steam already
+    // evaluated DLC toggles for every DLC it licenses, so licensed DLC depots
+    // omitted from Steam's plan must not be forced back in (neither during a
+    // fresh install nor when uninstalling a disabled DLC from an installed app).
+    bool dropUnplannedDlcDepots = false;
     // True when Steam already returned >= 1 own row for a not-installed app:
     // Steam already selected the client's configured language depot, so extra
     // `config/language` depots in the `.lua` must not be forced in.
@@ -275,6 +291,8 @@ enum class DepotRejectReason {
     SteamDeckOnly,
     WrongRealm,
     LowViolence,
+    DisabledDlc,
+    UnplannedDlc,
     UnplannedLanguage,
     WrongLanguage,
 };
@@ -295,6 +313,10 @@ constexpr const char* DepotRejectReasonText(DepotRejectReason reason) noexcept {
         return "wrong_realm";
     case DepotRejectReason::LowViolence:
         return "low_violence";
+    case DepotRejectReason::DisabledDlc:
+        return "disabled_dlc";
+    case DepotRejectReason::UnplannedDlc:
+        return "unplanned_dlc";
     case DepotRejectReason::UnplannedLanguage:
         return "unplanned_language";
     case DepotRejectReason::WrongLanguage:
@@ -413,6 +435,20 @@ inline bool HasPreferredLanguageDepot(const std::vector<DepotHostConfig>& candid
     return false;
 }
 
+// True when Steam already has an active license for `dlcAppId`: genuine Valve
+// ownership, a real Steam Family share, or a configured Package-0 entry once
+// Package 0 has been published with no queued hot-reload work, deferred
+// refresh, or pending license rebuild. Missing or self-referential ids stay
+// fail-open (false) so unlicensed or non-DLC depots are never dropped.
+constexpr bool IsDlcLicensedBySteam(steam::AppId parentApp, steam::AppId dlcAppId, bool dlcOwned,
+                                    bool dlcRealFamilyShare, bool dlcConfigured, bool package0Settled) noexcept {
+    if (dlcAppId == 0 || dlcAppId == parentApp)
+        return false;
+    if (dlcOwned || dlcRealFamilyShare)
+        return true;
+    return dlcConfigured && package0Settled;
+}
+
 // Evaluates whether a candidate depot applies to this host given its AppInfo
 // config and the surrounding plan context.
 constexpr DepotRejectReason CheckDepotEligibility(const DepotHostConfig& depot,
@@ -420,6 +456,12 @@ constexpr DepotRejectReason CheckDepotEligibility(const DepotHostConfig& depot,
     const DepotRejectReason baseReason = CheckNonLanguageEligibility(depot, host);
     if (baseReason != DepotRejectReason::Keep)
         return baseReason;
+
+    if (depot.dlcAppId != 0 && depot.dlcDisabledByUser)
+        return DepotRejectReason::DisabledDlc;
+
+    if (host.dropUnplannedDlcDepots && depot.dlcAppId != 0 && depot.dlcLicensedBySteam)
+        return DepotRejectReason::UnplannedDlc;
 
     const std::string_view lang = TrimAsciiView(depot.language);
     if (lang.empty())
@@ -623,6 +665,250 @@ inline std::uint64_t ParseSize(const char* text, std::size_t len) {
         value = value * 10 + static_cast<std::uint64_t>(c - '0');
     }
     return value;
+}
+
+// Parses a strict decimal Steam AppId from an AppInfo string (such as
+// `depots/<id>/dlcappid`), returning 0 on empty, non-numeric, or overflowing
+// input so malformed metadata never drops content.
+constexpr steam::AppId ParseAppId(std::string_view text) noexcept {
+    const std::string_view trimmed = TrimAsciiView(text);
+    if (trimmed.empty())
+        return 0;
+    std::uint64_t value = 0;
+    for (const char c : trimmed) {
+        if (c < '0' || c > '9')
+            return 0;
+        value = value * 10 + static_cast<std::uint64_t>(c - '0');
+        if (value > 0xFFFFFFFFull)
+            return 0;
+    }
+    return static_cast<steam::AppId>(value);
+}
+
+// Per-app user configuration persisted by Steam in
+// `userdata/<accountId>/config/localconfig.vdf` under `UserAppConfig/<appId>`
+// as a hex-encoded binary KeyValues blob (`internal/DisabledDLC`,
+// `internal/language`).
+struct UserAppConfig {
+    std::unordered_set<steam::AppId> disabledDlcs;
+    std::string language;
+
+    bool IsDlcDisabled(steam::AppId dlcAppId) const noexcept {
+        return dlcAppId != 0 && disabledDlcs.find(dlcAppId) != disabledDlcs.end();
+    }
+};
+
+namespace detail {
+
+constexpr int HexNibble(char c) noexcept {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F')
+        return 10 + (c - 'A');
+    return -1;
+}
+
+inline void ParseDisabledDlcList(std::string_view text, std::unordered_set<steam::AppId>& out) {
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && (text[pos] == ',' || text[pos] == ';' || text[pos] == ' ' || text[pos] == '\t' ||
+                                     text[pos] == '\r' || text[pos] == '\n')) {
+            ++pos;
+        }
+        const std::size_t start = pos;
+        while (pos < text.size() && text[pos] != ',' && text[pos] != ';' && text[pos] != ' ' && text[pos] != '\t' &&
+               text[pos] != '\r' && text[pos] != '\n') {
+            ++pos;
+        }
+        if (pos > start) {
+            if (const steam::AppId id = ParseAppId(text.substr(start, pos - start)); id != 0)
+                out.insert(id);
+        }
+    }
+}
+
+inline bool ReadCString(const std::vector<std::uint8_t>& bytes, std::size_t& pos, std::string_view& out) noexcept {
+    const std::size_t start = pos;
+    while (pos < bytes.size() && bytes[pos] != 0)
+        ++pos;
+    if (pos >= bytes.size())
+        return false;
+    out = std::string_view(reinterpret_cast<const char*>(bytes.data() + start), pos - start);
+    ++pos; // consume NUL
+    return true;
+}
+
+inline bool WalkBinaryVdfSection(const std::vector<std::uint8_t>& bytes, std::size_t& pos, int depth,
+                                 bool inDisabledDlcSection, UserAppConfig& out) {
+    constexpr int kMaxDepth = 16;
+    if (depth > kMaxDepth)
+        return false;
+
+    while (pos < bytes.size()) {
+        const std::uint8_t type = bytes[pos++];
+        if (type == 0x08) // TYPE_END
+            return true;
+
+        std::string_view key;
+        if (!ReadCString(bytes, pos, key))
+            return false;
+
+        switch (type) {
+        case 0x00: { // TYPE_NONE (subsection)
+            const bool childDisabled = inDisabledDlcSection || EqualsAsciiIgnoreCase(key, "DisabledDLC");
+            if (!WalkBinaryVdfSection(bytes, pos, depth + 1, childDisabled, out))
+                return false;
+            break;
+        }
+        case 0x01: { // TYPE_STRING
+            std::string_view val;
+            if (!ReadCString(bytes, pos, val))
+                return false;
+            if (inDisabledDlcSection) {
+                if (IsTruthyConfigFlag(val)) {
+                    if (const steam::AppId id = ParseAppId(key); id != 0)
+                        out.disabledDlcs.insert(id);
+                }
+            } else if (EqualsAsciiIgnoreCase(key, "DisabledDLC")) {
+                ParseDisabledDlcList(val, out.disabledDlcs);
+            } else if (EqualsAsciiIgnoreCase(key, "language")) {
+                const std::string_view trimmed = TrimAsciiView(val);
+                out.language.clear();
+                out.language.reserve(trimmed.size());
+                for (const char c : trimmed)
+                    out.language.push_back(FoldAscii(c));
+            }
+            break;
+        }
+        case 0x02: { // TYPE_INT
+            if (bytes.size() - pos < 4)
+                return false;
+            const std::uint32_t v =
+                static_cast<std::uint32_t>(bytes[pos]) | (static_cast<std::uint32_t>(bytes[pos + 1]) << 8) |
+                (static_cast<std::uint32_t>(bytes[pos + 2]) << 16) | (static_cast<std::uint32_t>(bytes[pos + 3]) << 24);
+            pos += 4;
+            if (inDisabledDlcSection && v != 0) {
+                if (const steam::AppId id = ParseAppId(key); id != 0)
+                    out.disabledDlcs.insert(id);
+            }
+            break;
+        }
+        case 0x03: // TYPE_FLOAT
+        case 0x04: // TYPE_PTR
+        case 0x06: // TYPE_COLOR
+            if (bytes.size() - pos < 4)
+                return false;
+            pos += 4;
+            break;
+        case 0x05: { // TYPE_WSTRING (UTF-16LE NUL-terminated)
+            bool foundEnd = false;
+            while (bytes.size() - pos >= 2) {
+                const std::uint16_t ch =
+                    static_cast<std::uint16_t>(bytes[pos]) | (static_cast<std::uint16_t>(bytes[pos + 1]) << 8);
+                pos += 2;
+                if (ch == 0) {
+                    foundEnd = true;
+                    break;
+                }
+            }
+            if (!foundEnd)
+                return false;
+            break;
+        }
+        case 0x07: // TYPE_UINT64
+        case 0x0A: // TYPE_INT64
+            if (bytes.size() - pos < 8)
+                return false;
+            pos += 8;
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+} // namespace detail
+
+// Decodes a hex-encoded binary KeyValues blob from `localconfig.vdf`'s
+// `UserAppConfig/<appId>` entry. Malformed or truncated input returns an empty
+// config (fail-open).
+inline UserAppConfig ParseUserAppConfigHex(std::string_view hex) {
+    const std::string_view trimmed = TrimAsciiView(hex);
+    if (trimmed.empty() || (trimmed.size() & 1u) != 0)
+        return {};
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(trimmed.size() / 2);
+    for (std::size_t i = 0; i < trimmed.size(); i += 2) {
+        const int hi = detail::HexNibble(trimmed[i]);
+        const int lo = detail::HexNibble(trimmed[i + 1]);
+        if (hi < 0 || lo < 0)
+            return {};
+        bytes.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
+    }
+
+    UserAppConfig cfg;
+    std::size_t pos = 0;
+    if (!detail::WalkBinaryVdfSection(bytes, pos, 0, false, cfg))
+        return {};
+    return cfg;
+}
+
+// Extracts `UserAppConfig/<appId>` from a `localconfig.vdf` text document and
+// decodes its binary KeyValues payload. Missing sections or malformed entries
+// return an empty config.
+inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localConfigText, steam::AppId appId) {
+    if (localConfigText.empty() || appId == 0)
+        return {};
+
+    int depth = 0;
+    bool pendingUserAppConfig = false;
+    int userAppConfigDepth = -1;
+    std::size_t lineStart = 0;
+    while (lineStart <= localConfigText.size()) {
+        std::size_t lineEnd = localConfigText.find('\n', lineStart);
+        if (lineEnd == std::string_view::npos)
+            lineEnd = localConfigText.size();
+        std::string line(localConfigText.substr(lineStart, lineEnd - lineStart));
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+
+        std::string key;
+        std::string value;
+        const vdf::LineKind kind = vdf::ParseLine(line, key, value);
+        if (kind == vdf::LineKind::SectionKey) {
+            pendingUserAppConfig = (userAppConfigDepth < 0 && EqualsAsciiIgnoreCase(key, "UserAppConfig"));
+        } else if (kind == vdf::LineKind::KeyValue) {
+            pendingUserAppConfig = false;
+            if (userAppConfigDepth >= 0 && depth == userAppConfigDepth && ParseAppId(key) == appId)
+                return ParseUserAppConfigHex(value);
+        } else {
+            std::size_t bracePos = 0;
+            char brace = '\0';
+            if (vdf::FindUnquotedBrace(line, bracePos, brace)) {
+                if (brace == '{') {
+                    ++depth;
+                    if (pendingUserAppConfig) {
+                        userAppConfigDepth = depth;
+                        pendingUserAppConfig = false;
+                    }
+                } else if (brace == '}') {
+                    if (depth == userAppConfigDepth)
+                        return {}; // left UserAppConfig without finding appId
+                    if (depth > 0)
+                        --depth;
+                    pendingUserAppConfig = false;
+                }
+            }
+        }
+
+        if (lineEnd == localConfigText.size())
+            break;
+        lineStart = lineEnd + 1;
+    }
+    return {};
 }
 
 } // namespace ac::hooks::steamclient::policy
