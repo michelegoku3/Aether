@@ -18,6 +18,7 @@
 #include "core/SteamTypes.h"
 #include "core/StructGuard.h"
 #include "credentials/HexCodec.h"
+#include "credentials/SteamId.h"
 #include "hooks/steamclient/DepotPlanPolicy.h"
 #include "network/ManifestFetch.h"
 #include "scripting/LuaData.h"
@@ -246,22 +247,50 @@ void EnsureSelectedManifests(AppId app, const CUtlVector<DepotEntry>* vec) {
 // An appmanifest is a few KB; anything larger is not one, and the hook runs on
 // a Steam worker thread.
 constexpr std::uintmax_t kMaxAcfBytes = 1u << 20;
+// localconfig.vdf is typically 50 KB - 2 MB; cap at 16 MiB so a corrupt file
+// cannot stall a Steam worker thread.
+constexpr std::uintmax_t kMaxLocalConfigBytes = 16u << 20;
 
 // A dependency build is logged on one line, so a plan of a big app cannot turn
 // one entry into an unbounded message.
 constexpr std::uint32_t kMaxLoggedRows = 16;
 
-bool ReadAcfBytes(const std::string& utf8Path, std::string& out) {
+bool ReadBoundedFileBytes(const std::string& utf8Path, std::uintmax_t maxBytes, std::string& out) {
     std::error_code ec;
     const std::filesystem::path path = winfile::ToPath(utf8Path);
     const std::uintmax_t size = std::filesystem::file_size(path, ec);
-    if (ec || size == 0 || size > kMaxAcfBytes)
+    if (ec || size == 0 || size > maxBytes)
         return false;
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open())
         return false;
     out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     return out.size() == size;
+}
+
+bool ReadAcfBytes(const std::string& utf8Path, std::string& out) {
+    return ReadBoundedFileBytes(utf8Path, kMaxAcfBytes, out);
+}
+
+// Reads Steam's per-app `UserAppConfig/<app>` (`DisabledDLC`, `language`) from
+// the active account's `localconfig.vdf`. Steam persists disabled DLC toggles
+// here even for not-installed apps, so Aether can honor them even when Steam
+// answers `BuildDepotDependency` with `own=0` or while Package 0 is unsettled.
+policy::UserAppConfig ReadUserAppConfig(AppId app) {
+    if (g_state.steamInstallPath.empty() || app == 0)
+        return {};
+
+    const std::uint64_t steamId64 = ac::steamid::GetActiveSteamId64();
+    if (steamId64 == 0)
+        return {};
+
+    const auto accountId = static_cast<std::uint32_t>(steamId64);
+    const std::string path =
+        g_state.steamInstallPath + "\\userdata\\" + std::to_string(accountId) + "\\config\\localconfig.vdf";
+    std::string content;
+    if (!ReadBoundedFileBytes(path, kMaxLocalConfigBytes, content))
+        return {};
+    return policy::ExtractUserAppConfigFromLocalConfig(content, app);
 }
 
 // The depots the app's own appmanifest records under `InstalledDepots`, with
@@ -599,8 +628,12 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         rowFields.push_back(std::move(fields));
     }
 
-    const std::string steamLang = !recordedSource && steamOwnCount == 0 ? HostSteamLanguage() : std::string{};
-    const std::string windowsLang = !recordedSource && steamOwnCount == 0 ? HostWindowsLanguage() : std::string{};
+    const policy::UserAppConfig userCfg = rows.empty() ? policy::UserAppConfig{} : ReadUserAppConfig(app);
+    const std::string steamLang = !recordedSource && steamOwnCount == 0
+                                      ? (!userCfg.language.empty() ? userCfg.language : HostSteamLanguage())
+                                      : std::string{};
+    const std::string windowsLang =
+        !recordedSource && steamOwnCount == 0 && userCfg.language.empty() ? HostWindowsLanguage() : std::string{};
 
     const bool package0Settled = g_state.package0Published.load(std::memory_order_acquire) &&
                                  !g_state.licenseWorkPending.load(std::memory_order_acquire) &&
@@ -642,9 +675,10 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             policy::IsDlcLicensedBySteam(app, fields.dlcAppId, hasDlc && luadata::IsOwned(fields.dlcAppId),
                                          hasDlc && luadata::IsRealFamilyShare(fields.dlcAppId),
                                          hasDlc && luadata::IsConfigured(fields.dlcAppId), package0Settled);
+        const bool dlcDisabled = hasDlc && userCfg.IsDlcDisabled(fields.dlcAppId);
         rowConfigs.push_back(policy::DepotHostConfig{fields.osList, fields.osArch, fields.osCpu, fields.steamDeck,
                                                      fields.realm, fields.lowViolence, fields.language, fields.dlcAppId,
-                                                     dlcLicensed});
+                                                     dlcLicensed, dlcDisabled});
     }
     if (filterCtx.filterLanguageByHost)
         filterCtx.useEnglishLanguageFallback = !policy::HasPreferredLanguageDepot(rowConfigs, filterCtx);
@@ -654,6 +688,7 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         policy::DepotRejectReason reason = policy::DepotRejectReason::Keep;
         gamename::DepotHostFields fields;
         bool dlcLicensed = false;
+        bool dlcDisabled = false;
     };
     struct KeptRowMeta {
         AppId dlcAppId = 0;
@@ -670,7 +705,8 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             keptRows.push_back(rows[i]);
             keptMeta.push_back({rowConfigs[i].dlcAppId, rowConfigs[i].dlcLicensedBySteam});
         } else {
-            excluded.push_back({rows[i].depotId, reason, rowFields[i], rowConfigs[i].dlcLicensedBySteam});
+            excluded.push_back({rows[i].depotId, reason, rowFields[i], rowConfigs[i].dlcLicensedBySteam,
+                                rowConfigs[i].dlcDisabledByUser});
         }
     }
     rows.swap(keptRows);
@@ -685,17 +721,18 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
                << excluded[i].fields.osCpu << "',deck='" << excluded[i].fields.steamDeck << "',realm='"
                << excluded[i].fields.realm << "',lv='" << excluded[i].fields.lowViolence << "',lang='"
                << excluded[i].fields.language << "',dlc=" << excluded[i].fields.dlcAppId
-               << ",lic=" << (excluded[i].dlcLicensed ? 1 : 0) << ')';
+               << ",lic=" << (excluded[i].dlcLicensed ? 1 : 0) << ",dis=" << (excluded[i].dlcDisabled ? 1 : 0) << ')';
         }
         os << ']';
         AC_LOG_INFO_ONCE(
             kModule,
             "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u pkg0_settled=%d drop_dlc=%d "
-            "has64=%d arm_host=%d deck_host=%d realm_host=%.*s lv_host=%d steam_lang='%s' win_lang='%s' "
-            "lang_fallback_en=%d): %s.",
+            "user_dis_dlc=%zu app_lang='%s' has64=%d arm_host=%d deck_host=%d realm_host=%.*s lv_host=%d "
+            "steam_lang='%s' win_lang='%s' lang_fallback_en=%d): %s.",
             app, excluded.size(), sourceLabel, steamOwnCount, package0Settled ? 1 : 0,
-            filterCtx.dropUnplannedDlcDepots ? 1 : 0, filterCtx.has64BitDepot ? 1 : 0, filterCtx.hostIsArm ? 1 : 0,
-            filterCtx.hostIsSteamDeck ? 1 : 0, static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
+            filterCtx.dropUnplannedDlcDepots ? 1 : 0, userCfg.disabledDlcs.size(), userCfg.language.c_str(),
+            filterCtx.has64BitDepot ? 1 : 0, filterCtx.hostIsArm ? 1 : 0, filterCtx.hostIsSteamDeck ? 1 : 0,
+            static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
             filterCtx.hostAllowLowViolence ? 1 : 0, steamLang.c_str(), windowsLang.c_str(),
             filterCtx.useEnglishLanguageFallback ? 1 : 0, os.str().c_str());
     }
