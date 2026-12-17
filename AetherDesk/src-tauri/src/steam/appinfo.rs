@@ -1,4 +1,5 @@
-//! Minimal read-only reader for Steam's `appcache/appinfo.vdf` (v29).
+//! Minimal read-only reader for Steam's AppInfo cache (`appcache/appinfo/*.vdf`
+//! sharded v30 buckets, with fallback to legacy monolithic `appcache/appinfo.vdf` v29).
 //!
 //! Used to surface per-depot host compatibility hints (`oslist`, `osarch`,
 //! `oscpu`, `steamdeck`, `realm`, `lowviolence`) in the Manual Change Version
@@ -15,8 +16,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 const APPINFO_V29_MAGIC: u32 = 0x0756_4429;
+const APPINFO_V30_MAGIC: u32 = 0x0756_442A;
 const HEADER_LEN: usize = 16;
 const ENTRY_META_LEN: usize = 60;
+const V30_HEADER_LEN: usize = 44;
+const V30_ENTRY_LEN: usize = 80;
+const V30_KV_SHA1_LEN: usize = 20;
 const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STRING_TABLE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_KV_DEPTH: usize = 16;
@@ -370,8 +375,9 @@ pub fn annotate_manifest_rows(
     }
 }
 
-/// Reads `<steam_root>/appcache/appinfo.vdf` and returns `depots/<id>/config`
-/// for `target_app_id`. Returns an empty map when the cache is absent, mid-write,
+/// Reads Steam's AppInfo cache (`appcache/appinfo/*.vdf` v30 or fallback
+/// `appcache/appinfo.vdf` v29) and returns `depots/<id>/config` for
+/// `target_app_id`. Returns an empty map when the cache is absent, mid-write,
 /// unsupported, or does not contain `target_app_id`.
 pub fn read_app_depot_configs(
     steam_root: &Path,
@@ -380,21 +386,23 @@ pub fn read_app_depot_configs(
     if target_app_id == 0 {
         return HashMap::new();
     }
-    let path = steam_root.join("appcache").join("appinfo.vdf");
-    match read_app_depot_configs_from_file(&path, target_app_id) {
-        Ok(map) => {
+    match read_app_depot_configs_from_root(steam_root, target_app_id) {
+        Ok((outcome, map)) => {
             crate::desk_log_debug!(
                 "steam",
-                "Read appinfo.vdf for {}: {} depot config(s) found",
+                "Read {} for {}: {} depot config(s) found (buckets_scanned={}, buckets_skipped={})",
+                outcome.source,
                 crate::core::logger::format_appid(target_app_id),
-                map.len()
+                map.len(),
+                outcome.buckets_scanned,
+                outcome.buckets_skipped
             );
             map
         }
         Err(reason) => {
             crate::desk_log_debug!(
                 "steam",
-                "Skipped appinfo.vdf host hints for {}: {}",
+                "Skipped appinfo host hints for {}: {}",
                 crate::core::logger::format_appid(target_app_id),
                 reason
             );
@@ -403,7 +411,7 @@ pub fn read_app_depot_configs(
     }
 }
 
-/// Reads `<steam_root>/appcache/appinfo.vdf` and returns Steam Cloud UFS rules,
+/// Reads Steam's AppInfo cache and returns Steam Cloud UFS rules,
 /// `config.installdir`, and `common.name` for a single `target_app_id`.
 /// Fails open (`None`) when the cache is absent, unreadable, or lacks the app.
 pub fn read_app_ufs_config(steam_root: &Path, target_app_id: u32) -> Option<AppUfsConfig> {
@@ -413,20 +421,30 @@ pub fn read_app_ufs_config(steam_root: &Path, target_app_id: u32) -> Option<AppU
     read_apps_ufs_configs(steam_root, &[target_app_id]).remove(&target_app_id)
 }
 
-/// Reads `<steam_root>/appcache/appinfo.vdf` in a single pass and returns UFS
-/// configs for every requested app ID present in the cache.
+/// Reads Steam's AppInfo cache in a single pass and returns UFS configs for
+/// every requested app ID present in the cache.
 pub fn read_apps_ufs_configs(steam_root: &Path, app_ids: &[u32]) -> HashMap<u32, AppUfsConfig> {
     let targets: HashSet<u32> = app_ids.iter().copied().filter(|&id| id != 0).collect();
     if targets.is_empty() {
         return HashMap::new();
     }
-    let path = steam_root.join("appcache").join("appinfo.vdf");
-    match read_apps_ufs_configs_from_file(&path, &targets) {
-        Ok(map) => map,
+    match read_apps_ufs_configs_from_root(steam_root, &targets) {
+        Ok((outcome, map)) => {
+            crate::desk_log_debug!(
+                "steam",
+                "Read {} UFS configs: {}/{} app(s) found (buckets_scanned={}, buckets_skipped={})",
+                outcome.source,
+                map.len(),
+                targets.len(),
+                outcome.buckets_scanned,
+                outcome.buckets_skipped
+            );
+            map
+        }
         Err(reason) => {
             crate::desk_log_debug!(
                 "steam",
-                "Skipped appinfo.vdf UFS scan for {} app(s): {}",
+                "Skipped appinfo UFS scan for {} app(s): {}",
                 targets.len(),
                 reason
             );
@@ -435,14 +453,20 @@ pub fn read_apps_ufs_configs(steam_root: &Path, app_ids: &[u32]) -> HashMap<u32,
     }
 }
 
-fn read_app_depot_configs_from_file(
-    path: &Path,
+struct AppInfoReadMeta {
+    source: &'static str,
+    buckets_scanned: usize,
+    buckets_skipped: usize,
+}
+
+fn read_app_depot_configs_from_root(
+    steam_root: &Path,
     target_app_id: u32,
-) -> Result<HashMap<u32, DepotConfigInfo>, String> {
+) -> Result<(AppInfoReadMeta, HashMap<u32, DepotConfigInfo>), String> {
     let mut targets = HashSet::with_capacity(1);
     targets.insert(target_app_id);
-    let mut parsed =
-        read_app_kv_entries_from_file(path, &targets, |_app_id, kv_bytes, strings| {
+    let (meta, mut parsed) =
+        read_app_kv_entries(steam_root, &targets, |_app_id, kv_bytes, strings| {
             let mut out = HashMap::new();
             let mut cursor = 0usize;
             let mut path_stack: Vec<&str> = Vec::with_capacity(8);
@@ -456,14 +480,14 @@ fn read_app_depot_configs_from_file(
             )?;
             Ok(out)
         })?;
-    Ok(parsed.remove(&target_app_id).unwrap_or_default())
+    Ok((meta, parsed.remove(&target_app_id).unwrap_or_default()))
 }
 
-fn read_apps_ufs_configs_from_file(
-    path: &Path,
+fn read_apps_ufs_configs_from_root(
+    steam_root: &Path,
     target_ids: &HashSet<u32>,
-) -> Result<HashMap<u32, AppUfsConfig>, String> {
-    read_app_kv_entries_from_file(path, target_ids, |_app_id, kv_bytes, strings| {
+) -> Result<(AppInfoReadMeta, HashMap<u32, AppUfsConfig>), String> {
+    read_app_kv_entries(steam_root, target_ids, |_app_id, kv_bytes, strings| {
         let mut builder = UfsConfigBuilder::default();
         let mut cursor = 0usize;
         let mut path_stack: Vec<&str> = Vec::with_capacity(8);
@@ -479,10 +503,265 @@ fn read_apps_ufs_configs_from_file(
     })
 }
 
-fn read_app_kv_entries_from_file<T, F>(
-    path: &Path,
+fn read_app_kv_entries<T, F>(
+    steam_root: &Path,
     target_ids: &HashSet<u32>,
     mut parse_entry: F,
+) -> Result<(AppInfoReadMeta, HashMap<u32, T>), String>
+where
+    F: FnMut(u32, &[u8], &[&str]) -> Result<T, String>,
+{
+    if target_ids.is_empty() {
+        return Ok((
+            AppInfoReadMeta {
+                source: "none",
+                buckets_scanned: 0,
+                buckets_skipped: 0,
+            },
+            HashMap::new(),
+        ));
+    }
+
+    let appcache = steam_root.join("appcache");
+    let v30_dir = appcache.join("appinfo");
+    if v30_dir.is_dir() {
+        if let Some(result) =
+            read_app_kv_entries_from_v30_dir(&v30_dir, target_ids, &mut parse_entry)
+        {
+            return Ok(result);
+        }
+    }
+
+    let v29_path = appcache.join("appinfo.vdf");
+    let map = read_app_kv_entries_from_v29_file(&v29_path, target_ids, &mut parse_entry)?;
+    Ok((
+        AppInfoReadMeta {
+            source: "appcache/appinfo.vdf (v29)",
+            buckets_scanned: 1,
+            buckets_skipped: 0,
+        },
+        map,
+    ))
+}
+
+fn read_app_kv_entries_from_v30_dir<T, F>(
+    dir: &Path,
+    target_ids: &HashSet<u32>,
+    parse_entry: &mut F,
+) -> Option<(AppInfoReadMeta, HashMap<u32, T>)>
+where
+    F: FnMut(u32, &[u8], &[&str]) -> Result<T, String>,
+{
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut remaining: HashSet<u32> = target_ids.clone();
+    let mut out: HashMap<u32, T> = HashMap::with_capacity(target_ids.len());
+    let mut buckets_scanned = 0usize;
+    let mut buckets_skipped = 0usize;
+
+    for dir_entry in entries.flatten() {
+        let path = dir_entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_vdf = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("vdf"))
+            .unwrap_or(false);
+        if !is_vdf {
+            continue;
+        }
+        match read_app_kv_entries_from_v30_bucket(&path, &mut remaining, &mut out, parse_entry) {
+            Ok(()) => {
+                buckets_scanned += 1;
+                if remaining.is_empty() {
+                    break;
+                }
+            }
+            Err(reason) => {
+                buckets_skipped += 1;
+                crate::desk_log_debug!(
+                    "steam",
+                    "Skipped appinfo v30 bucket '{}': {}",
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("<unknown>"),
+                    reason
+                );
+            }
+        }
+    }
+
+    if buckets_scanned == 0 {
+        return None;
+    }
+
+    Some((
+        AppInfoReadMeta {
+            source: "appcache/appinfo (v30)",
+            buckets_scanned,
+            buckets_skipped,
+        },
+        out,
+    ))
+}
+
+fn read_app_kv_entries_from_v30_bucket<T, F>(
+    path: &Path,
+    remaining: &mut HashSet<u32>,
+    out: &mut HashMap<u32, T>,
+    parse_entry: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u32, &[u8], &[&str]) -> Result<T, String>,
+{
+    let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("stat failed: {e}"))?
+        .len();
+    if file_len < V30_HEADER_LEN as u64 {
+        return Err("file smaller than v30 header".to_string());
+    }
+    let mut reader = BufReader::new(file);
+
+    let mut header = [0u8; V30_HEADER_LEN];
+    reader
+        .read_exact(&mut header)
+        .map_err(|e| format!("v30 header read failed: {e}"))?;
+    let magic = u32::from_le_bytes(header[0..4].try_into().map_err(|_| "bad slice")?);
+    if magic != APPINFO_V30_MAGIC {
+        return Err(format!("unsupported v30 magic 0x{magic:08x}"));
+    }
+    let app_count =
+        u32::from_le_bytes(header[16..20].try_into().map_err(|_| "bad slice")?) as usize;
+    let index_len =
+        u32::from_le_bytes(header[20..24].try_into().map_err(|_| "bad slice")?) as usize;
+    let string_count =
+        u32::from_le_bytes(header[24..28].try_into().map_err(|_| "bad slice")?) as usize;
+    let string_table_len =
+        u32::from_le_bytes(header[28..32].try_into().map_err(|_| "bad slice")?) as usize;
+    let kv_blob_len =
+        u32::from_le_bytes(header[32..36].try_into().map_err(|_| "bad slice")?) as usize;
+
+    let expected_index_len = app_count
+        .checked_mul(V30_ENTRY_LEN)
+        .ok_or_else(|| "v30 index size overflow".to_string())?;
+    if index_len != expected_index_len || index_len > MAX_ENTRY_BYTES {
+        return Err(format!(
+            "invalid v30 index length {index_len} for {app_count} app(s)"
+        ));
+    }
+    if string_table_len > MAX_STRING_TABLE_BYTES {
+        return Err(format!(
+            "invalid v30 string table length {string_table_len}"
+        ));
+    }
+    if kv_blob_len > MAX_ENTRY_BYTES {
+        return Err(format!("invalid v30 kv blob length {kv_blob_len}"));
+    }
+    let total_len = (V30_HEADER_LEN as u64)
+        .checked_add(index_len as u64)
+        .and_then(|v| v.checked_add(string_table_len as u64))
+        .and_then(|v| v.checked_add(kv_blob_len as u64))
+        .ok_or_else(|| "v30 section offset overflow".to_string())?;
+    if total_len > file_len {
+        return Err("v30 bucket truncated".to_string());
+    }
+    if app_count == 0 {
+        return Ok(());
+    }
+
+    let mut index_bytes = vec![0u8; index_len];
+    reader
+        .read_exact(&mut index_bytes)
+        .map_err(|e| format!("v30 index read failed: {e}"))?;
+
+    let mut matched: Vec<(u32, usize, usize)> = Vec::new();
+    for i in 0..app_count {
+        let base = i * V30_ENTRY_LEN;
+        let app_id = u32::from_le_bytes(
+            index_bytes[base..base + 4]
+                .try_into()
+                .map_err(|_| "bad slice")?,
+        );
+        if !remaining.contains(&app_id) {
+            continue;
+        }
+        let kv_off = u32::from_le_bytes(
+            index_bytes[base + 4..base + 8]
+                .try_into()
+                .map_err(|_| "bad slice")?,
+        ) as usize;
+        let kv_sz = u32::from_le_bytes(
+            index_bytes[base + 8..base + 12]
+                .try_into()
+                .map_err(|_| "bad slice")?,
+        ) as usize;
+        if kv_sz < V30_KV_SHA1_LEN
+            || kv_off
+                .checked_add(kv_sz)
+                .map(|end| end > kv_blob_len)
+                .unwrap_or(true)
+        {
+            return Err(format!(
+                "invalid v30 kv bounds (off={kv_off}, sz={kv_sz}) for app {app_id}"
+            ));
+        }
+        matched.push((app_id, kv_off, kv_sz));
+    }
+
+    if matched.is_empty() {
+        return Ok(());
+    }
+
+    let mut table_bytes = vec![0u8; string_table_len];
+    reader
+        .read_exact(&mut table_bytes)
+        .map_err(|e| format!("v30 string table read failed: {e}"))?;
+    let strings = parse_v30_string_table(&table_bytes, string_count)?;
+
+    let kv_start = (V30_HEADER_LEN + index_len + string_table_len) as u64;
+    for (app_id, kv_off, kv_sz) in matched {
+        reader
+            .seek(SeekFrom::Start(
+                kv_start + kv_off as u64 + V30_KV_SHA1_LEN as u64,
+            ))
+            .map_err(|e| format!("v30 kv seek failed: {e}"))?;
+        let mut kv_bytes = vec![0u8; kv_sz - V30_KV_SHA1_LEN];
+        reader
+            .read_exact(&mut kv_bytes)
+            .map_err(|e| format!("v30 kv read failed: {e}"))?;
+        let parsed = parse_entry(app_id, &kv_bytes, &strings)?;
+        out.insert(app_id, parsed);
+        remaining.remove(&app_id);
+    }
+
+    Ok(())
+}
+
+fn parse_v30_string_table(buf: &[u8], expected_count: usize) -> Result<Vec<&str>, String> {
+    let mut strings = Vec::with_capacity(expected_count.min(65536));
+    let mut pos = 0usize;
+    for _ in 0..expected_count {
+        if pos >= buf.len() {
+            return Err("truncated v30 string table".to_string());
+        }
+        let rel_end = buf[pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| "unterminated v30 string table entry".to_string())?;
+        let s = std::str::from_utf8(&buf[pos..pos + rel_end]).unwrap_or("");
+        strings.push(s);
+        pos += rel_end + 1;
+    }
+    Ok(strings)
+}
+
+fn read_app_kv_entries_from_v29_file<T, F>(
+    path: &Path,
+    target_ids: &HashSet<u32>,
+    parse_entry: &mut F,
 ) -> Result<HashMap<u32, T>, String>
 where
     F: FnMut(u32, &[u8], &[&str]) -> Result<T, String>,
@@ -1277,5 +1556,215 @@ mod tests {
         )
         .expect("write");
         assert!(read_app_ufs_config(dir.path(), 3618390).is_none());
+    }
+
+    fn build_v30_bucket(bucket_idx: u32, entries: &[(u32, Vec<u8>)], strings: &[&str]) -> Vec<u8> {
+        let mut string_table = Vec::new();
+        for s in strings {
+            string_table.extend_from_slice(s.as_bytes());
+            string_table.push(0);
+        }
+
+        let mut index_table = Vec::new();
+        let mut kv_blob = Vec::new();
+        for (app_id, kv) in entries {
+            let kv_off = u32::try_from(kv_blob.len()).expect("kv_off");
+            // Each v30 entry payload begins with a 20-byte SHA-1 hash of the KV body.
+            kv_blob.extend_from_slice(&[0xAAu8; 20]);
+            kv_blob.extend_from_slice(kv);
+            let kv_sz = u32::try_from(20 + kv.len()).expect("kv_sz");
+
+            index_table.extend_from_slice(&app_id.to_le_bytes());
+            index_table.extend_from_slice(&kv_off.to_le_bytes());
+            index_table.extend_from_slice(&kv_sz.to_le_bytes());
+            index_table.extend_from_slice(&[0u8; 68]);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0756_442Au32.to_le_bytes()); // v30 magic
+        out.extend_from_slice(&1u32.to_le_bytes()); // universe
+        out.extend_from_slice(&bucket_idx.to_le_bytes());
+        out.extend_from_slice(&256u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(entries.len()).expect("count").to_le_bytes());
+        out.extend_from_slice(
+            &u32::try_from(index_table.len())
+                .expect("index_len")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &u32::try_from(strings.len())
+                .expect("str_count")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &u32::try_from(string_table.len())
+                .expect("str_len")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&u32::try_from(kv_blob.len()).expect("kv_len").to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&index_table);
+        out.extend_from_slice(&string_table);
+        out.extend_from_slice(&kv_blob);
+        out
+    }
+
+    #[test]
+    fn parses_v30_sharded_appinfo_depots_and_skips_corrupt_buckets() {
+        let strings = [
+            "appinfo", "depots", "config", "oslist", "osarch", "2868841", "2868842", "2868843",
+        ];
+        let mut sts2_kv = Vec::new();
+        push_obj(&mut sts2_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_obj(b, 5, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "windows");
+                        push_str(b, 4, "64");
+                    });
+                });
+                push_obj(b, 6, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "macos");
+                    });
+                });
+                push_obj(b, 7, |b| {
+                    push_obj(b, 2, |b| {
+                        push_str(b, 3, "linux");
+                        push_str(b, 4, "64");
+                    });
+                });
+            });
+        });
+        sts2_kv.push(0x08);
+
+        let dir = tempdir().expect("tempdir");
+        let appinfo_dir = dir.path().join("appcache").join("appinfo");
+        std::fs::create_dir_all(&appinfo_dir).expect("appinfo dir");
+        std::fs::write(
+            appinfo_dir.join("appinfo_00.vdf"),
+            build_v30_bucket(0, &[], &[]),
+        )
+        .expect("empty bucket");
+        std::fs::write(appinfo_dir.join("appinfo_01.vdf"), b"mid-write-truncated")
+            .expect("corrupt bucket");
+        std::fs::write(
+            appinfo_dir.join("appinfo_b8.vdf"),
+            build_v30_bucket(0xb8, &[(2868840, sts2_kv)], &strings),
+        )
+        .expect("sts2 bucket");
+
+        let configs = read_app_depot_configs(dir.path(), 2868840);
+        assert_eq!(configs.len(), 3);
+
+        let win64 = HostTarget {
+            host_os: "windows",
+            host_realm: "steamglobal",
+            host_is_64bit: true,
+            host_is_arm: false,
+            host_is_steam_deck: false,
+            host_allow_low_violence: false,
+        };
+        assert_eq!(evaluate_depot_skip(2868841, &configs, win64), None);
+        assert_eq!(
+            evaluate_depot_skip(2868842, &configs, win64).map(|s| (s.reason, s.label)),
+            Some((DepotHostSkipReason::WrongOs, "macOS".to_string()))
+        );
+        assert_eq!(
+            evaluate_depot_skip(2868843, &configs, win64).map(|s| (s.reason, s.label)),
+            Some((DepotHostSkipReason::WrongOs, "Linux".to_string()))
+        );
+    }
+
+    #[test]
+    fn parses_v30_sharded_ufs_configs_across_multiple_buckets() {
+        let strings = ["appinfo", "common", "name", "config", "installdir"];
+        let mut first_kv = Vec::new();
+        push_obj(&mut first_kv, 0, |b| {
+            push_obj(b, 1, |b| push_str(b, 2, "First Game"));
+            push_obj(b, 3, |b| push_str(b, 4, "FirstDir"));
+        });
+        first_kv.push(0x08);
+
+        let mut second_kv = Vec::new();
+        push_obj(&mut second_kv, 0, |b| {
+            push_obj(b, 1, |b| push_str(b, 2, "Second Game"));
+        });
+        second_kv.push(0x08);
+
+        let dir = tempdir().expect("tempdir");
+        let appinfo_dir = dir.path().join("appcache").join("appinfo");
+        std::fs::create_dir_all(&appinfo_dir).expect("appinfo dir");
+        std::fs::write(
+            appinfo_dir.join("appinfo_0a.vdf"),
+            build_v30_bucket(0x0a, &[(1001, first_kv)], &strings),
+        )
+        .expect("bucket 0a");
+        std::fs::write(
+            appinfo_dir.join("appinfo_f0.vdf"),
+            build_v30_bucket(0xf0, &[(2002, second_kv)], &strings),
+        )
+        .expect("bucket f0");
+
+        let batch = read_apps_ufs_configs(dir.path(), &[1001, 2002, 9999]);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(
+            batch.get(&1001).and_then(|c| c.name.as_deref()),
+            Some("First Game")
+        );
+        assert_eq!(
+            batch.get(&1001).and_then(|c| c.install_dir.as_deref()),
+            Some("FirstDir")
+        );
+        assert_eq!(
+            batch.get(&2002).and_then(|c| c.name.as_deref()),
+            Some("Second Game")
+        );
+    }
+
+    #[test]
+    fn prefers_v30_sharded_cache_over_stale_v29_file() {
+        let strings = ["appinfo", "depots", "config", "oslist", "2868842"];
+        let mut stale_v29_kv = Vec::new();
+        push_obj(&mut stale_v29_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_obj(b, 4, |b| {
+                    push_obj(b, 2, |b| push_str(b, 3, "windows"));
+                });
+            });
+        });
+        stale_v29_kv.push(0x08);
+
+        let mut fresh_v30_kv = Vec::new();
+        push_obj(&mut fresh_v30_kv, 0, |b| {
+            push_obj(b, 1, |b| {
+                push_obj(b, 4, |b| {
+                    push_obj(b, 2, |b| push_str(b, 3, "macos"));
+                });
+            });
+        });
+        fresh_v30_kv.push(0x08);
+
+        let dir = tempdir().expect("tempdir");
+        let appcache = dir.path().join("appcache");
+        let appinfo_dir = appcache.join("appinfo");
+        std::fs::create_dir_all(&appinfo_dir).expect("appinfo dir");
+        std::fs::write(
+            appcache.join("appinfo.vdf"),
+            build_v29_appinfo(&[(2868840, stale_v29_kv)], &strings),
+        )
+        .expect("v29");
+        std::fs::write(
+            appinfo_dir.join("appinfo_b8.vdf"),
+            build_v30_bucket(0xb8, &[(2868840, fresh_v30_kv)], &strings),
+        )
+        .expect("v30");
+
+        let configs = read_app_depot_configs(dir.path(), 2868840);
+        assert_eq!(
+            configs.get(&2868842).map(|c| c.os_list.as_str()),
+            Some("macos")
+        );
     }
 }
