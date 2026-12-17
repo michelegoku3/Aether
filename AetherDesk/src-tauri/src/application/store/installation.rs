@@ -112,6 +112,64 @@ pub(super) async fn install_standard_package(
     ))
 }
 
+/// Headless equivalent of [`install_standard_package`] for `--sidecar-add`.
+/// Uses the same atomic publish order (Contract §3: manifests first, Lua last),
+/// optimistic mutation verification, and backup pipeline without requiring a
+/// live Tauri window handle.
+pub(super) async fn install_standard_package_headless(
+    updates_on: bool,
+    app_id: u32,
+    steam_path: &str,
+    package: ManifestPackage,
+    source: &str,
+    job: &mut AcquisitionJob,
+) -> Result<String, String> {
+    job.transition(
+        AcquisitionPhase::PreparingCommit,
+        "Preparing atomic Steam commit...",
+    )?;
+    let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
+    let plan = MutationPlan::prepare(
+        std::path::Path::new(steam_path),
+        app_id,
+        "install_standard_package_headless",
+    )?;
+
+    job.transition(
+        AcquisitionPhase::Committing,
+        "Installing manifests and Lua...",
+    )?;
+    let mutation = plan.commit().await?;
+    let steam = SteamCompat::new(steam_path);
+    steam.clear_residual_download_state(app_id);
+    restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
+    verify_package_completeness_before_commit(
+        app_id,
+        steam_path,
+        &package.lua_content,
+        &package.manifest_files,
+    )?;
+    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+
+    job.transition(
+        AcquisitionPhase::PostCommit,
+        "Backing up Lua and manifests...",
+    )?;
+    let post = GameBackup::for_app(app_id).and_then(|backup| {
+        backup.backup_installed_lua(
+            app_id,
+            &package.lua_content,
+            &published_lua,
+            &package.manifest_files,
+        )
+    });
+    drop(mutation);
+    post?;
+    Ok(format!(
+        "Successfully completed {source} download for App ID {app_id}."
+    ))
+}
+
 pub(super) async fn install_specific_package(
     app: &tauri::AppHandle,
     app_id: u32,

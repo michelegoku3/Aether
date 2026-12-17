@@ -21,6 +21,24 @@ pub(super) async fn download_complete_luatools_package(
     game_name: Option<&str>,
     job: &mut AcquisitionJob,
 ) -> Result<ManifestPackage, String> {
+    let hubcap_key = load_settings(app).hubcap_api_key.trim().to_string();
+    download_complete_luatools_package_with_hubcap_key(
+        &hubcap_key,
+        app_id,
+        steam_path,
+        game_name,
+        job,
+    )
+    .await
+}
+
+pub(super) async fn download_complete_luatools_package_with_hubcap_key(
+    hubcap_key: &str,
+    app_id: u32,
+    steam_path: &str,
+    game_name: Option<&str>,
+    job: &mut AcquisitionJob,
+) -> Result<ManifestPackage, String> {
     let cancel = job.cancel_token();
     job.transition(
         AcquisitionPhase::ResolvingSource,
@@ -82,8 +100,15 @@ pub(super) async fn download_complete_luatools_package(
         } else {
             job.update_progress(65, format!("Completing manifests for {source}..."));
         }
-        match complete_luatools_package(app, app_id, steam_path, &client, &mut package, &cancel)
-            .await
+        match complete_luatools_package(
+            hubcap_key,
+            app_id,
+            steam_path,
+            &client,
+            &mut package,
+            &cancel,
+        )
+        .await
         {
             Ok(()) => return Ok(package),
             Err(error) if crate::application::acquisition::is_cancelled_error(&error) => {
@@ -121,7 +146,7 @@ pub(super) async fn download_complete_luatools_package(
 }
 
 async fn complete_luatools_package(
-    app: &tauri::AppHandle,
+    hubcap_key: &str,
     app_id: u32,
     steam_path: &str,
     client: &LuaToolsClient,
@@ -185,7 +210,7 @@ async fn complete_luatools_package(
         .iter()
         .map(|(pin, _)| pin.clone())
         .collect();
-    let hubcap_key = load_settings(app).hubcap_api_key.trim().to_string();
+    let hubcap_key = hubcap_key.trim().to_string();
     let generation = if hubcap_key.is_empty() {
         resolver::Generation::PublicMirrorOnly
     } else {
@@ -266,6 +291,26 @@ pub(super) async fn complete_third_party_package(
     source_name: &str,
     cancel: &CancelToken,
 ) -> Result<(), String> {
+    let hubcap_key = load_settings(app).hubcap_api_key.trim().to_string();
+    complete_third_party_package_with_hubcap_key(
+        &hubcap_key,
+        app_id,
+        steam_path,
+        package,
+        source_name,
+        cancel,
+    )
+    .await
+}
+
+pub(super) async fn complete_third_party_package_with_hubcap_key(
+    hubcap_key: &str,
+    app_id: u32,
+    steam_path: &str,
+    package: &mut ManifestPackage,
+    source_name: &str,
+    cancel: &CancelToken,
+) -> Result<(), String> {
     cancel.check()?;
     let bundled = bundled_manifest_names(&package.manifest_files);
     let pins: Vec<DepotManifestPin> = enabled_pins_from_content(&package.lua_content)
@@ -276,7 +321,7 @@ pub(super) async fn complete_third_party_package(
         return Ok(());
     }
     let bundled_count = package.manifest_files.len();
-    let hubcap_key = load_settings(app).hubcap_api_key.trim().to_string();
+    let hubcap_key = hubcap_key.trim().to_string();
     let generation = if hubcap_key.is_empty() {
         resolver::Generation::PublicMirrorOnly
     } else {

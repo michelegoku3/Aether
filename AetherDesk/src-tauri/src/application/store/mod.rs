@@ -17,6 +17,7 @@ mod latest_download;
 mod model;
 mod package_completion;
 mod search;
+pub mod sidecar;
 mod specific_version;
 mod validation;
 

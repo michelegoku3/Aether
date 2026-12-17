@@ -112,6 +112,15 @@ impl SettingsManager {
         }
     }
 
+    /// Creates a `SettingsManager` for headless CLI entry points that run
+    /// before Tauri initialization. Reads the same portable `AetherData/config`
+    /// directory and decrypts provider credentials identically to GUI runs.
+    pub fn headless() -> Self {
+        Self {
+            config_dir: LocalAppPaths::config_dir(),
+        }
+    }
+
     fn get_file_path(&self) -> PathBuf {
         self.config_dir.join("settings.json")
     }

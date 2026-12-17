@@ -40,6 +40,9 @@ fn main() {
     if let Some(code) = try_run_cloud_sync_app() {
         std::process::exit(code);
     }
+    if let Some(code) = try_run_sidecar_add() {
+        std::process::exit(code);
+    }
     // When relaunched with UAC (`relaunch_as_admin`), wait for the unelevated
     // parent process to exit so `tauri_plugin_single_instance` does not bounce
     // the new elevated instance back to the dying one.
@@ -401,6 +404,19 @@ fn try_run_uninstall_desk() -> Option<i32> {
 fn try_run_cloud_sync_app() -> Option<i32> {
     match crate::cloud::headless::parse_cloud_sync_app_arg(std::env::args())? {
         Ok(app_id) => Some(crate::cloud::headless::run_headless_cloud_sync(app_id)),
+        Err(err) => {
+            eprintln!("{err}");
+            Some(2)
+        }
+    }
+}
+
+/// Handles `--sidecar-add <app_id>` invoked by `AetherDLL` when the user clicks
+/// the Steam Store "Add" button. Runs headless before the GUI single-instance
+/// guard and streams NDJSON progress to stdout.
+fn try_run_sidecar_add() -> Option<i32> {
+    match crate::application::store::sidecar::parse_sidecar_add_arg(std::env::args())? {
+        Ok(app_id) => Some(crate::application::store::sidecar::run_headless_sidecar_add(app_id)),
         Err(err) => {
             eprintln!("{err}");
             Some(2)
