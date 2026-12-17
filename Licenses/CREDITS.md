@@ -46,6 +46,24 @@ redistributing Aether** (see `LICENSE.txt`).
 
 ---
 
+## Ludusavi — by Matthew T. Kennerly (mtkennerly)
+
+- **Repository:** https://github.com/mtkennerly/ludusavi
+- **Used for:** optional on-demand PC game save discovery, backup and restore
+  in AetherDesk's cloud/local save backup workflow.
+- **License:** MIT — see `LUDUSAVI_LICENSE.txt`.
+
+---
+
+## rclone — by Nick Craig-Wood and contributors
+
+- **Repository:** https://github.com/rclone/rclone
+- **Used for:** optional on-demand cloud storage transport powering AetherDesk's
+  cloud backup and restore sync.
+- **License:** MIT — see `RCLONE_LICENSE.txt`.
+
+---
+
 *Additional tools and libraries used by Aether have their own licenses in
 their respective repositories; this folder covers the projects Aether was
 directly inspired by or bundles.*
