@@ -40,8 +40,9 @@ std::uint64_t PublicDepotSize(steam::AppId appId, steam::AppId depotId);
 // carry it.
 std::uint64_t PublicDepotGid(steam::AppId appId, steam::AppId depotId);
 
-// AppInfo `depots/<id>/config/*` fields used to decide whether `depotId`
-// applies to this host. Empty strings mean the key was absent or unreadable.
+// AppInfo `depots/<id>/config/*` plus `depots/<id>/dlcappid` fields used to
+// decide whether `depotId` applies to this host. Empty strings / 0 mean the
+// key was absent or unreadable.
 struct DepotHostFields {
     std::string osList;
     std::string osArch;
@@ -50,12 +51,13 @@ struct DepotHostFields {
     std::string realm;
     std::string lowViolence;
     std::string language;
+    steam::AppId dlcAppId = 0;
 };
 
 // Reads the host-filter fields (`oslist`, `osarch`, `oscpu`, `steamdeck`,
-// `realm`, `lowviolence`, `language`) from AppInfo for `depotId` under
-// `appId`. Missing or faulted probes leave fields empty so missing AppInfo
-// never drops content.
+// `realm`, `lowviolence`, `language`) and `dlcappid` from AppInfo for
+// `depotId` under `appId`. Missing or faulted probes leave fields empty/0 so
+// missing AppInfo never drops content.
 DepotHostFields ReadDepotHostFields(steam::AppId appId, steam::AppId depotId);
 
 // Reverse lookup: app id whose localized name equals `name`, searched across the

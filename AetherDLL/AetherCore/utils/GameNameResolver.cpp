@@ -107,6 +107,14 @@ std::string ReadDepotConfigField(steam::AppId appId, steam::AppId depotId, const
     return ReadAppInfoString(appId, key);
 }
 
+std::string ReadDepotField(steam::AppId appId, steam::AppId depotId, const char* field) {
+    if (appId == 0 || depotId == 0 || !Ready() || !field)
+        return {};
+    char key[80] = {};
+    _snprintf_s(key, sizeof(key), _TRUNCATE, "depots/%u/%s", depotId, field);
+    return ReadAppInfoString(appId, key);
+}
+
 } // namespace
 
 void Init(HMODULE steamclient) {
@@ -232,6 +240,7 @@ DepotHostFields ReadDepotHostFields(steam::AppId appId, steam::AppId depotId) {
     fields.realm = ReadDepotConfigField(appId, depotId, "realm");
     fields.lowViolence = ReadDepotConfigField(appId, depotId, "lowviolence");
     fields.language = ReadDepotConfigField(appId, depotId, "language");
+    fields.dlcAppId = ac::hooks::steamclient::policy::ParseAppId(ReadDepotField(appId, depotId, "dlcappid"));
     return fields;
 }
 
