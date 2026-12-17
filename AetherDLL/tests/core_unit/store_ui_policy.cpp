@@ -1,0 +1,154 @@
+#include "cases.h"
+
+#include "hooks/steamui/StoreUiPolicy.h"
+
+void StoreUiPolicyTest() {
+    using namespace ac::steamui::store;
+
+    // English button labels
+    CHECK_EQ(std::string(ButtonLabel(ButtonState::Idle)), std::string("Add"));
+    CHECK_EQ(std::string(ButtonLabel(ButtonState::Adding)), std::string("Adding..."));
+    CHECK_EQ(std::string(ButtonLabel(ButtonState::Added)), std::string("Added"));
+    CHECK_EQ(std::string(ButtonLabel(ButtonState::Failed)), std::string("Add"));
+
+    // State machine transitions & duplicate/stale-generation guards
+    {
+        StoreAddStateMachine sm;
+
+        // Fresh unowned app -> Idle ("Add")
+        auto s0 = sm.QueryStatus(730, false);
+        CHECK_EQ(static_cast<int>(s0.state), static_cast<int>(ButtonState::Idle));
+
+        // Invalid appId rejected
+        auto bad = sm.RequestAdd(0, false);
+        CHECK_EQ(static_cast<int>(bad.action), static_cast<int>(AddAction::InvalidAppId));
+
+        // Already in library -> AlreadyAdded, no job started
+        auto owned = sm.RequestAdd(440, true);
+        CHECK_EQ(static_cast<int>(owned.action), static_cast<int>(AddAction::AlreadyAdded));
+        CHECK_EQ(static_cast<int>(owned.snapshot.state), static_cast<int>(ButtonState::Added));
+
+        // First add click -> StartJob with generation > 0
+        auto d1 = sm.RequestAdd(730, false);
+        CHECK_EQ(static_cast<int>(d1.action), static_cast<int>(AddAction::StartJob));
+        CHECK(d1.generation > 0);
+        CHECK_EQ(static_cast<int>(d1.snapshot.state), static_cast<int>(ButtonState::Adding));
+
+        // Duplicate click while in flight -> AlreadyAdding
+        auto dup = sm.RequestAdd(730, false);
+        CHECK_EQ(static_cast<int>(dup.action), static_cast<int>(AddAction::AlreadyAdding));
+        CHECK_EQ(dup.generation, d1.generation);
+
+        // QueryStatus while in flight preserves Adding even though inLibrary is still false
+        auto during = sm.QueryStatus(730, false);
+        CHECK_EQ(static_cast<int>(during.state), static_cast<int>(ButtonState::Adding));
+
+        // Stale generation progress is ignored
+        CHECK(!sm.OnJobProgress(730, d1.generation + 99, "hubcap", "stale").has_value());
+
+        // Matching generation progress updates message & source
+        auto prog = sm.OnJobProgress(730, d1.generation, "hubcap", "Adding via Hubcap...");
+        CHECK(prog.has_value());
+        CHECK_EQ(prog->source, std::string("hubcap"));
+        CHECK_EQ(prog->message, std::string("Adding via Hubcap..."));
+
+        // Failure transitions to Failed and allows retry with a new generation
+        auto fail = sm.OnJobFinished(730, d1.generation, false, "hubcap", "No key");
+        CHECK(fail.has_value());
+        CHECK_EQ(static_cast<int>(fail->state), static_cast<int>(ButtonState::Failed));
+        CHECK_EQ(fail->message, std::string("No key"));
+
+        // Retry starts a new generation
+        auto d2 = sm.RequestAdd(730, false);
+        CHECK_EQ(static_cast<int>(d2.action), static_cast<int>(AddAction::StartJob));
+        CHECK(d2.generation > d1.generation);
+
+        // Stale completion from d1 is ignored
+        CHECK(!sm.OnJobFinished(730, d1.generation, true, "hubcap", "old").has_value());
+
+        // Completion from d2 transitions to Added
+        auto ok = sm.OnJobFinished(730, d2.generation, true, "hubcap", "Done");
+        CHECK(ok.has_value());
+        CHECK_EQ(static_cast<int>(ok->state), static_cast<int>(ButtonState::Added));
+
+        // QueryStatus reports Added once in library
+        auto after = sm.QueryStatus(730, true);
+        CHECK_EQ(static_cast<int>(after.state), static_cast<int>(ButtonState::Added));
+    }
+
+    // Sidecar launch planning
+    {
+        CHECK(!PlanSidecarAddLaunch(0, "C:\\Apps\\AetherDesk\\AetherData").shouldLaunch);
+        CHECK(!PlanSidecarAddLaunch(730, "").shouldLaunch);
+        CHECK(!PlanSidecarAddLaunch(730, "AetherData").shouldLaunch);
+
+        const auto plan = PlanSidecarAddLaunch(730, "C:\\Apps\\AetherDesk\\AetherData\\");
+        CHECK(plan.shouldLaunch);
+        CHECK_EQ(plan.exePath, std::string("C:\\Apps\\AetherDesk\\AetherDesk.exe"));
+        CHECK_EQ(plan.commandLine, std::string("\"C:\\Apps\\AetherDesk\\AetherDesk.exe\" --sidecar-add 730"));
+    }
+
+    // Sidecar NDJSON event parsing
+    {
+        SidecarEvent ev;
+        CHECK(ParseSidecarEventLine(
+            R"({"kind":"phase","app_id":730,"phase":"downloading","source":"hubcap","message":"Adding via Hubcap..."})",
+            ev));
+        CHECK(!ev.isDone);
+        CHECK_EQ(ev.appId, 730u);
+        CHECK_EQ(ev.phase, std::string("downloading"));
+        CHECK_EQ(ev.source, std::string("hubcap"));
+        CHECK_EQ(ev.message, std::string("Adding via Hubcap..."));
+    }
+    {
+        SidecarEvent ev;
+        CHECK(ParseSidecarEventLine(
+            R"({"kind":"done","app_id":730,"ok":true,"source":"luatools","message":"Successfully completed"})", ev));
+        CHECK(ev.isDone);
+        CHECK(ev.ok);
+        CHECK_EQ(ev.appId, 730u);
+        CHECK_EQ(ev.source, std::string("luatools"));
+    }
+    {
+        SidecarEvent ev;
+        CHECK(ParseSidecarEventLine(
+            R"({"kind":"done","app_id":730,"ok":false,"source":null,"message":"No \"provider\" configured"})", ev));
+        CHECK(ev.isDone);
+        CHECK(!ev.ok);
+        CHECK_EQ(ev.source, std::string());
+        CHECK_EQ(ev.message, std::string("No \"provider\" configured"));
+    }
+    {
+        SidecarEvent ev;
+        CHECK(!ParseSidecarEventLine("not json", ev));
+    }
+
+    // Binding request parsing
+    {
+        BindingRequest req;
+        CHECK(ParseBindingRequest(R"({"op":"status","appId":730})", req));
+        CHECK_EQ(static_cast<int>(req.op), static_cast<int>(BindingOp::Status));
+        CHECK_EQ(req.appId, 730u);
+
+        CHECK(ParseBindingRequest(R"({"op":"add","appId":1091500})", req));
+        CHECK_EQ(static_cast<int>(req.op), static_cast<int>(BindingOp::Add));
+        CHECK_EQ(req.appId, 1091500u);
+
+        CHECK(!ParseBindingRequest(R"({"op":"unknown","appId":730})", req));
+        CHECK(!ParseBindingRequest(R"({"op":"add","appId":0})", req));
+    }
+
+    // Outbound UI event JSON serialization
+    {
+        AppUiSnapshot snap;
+        snap.appId = 730;
+        snap.state = ButtonState::Adding;
+        snap.source = "hubcap";
+        snap.message = "Adding \"game\"";
+        const std::string json = BuildStoreEventJson(snap);
+        CHECK(json.find("\"appId\":730") != std::string::npos);
+        CHECK(json.find("\"state\":\"adding\"") != std::string::npos);
+        CHECK(json.find("\"label\":\"Adding...\"") != std::string::npos);
+        CHECK(json.find("\"message\":\"Adding \\\"game\\\"\"") != std::string::npos);
+    }
+}

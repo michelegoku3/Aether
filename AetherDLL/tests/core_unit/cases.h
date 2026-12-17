@@ -145,3 +145,4 @@ void GamesPlayedOrderTest();
 void HookTelemetryTest();
 void CloudSyncTriggerTest();
 void StoreCdpTest();
+void StoreUiPolicyTest();
