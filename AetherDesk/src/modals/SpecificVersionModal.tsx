@@ -112,7 +112,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
   const [pendingUnlockRow, setPendingUnlockRow] = useState<LuaManifestRow | null>(null);
   const [status, setStatus] = useState<StatusMessage>(
     initialRows.length > 0
-      ? { text: 'Lua ready. Edit manifest IDs or disable depots, then apply.', type: 'info' }
+      ? { text: '', type: 'info' }
       : { text: 'Lua ready, but no editable setManifestid entries were found.', type: 'error' }
   );
   const [isRequesting, setIsRequesting] = useState(false);
@@ -148,6 +148,8 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
             text: 'This Lua contains a commented-out malformed pin (marked in amber). The file loads now, but that call would break it as soon as updates are enabled for this game.',
             type: 'info',
           });
+        } else {
+          setStatus({ text: '', type: 'info' });
         }
       } catch {
         // Keep the rows passed by the caller if the refresh fails.
@@ -224,7 +226,8 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       toast.success('Manifest edits applied.');
       onClose();
     } catch (err: unknown) {
-      toast.error(`Failed to apply specific version edits: ${toErrorMessage(err)}`);
+      const detail = toErrorMessage(err).replace(/^The\b/, 'the');
+      toast.error(`Failed to apply specific version, ${detail}`);
     } finally {
       setIsRequesting(false);
     }

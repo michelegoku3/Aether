@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
 import ChangeVersionModal from './ChangeVersionModal';
 import type { LuaManifestRow } from './SpecificVersionModal';
 import { ToastViewport } from '../ui/ToastViewport';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const { useLibraryGamesMock, queryGameStateMock, invalidateGameStateMock } = vi.hoisted(() => ({
   useLibraryGamesMock: vi.fn(),
@@ -150,5 +153,37 @@ describe('ChangeVersionModal non-host depot guard', () => {
     expect(nonHostInput.value).toBe('333333');
     await user.click(nonHostSwitch);
     expect(nonHostToggle.checked).toBe(false);
+  });
+});
+
+describe('ChangeVersionModal status banner and error toast', () => {
+  const row: LuaManifestRow = { rowId: 1, appId: APP_ID, manifestId: '111111', enabled: true };
+
+  it('does not show the default Lua ready info banner when rows are valid', async () => {
+    renderModal({ initialRows: [row] });
+
+    await screen.findByText('Open SteamDB');
+    expect(screen.queryByText(/Lua ready\. Edit manifest IDs/i)).not.toBeInTheDocument();
+  });
+
+  it('formats apply errors with the specific version comma phrasing', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'apply_specific_version_edits') {
+        throw 'The selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.';
+      }
+      return null;
+    });
+    renderModal({ initialRows: [row] });
+    const user = userEvent.setup();
+
+    const input = (await waitFor(() => document.querySelector('.version-manifest-input'))) as HTMLInputElement;
+    await user.type(input, '222222');
+    await user.click(screen.getByRole('button', { name: 'Apply Edits' }));
+
+    expect(
+      await screen.findByText(
+        'Failed to apply specific version, the selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.'
+      )
+    ).toBeInTheDocument();
   });
 });
