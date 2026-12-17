@@ -126,6 +126,9 @@ jobs:
       - name: Build AetherDesk Binary
         shell: pwsh
         working-directory: AetherDesk
+        env:
+          AETHER_GDRIVE_CLIENT_ID: ${{ secrets.AETHER_GDRIVE_CLIENT_ID }}
+          AETHER_GDRIVE_CLIENT_SECRET: ${{ secrets.AETHER_GDRIVE_CLIENT_SECRET }}
         run: npm run tauri build
 
       - name: Assemble Portable ZIP

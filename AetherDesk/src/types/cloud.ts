@@ -93,6 +93,7 @@ export interface AppCloudState {
   pendingConflict: CloudConflictInfo | null;
   customSavePaths?: string[];
   saveSource?: SavePathSource | null;
+  excluded?: boolean;
 }
 
 export interface BackupGameEntry {
@@ -107,6 +108,16 @@ export interface BackupGameEntry {
   pendingConflict: CloudConflictInfo | null;
   hasLocalLua: boolean;
   hasLocalAchievements: boolean;
+  localBackupBytes?: number | null;
+  localBackupUpdatedAt?: number | null;
+  imageUrl?: string | null;
+  excluded?: boolean;
+}
+
+export interface BackupArchiveReport {
+  path: string;
+  fileCount: number;
+  archiveBytes: number;
 }
 
 export interface CloudSyncBatchProgress {

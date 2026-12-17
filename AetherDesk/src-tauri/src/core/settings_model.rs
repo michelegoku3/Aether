@@ -163,6 +163,9 @@ pub struct AppSettings {
     /// Opt-out toggle for backed-up `.lua` and `.manifest` files.
     #[serde(default = "default_true")]
     pub cloud_include_lua_manifests: bool,
+    /// Number of pre-restore local safety snapshots retained per game.
+    #[serde(default = "default_cloud_safety_retention")]
+    pub cloud_safety_retention: u32,
 
     // ---- Internal state (not shown in Settings) ---------------------------
     /// Set to true once the user has been asked (and handled) the Windows
@@ -251,6 +254,10 @@ fn default_cloud_remote_name() -> String {
 
 fn default_cloud_remote_path() -> String {
     DEFAULT_CLOUD_REMOTE_PATH.to_string()
+}
+
+fn default_cloud_safety_retention() -> u32 {
+    5
 }
 
 /// Major Steam store currencies (ISO 4217, lowercase) offered by the UI.
@@ -368,6 +375,7 @@ impl Default for AppSettings {
             cloud_include_achievements: true,
             cloud_include_playtime: true,
             cloud_include_lua_manifests: true,
+            cloud_safety_retention: default_cloud_safety_retention(),
             antivirus_exclusion_done: false,
             achievements_save_warning_dismissed: false,
             download_updates_default_off_migrated: false,
@@ -423,6 +431,7 @@ mod tests {
             "cloud_include_achievements",
             "cloud_include_playtime",
             "cloud_include_lua_manifests",
+            "cloud_safety_retention",
             "antivirus_exclusion_done",
             "achievements_save_warning_dismissed",
             "download_updates_default_off_migrated",

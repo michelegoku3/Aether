@@ -567,6 +567,7 @@ pub struct RcloneAdapter<R: ProcessRunner> {
     exe_path: PathBuf,
     config_path: PathBuf,
     runner: R,
+    provider: Option<String>,
 }
 
 impl<R: ProcessRunner> RcloneAdapter<R> {
@@ -575,6 +576,21 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             exe_path,
             config_path,
             runner,
+            provider: None,
+        }
+    }
+
+    /// Associates a cloud provider ID (e.g. `"drive"`) so provider-specific
+    /// transfer optimizations such as `--drive-chunk-size=32M` can be applied.
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        let trimmed = provider.into().trim().to_ascii_lowercase();
+        self.provider = (!trimmed.is_empty()).then_some(trimmed);
+        self
+    }
+
+    fn append_provider_transfer_flags(&self, args: &mut Vec<String>) {
+        if self.provider.as_deref() == Some("drive") {
+            args.push("--drive-chunk-size=32M".to_string());
         }
     }
 
@@ -985,17 +1001,19 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         app_id: Option<u32>,
         mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
     ) -> Result<(), CloudError> {
-        let args = vec![
+        let mut args = vec![
             "copy".to_string(),
             source.to_string(),
             destination.to_string(),
             "--ignore-existing".to_string(),
+            "--fast-list".to_string(),
             "--transfers=8".to_string(),
             "--checkers=16".to_string(),
             "--use-json-log".to_string(),
             "--stats=500ms".to_string(),
             "--stats-log-level=NOTICE".to_string(),
         ];
+        self.append_provider_transfer_flags(&mut args);
         self.run_transfer(&args, app_id, &mut on_progress)
     }
 
@@ -1008,16 +1026,18 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         app_id: Option<u32>,
         mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
     ) -> Result<(), CloudError> {
-        let args = vec![
+        let mut args = vec![
             "copy".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--fast-list".to_string(),
             "--transfers=8".to_string(),
             "--checkers=16".to_string(),
             "--use-json-log".to_string(),
             "--stats=500ms".to_string(),
             "--stats-log-level=NOTICE".to_string(),
         ];
+        self.append_provider_transfer_flags(&mut args);
         self.run_transfer(&args, app_id, &mut on_progress)
     }
 
@@ -1029,31 +1049,57 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         app_id: Option<u32>,
         mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
     ) -> Result<(), CloudError> {
-        let args = vec![
+        let mut args = vec![
             "sync".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--fast-list".to_string(),
             "--transfers=8".to_string(),
             "--checkers=16".to_string(),
             "--use-json-log".to_string(),
             "--stats=500ms".to_string(),
             "--stats-log-level=NOTICE".to_string(),
         ];
+        self.append_provider_transfer_flags(&mut args);
         self.run_transfer(&args, app_id, &mut on_progress)
     }
 
-    /// Copies a single file (`rclone copyto`).
-    pub fn copy_file(&self, source: &str, destination: &str) -> Result<(), CloudError> {
-        let args = vec![
+    /// Copies a single file (`rclone copyto --no-traverse`) while streaming
+    /// live progress updates for single-archive transfers.
+    pub fn copy_file_with_progress(
+        &self,
+        source: &str,
+        destination: &str,
+        app_id: Option<u32>,
+        mut on_progress: Option<&mut dyn FnMut(CloudTransferProgress)>,
+    ) -> Result<(), CloudError> {
+        let mut args = vec![
             "copyto".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--no-traverse".to_string(),
+            "--use-json-log".to_string(),
+            "--stats=500ms".to_string(),
+            "--stats-log-level=NOTICE".to_string(),
         ];
+        self.append_provider_transfer_flags(&mut args);
+        self.run_transfer(&args, app_id, &mut on_progress)
+    }
+
+    /// Copies a single file (`rclone copyto --no-traverse`).
+    pub fn copy_file(&self, source: &str, destination: &str) -> Result<(), CloudError> {
+        let mut args = vec![
+            "copyto".to_string(),
+            source.to_string(),
+            destination.to_string(),
+            "--no-traverse".to_string(),
+        ];
+        self.append_provider_transfer_flags(&mut args);
         self.run_checked(&args)?;
         Ok(())
     }
 
-    /// Probes and copies a single optional remote file with `--retries 1`.
+    /// Probes and copies a single optional remote file with `--retries 1` and `--no-traverse`.
     ///
     /// Returns `Ok(true)` if the file was copied, `Ok(false)` if it was not
     /// available, or `Err(CloudError::AuthExpired(..))` when credentials expire.
@@ -1062,6 +1108,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             "copyto".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--no-traverse".to_string(),
             "--retries".to_string(),
             "1".to_string(),
         ];
@@ -1072,7 +1119,22 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         }
     }
 
-    /// Copies an optional remote directory with `--retries 1`.
+    /// Deletes a single optional remote file with `--retries 1`, ignoring missing files.
+    pub fn delete_file_optional(&self, target: &str) -> Result<bool, CloudError> {
+        let args = vec![
+            "deletefile".to_string(),
+            target.to_string(),
+            "--retries".to_string(),
+            "1".to_string(),
+        ];
+        match self.run_checked(&args) {
+            Ok(_) => Ok(true),
+            Err(CloudError::AuthExpired(msg)) => Err(CloudError::AuthExpired(msg)),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Copies an optional remote directory with `--retries 1` and `--fast-list`.
     ///
     /// Returns `Ok(true)` if the directory was copied, `Ok(false)` when it does
     /// not exist yet, or `Err(CloudError::AuthExpired(..))` on expired OAuth.
@@ -1081,6 +1143,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             "copy".to_string(),
             source.to_string(),
             destination.to_string(),
+            "--fast-list".to_string(),
             "--retries".to_string(),
             "1".to_string(),
         ];

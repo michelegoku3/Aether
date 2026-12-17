@@ -159,11 +159,14 @@ fn apply_post_save_effects(app: &tauri::AppHandle, previous_root: &str) -> Resul
         .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
         crate::core::library_banner_config::sync_library_config(&path, &settings)
             .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
-        crate::core::cloud_config::set_auto_sync_on_exit_in_toml(
-            &path,
-            settings.cloud_saves_enabled && settings.cloud_auto_sync_on_exit,
-        )
-        .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
+        let auto_backup_active = settings.cloud_auto_sync_on_exit
+            && crate::external_tools::catalog::inspect_status(
+                crate::external_tools::catalog::ExternalToolId::Ludusavi,
+            )
+            .state
+                == crate::external_tools::catalog::ExternalToolState::Ready;
+        crate::core::cloud_config::set_auto_sync_on_exit_in_toml(&path, auto_backup_active)
+            .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
     }
     Ok(())
 }

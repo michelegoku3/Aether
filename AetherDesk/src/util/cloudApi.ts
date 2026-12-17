@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  BackupArchiveReport,
   BackupGameEntry,
   CloudConfigureProviderArgs,
   CloudRestoreGameArgs,
@@ -34,6 +35,22 @@ export function cloudCancelSync(): Promise<boolean> {
 
 export function cloudTestConnection(): Promise<boolean> {
   return invoke<boolean>('cloud_test_connection');
+}
+
+export function cloudDisconnectProvider(): Promise<CloudStatusSnapshot> {
+  return invoke<CloudStatusSnapshot>('cloud_disconnect_provider');
+}
+
+export function cloudOpenBackupRoot(): Promise<void> {
+  return invoke<void>('cloud_open_backup_root');
+}
+
+export function cloudExportBackupArchive(): Promise<BackupArchiveReport | null> {
+  return invoke<BackupArchiveReport | null>('cloud_export_backup_archive');
+}
+
+export function cloudImportBackupArchive(): Promise<BackupArchiveReport | null> {
+  return invoke<BackupArchiveReport | null>('cloud_import_backup_archive');
 }
 
 export function cloudBackupGame(appId: number, scopeOverride?: CloudSyncScopeOverride | null): Promise<SyncRunResult> {
@@ -74,6 +91,10 @@ export function cloudListBackupGames(): Promise<BackupGameEntry[]> {
 
 export function cloudSetCustomSavePaths(appId: number, paths: string[]): Promise<string[]> {
   return invoke<string[]>('cloud_set_custom_save_paths', { appId, paths });
+}
+
+export function cloudSetGameExcluded(appId: number, excluded: boolean, deleteBackup: boolean): Promise<void> {
+  return invoke<void>('cloud_set_game_excluded', { appId, excluded, deleteBackup });
 }
 
 export function cloudPickSaveFolder(): Promise<string | null> {

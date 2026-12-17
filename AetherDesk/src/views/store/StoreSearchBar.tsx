@@ -53,7 +53,7 @@ export function StoreSearchBar({ isLoading, onSearch, onClear }: StoreSearchBarP
       <div className="home-search-wrapper store-suggest-wrap" ref={panelRef}>
         <input
           type="text"
-          placeholder="Search games by name or App ID on Steam..."
+          placeholder="Search games by name or App ID..."
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);

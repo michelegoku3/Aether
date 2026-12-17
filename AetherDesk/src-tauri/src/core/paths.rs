@@ -94,11 +94,6 @@ impl LocalAppPaths {
         Self::cloud_dir().join("staging")
     }
 
-    /// Pre-restore safety snapshot root (`<AetherData>/cloud/safety`).
-    pub fn cloud_safety_dir() -> PathBuf {
-        Self::cloud_dir().join("safety")
-    }
-
     pub fn config_dir() -> PathBuf {
         Self::data_root().join("config")
     }
@@ -111,6 +106,16 @@ impl LocalAppPaths {
     /// Per-game backup root (`<AetherData>/backup`).
     pub fn backup_root() -> PathBuf {
         Self::data_root().join("backup")
+    }
+
+    /// Per-game unified savegame backup directory (`<AetherData>/backup/<app_id>/saves`).
+    pub fn backup_app_saves_dir(app_id: u32) -> PathBuf {
+        Self::backup_root().join(app_id.to_string()).join("saves")
+    }
+
+    /// Per-game pre-restore safety snapshot directory (`<AetherData>/backup/<app_id>/saves/safety`).
+    pub fn backup_app_safety_dir(app_id: u32) -> PathBuf {
+        Self::backup_app_saves_dir(app_id).join("safety")
     }
 
     pub fn temp_dir() -> PathBuf {

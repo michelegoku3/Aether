@@ -29,7 +29,7 @@ const addDlcButton = () => screen.getByRole('button', { name: 'ADD DLCs' });
 /** Type a name and pick the suggestion, exactly like a user would. */
 const selectGame = async (name: string) => {
   const user = userEvent.setup();
-  await user.type(screen.getByPlaceholderText('Search a Lua game...'), name);
+  await user.type(screen.getByPlaceholderText('Search games by name or App ID...'), name);
   await user.click(await screen.findByRole('button', { name: new RegExp(name) }));
   return user;
 };
@@ -131,7 +131,7 @@ describe('HomeView suggestion window', () => {
     const { container } = render(<HomeView />);
     const user = userEvent.setup();
 
-    await user.click(screen.getByPlaceholderText('Search a Lua game...'));
+    await user.click(screen.getByPlaceholderText('Search games by name or App ID...'));
 
     expect(suggestionButtons(container)).toHaveLength(INITIAL_SUGGEST_ITEMS);
 
@@ -142,7 +142,7 @@ describe('HomeView suggestion window', () => {
   it('lets keyboard navigation reach a game beyond the first window', async () => {
     const { container } = render(<HomeView />);
     const user = userEvent.setup();
-    const input = screen.getByPlaceholderText('Search a Lua game...');
+    const input = screen.getByPlaceholderText('Search games by name or App ID...');
 
     // A query every game matches keeps the list long.
     await user.type(input, 'Game');

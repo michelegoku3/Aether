@@ -282,7 +282,7 @@ export function useCloudSaves(
           onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
         } else {
           setConflict(null);
-          if (result.phase === 'synced') {
+          if (result.phase === 'synced' && result.savesSynced) {
             markAppSyncedInRemoteCache(appId, result.syncedAt);
           }
           onStatus?.(result.message || 'Cloud sync completed.', 'success');

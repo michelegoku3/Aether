@@ -156,7 +156,7 @@ export const LibraryView = memo(function LibraryView({
               type="text"
               className="home-search-input library-search-input"
               value={searchQuery}
-              placeholder={isLoading ? 'Loading Lua games...' : 'Search a Lua game...'}
+              placeholder={isLoading ? 'Loading Lua games...' : 'Search games by name or App ID...'}
               disabled={isLoading}
               onChange={(event) => setSearchQuery(event.target.value)}
               onKeyDown={(event) => {

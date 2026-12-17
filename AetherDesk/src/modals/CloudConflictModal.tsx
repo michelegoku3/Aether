@@ -85,7 +85,7 @@ export const CloudConflictModal = ({
 
   return (
     <ModalShell
-      title={`Cloud Save Conflict${gameName ? ` — ${gameName}` : ''}`}
+      title={`Sync Conflict: ${gameName ?? `App ${conflict.appId}`}`}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -93,7 +93,7 @@ export const CloudConflictModal = ({
       containerClassName="uninstall-modal"
       bodyClassName="uninstall-modal-body"
     >
-      <p className="uninstall-modal-lead">
+      <p className="backup-modal-lead">
         Cloud saves for App {conflict.appId} diverged between this PC and the remote backup. Choose which copy to keep.
       </p>
 

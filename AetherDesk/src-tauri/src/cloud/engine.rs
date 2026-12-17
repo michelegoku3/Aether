@@ -236,18 +236,21 @@ pub fn decide_smart_sync(
     }
 }
 
-/// Classifies an app's cloud sync status from remote metadata and local sync
-/// state without reading local save files or running Ludusavi.
+/// Classifies an app's cloud sync status from remote metadata, local sync
+/// state, and whether an un-uploaded local save archive exists on disk,
+/// without running Ludusavi.
 pub fn classify_remote_status(
     app_id: u32,
     local_state: Option<&AppCloudState>,
     remote_meta: Option<&SaveMachineMeta>,
+    has_local_save_backup: bool,
 ) -> RemoteAppStatus {
     let valid_remote = remote_meta.filter(|m| !m.content_sha256.trim().is_empty());
     let has_conflict = local_state
         .and_then(|s| s.pending_conflict.as_ref())
         .is_some();
     let last_synced = local_state.and_then(|s| s.last_synced_sha.as_deref());
+    let has_synced_artifacts = local_state.and_then(|s| s.last_synced_at).is_some();
 
     let status = if has_conflict {
         CloudSyncStatus::Conflict
@@ -257,6 +260,11 @@ pub fn classify_remote_status(
         } else {
             CloudSyncStatus::CloudNewer
         }
+    } else if has_synced_artifacts && !has_local_save_backup {
+        // Games with no save files on disk (unplayed or tools without saves)
+        // have no remote saves.zip entry, but their Aether artifacts were
+        // already synced to the cloud.
+        CloudSyncStatus::UpToDate
     } else {
         CloudSyncStatus::LocalOnly
     };
@@ -818,13 +826,26 @@ mod tests {
             total_bytes: Some(9216),
         };
 
-        // No remote -> LocalOnly
-        let local_only = classify_remote_status(620, None, None);
+        // No remote and never synced -> LocalOnly
+        let local_only = classify_remote_status(620, None, None, false);
         assert_eq!(local_only.status, CloudSyncStatus::LocalOnly);
         assert_eq!(local_only.remote_updated_at, None);
 
+        // No remote saves, artifacts already synced, no local save backup -> UpToDate
+        let artifact_only_state = AppCloudState {
+            app_id: 620,
+            last_synced_at: Some(1500),
+            ..Default::default()
+        };
+        let artifact_synced = classify_remote_status(620, Some(&artifact_only_state), None, false);
+        assert_eq!(artifact_synced.status, CloudSyncStatus::UpToDate);
+
+        // No remote saves, but an un-uploaded local save backup exists -> LocalOnly
+        let pending_upload = classify_remote_status(620, Some(&artifact_only_state), None, true);
+        assert_eq!(pending_upload.status, CloudSyncStatus::LocalOnly);
+
         // Remote exists, no local checkpoint -> CloudNewer
-        let newer = classify_remote_status(620, None, Some(&remote));
+        let newer = classify_remote_status(620, None, Some(&remote), false);
         assert_eq!(newer.status, CloudSyncStatus::CloudNewer);
         assert_eq!(newer.remote_machine_name.as_deref(), Some("DESKTOP-A"));
         assert_eq!(newer.remote_file_count, Some(4));
@@ -836,7 +857,7 @@ mod tests {
             last_synced_sha: Some("sha-remote".to_string()),
             ..Default::default()
         };
-        let up_to_date = classify_remote_status(620, Some(&synced_state), Some(&remote));
+        let up_to_date = classify_remote_status(620, Some(&synced_state), Some(&remote), true);
         assert_eq!(up_to_date.status, CloudSyncStatus::UpToDate);
 
         // Pending conflict takes precedence -> Conflict
@@ -860,7 +881,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let conflict = classify_remote_status(620, Some(&conflict_state), Some(&remote));
+        let conflict = classify_remote_status(620, Some(&conflict_state), Some(&remote), true);
         assert_eq!(conflict.status, CloudSyncStatus::Conflict);
     }
 }

@@ -171,7 +171,7 @@ describe('BackupView', () => {
     });
   });
 
-  it('gates Backup behind ExternalToolInstallModal and chains Ludusavi then rclone seamlessly', async () => {
+  it('gates Backup behind per-tool Install buttons without auto-chaining modals', async () => {
     let ludusaviReady = false;
     let rcloneReady = false;
     vi.spyOn(cloudApi, 'cloudGetStatus').mockImplementation(async () =>
@@ -197,23 +197,31 @@ describe('BackupView', () => {
 
     render(<BackupView />);
 
-    // Gate card is shown and tabs are hidden while tools are missing.
-    const gateBtn = await screen.findByRole('button', { name: 'Install required tools' });
+    // Gate card shows per-tool Install buttons and hides tabs while tools are missing.
+    expect(await screen.findByText('Backup Tools required')).toBeTruthy();
+    const ludusaviInstallBtn = screen.getByRole('button', { name: 'Install Ludusavi' });
+    const rcloneInstallBtn = screen.getByRole('button', { name: 'Install rclone' });
     expect(screen.queryByRole('tab', { name: 'Games' })).toBeNull();
     expect(screen.queryByRole('tab', { name: 'Setup' })).toBeNull();
 
-    // First click opens ExternalToolInstallModal for Ludusavi.
-    fireEvent.click(gateBtn);
-    expect(await screen.findByText('Install Ludusavi')).toBeTruthy();
+    // Clicking Ludusavi's Install button opens ExternalToolInstallModal for Ludusavi.
+    fireEvent.click(ludusaviInstallBtn);
+    const ludusaviDialog = await screen.findByRole('dialog');
+    expect(within(ludusaviDialog).getByText('Install Ludusavi')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+    fireEvent.click(within(ludusaviDialog).getByRole('button', { name: 'Install' }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith('install_external_tool', { toolId: 'ludusavi' });
     });
 
-    // Closing the completed Ludusavi modal automatically prompts for rclone.
+    // Closing the completed Ludusavi modal returns to the gate card without auto-opening rclone.
     expect(await screen.findByText('Ludusavi installed')).toBeTruthy();
     fireEvent.click(screen.getByText('Close'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByText('Ready (v0.31.0)')).toBeTruthy();
+
+    // User clicks rclone's Install button when ready.
+    fireEvent.click(rcloneInstallBtn);
     const rcloneDialog = await screen.findByRole('dialog');
     expect(within(rcloneDialog).getByText('Install rclone')).toBeTruthy();
 
@@ -247,26 +255,38 @@ describe('BackupView', () => {
     const select = (await screen.findByLabelText('Cloud provider')) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe('oneDrive'));
 
-    // Redundant Cloud Options / External Tools sections are gone.
+    // Redundant Cloud Options / External Tools sections and connection banner are gone.
     expect(screen.queryByLabelText('Enable Cloud Saves')).toBeNull();
     expect(screen.queryByText('External Tools')).toBeNull();
+    expect(screen.queryByText(/Connected to/i)).toBeNull();
     expect(screen.getByLabelText('Auto-backup on game exit')).toBeTruthy();
     expect(screen.getByText('What to Sync')).toBeTruthy();
 
+    // What to Sync chips are ordered 1x1 Lua & Manifests, 1x2 Game Saves, 2x1 Achievements, 2x2 Playtime.
+    const scopeLabels = Array.from(container.querySelectorAll('.backup-scope-chip span')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(scopeLabels).toEqual(['Lua & Manifests', 'Game Saves', 'Achievements', 'Playtime']);
+
+    // When selected provider matches configured provider (OneDrive), primary button is Disconnect.
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
+
+    // Switching provider to Google Drive switches the primary button to Connect and shows optional OAuth fields directly.
     fireEvent.change(select, { target: { value: 'drive' } });
-    expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeTruthy();
-
-    // Advanced OAuth fields are collapsed behind a disclosure by default.
-    const advancedBtn = screen.getByRole('button', { name: /Advanced: Custom OAuth/i });
-    expect(screen.queryByLabelText('Google Drive Client ID')).toBeNull();
-
-    fireEvent.click(advancedBtn);
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
     expect(screen.getByLabelText('Google Drive Client ID')).toBeTruthy();
     expect(screen.getByLabelText('Google Drive Client Secret')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /how to create a Google Drive Client ID/i })).toHaveAttribute(
-      'href',
-      'https://rclone.org/drive/#making-your-own-client-id'
-    );
+    expect(
+      screen.getByText("Override Aether's built-in Google Drive OAuth client with your own Desktop OAuth credentials.")
+    ).toBeTruthy();
+    expect(screen.getByLabelText('Safety backup retention')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import Backup' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Export Backup' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open Folder' })).toBeTruthy();
     expect(container.querySelector('.action-btn')).toBeNull();
   });
 
@@ -284,7 +304,7 @@ describe('BackupView', () => {
 
     render(<BackupView />);
 
-    const connectBtn = await screen.findByRole('button', { name: 'Connect Google Drive' });
+    const connectBtn = await screen.findByRole('button', { name: 'Connect' });
     await waitFor(() => expect(connectBtn).toBeEnabled());
 
     fireEvent.click(connectBtn);
@@ -353,25 +373,36 @@ describe('BackupView', () => {
     expect(await screen.findByText('Gamblers Table')).toBeTruthy();
     await waitFor(() => expect(fetchStatusSpy).toHaveBeenCalledOnce());
 
-    // AddDlcModal row styling with center-right badges and NO truncated path preview.
+    // AddDlcModal row styling with capsule thumbnails, center-right badges, and priority sorting (Conflict -> Cloud newer -> Alphabetical).
+    const renderedTitles = Array.from(container.querySelectorAll('.backup-game-row .dlc-row-title')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(renderedTitles).toEqual(['Portal 2', 'Gamblers Table', 'Unknown Indie']);
     const gamblersRow = screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement;
     expect(gamblersRow).toBeTruthy();
+    expect(gamblersRow.querySelector('.dlc-row-thumb')).toBeTruthy();
     expect(gamblersRow.querySelector('.backup-game-path-preview')).toBeNull();
     const badgesEl = gamblersRow.querySelector('.dlc-row-badges') as HTMLElement;
     expect(within(badgesEl).getByText('Steam Cloud')).toBeTruthy();
     expect(within(badgesEl).getByText('Cloud newer ↓')).toBeTruthy();
+    expect(within(gamblersRow).getByText('3618390')).toBeTruthy();
     expect(within(gamblersRow).getByText(/DESKTOP-ROBERTO/)).toBeTruthy();
     expect(within(gamblersRow).getByText(/9\.2 KB/)).toBeTruthy();
+    expect(within(gamblersRow).queryByText(/App ID/)).toBeNull();
     expect(container.querySelector('.action-btn')).toBeNull();
 
-    // Filter buttons hide Unknown Indie under "With saves".
-    fireEvent.click(screen.getByRole('button', { name: 'With saves' }));
+    // Single cycle filter button hides Unknown Indie under "With Saves" and cycles back to "All".
+    const filterBtn = screen.getByRole('button', { name: 'Filter: All' });
+    fireEvent.click(filterBtn);
     expect(screen.queryByText('Unknown Indie')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter: With Saves' })); // -> No Saves
+    fireEvent.click(screen.getByRole('button', { name: 'Filter: No Saves' })); // -> Conflicts
+    fireEvent.click(screen.getByRole('button', { name: 'Filter: Conflicts (1)' })); // -> All
     expect(screen.getByText('Unknown Indie')).toBeTruthy();
 
     // Primary smart sync button for cloudNewer is "Restore ↓" and invokes cloudSmartSyncGame.
-    fireEvent.click(within(gamblersRow).getByRole('button', { name: 'Restore ↓' }));
+    const gamblersRowAfterFilter = screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement;
+    fireEvent.click(within(gamblersRowAfterFilter).getByRole('button', { name: 'Restore ↓' }));
     await waitFor(() => {
       expect(smartSyncSpy).toHaveBeenCalledWith({
         appId: 3618390,
@@ -385,19 +416,36 @@ describe('BackupView', () => {
       });
     });
 
-    // Overflow menu exposes Open save folder (enabled for Gamblers Table, disabled for Unknown Indie).
-    fireEvent.click(within(gamblersRow).getByRole('button', { name: 'More actions for Gamblers Table' }));
-    const openFolderItem = await screen.findByRole('menuitem', { name: 'Open save folder' });
+    // Overflow menu is sorted alphabetically and exposes Open Folder (enabled for Gamblers Table, disabled for Unknown Indie).
+    fireEvent.click(
+      within(screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement).getByRole('button', {
+        name: 'More actions for Gamblers Table',
+      })
+    );
+    const menuItems = await screen.findAllByRole('menuitem');
+    expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
+      'Exclude',
+      'Force Backup',
+      'Force Restore',
+      'Open Folder',
+      'Safety Backups',
+      'Save Path',
+    ]);
+    const openFolderItem = screen.getByRole('menuitem', { name: 'Open Folder' });
     expect(openFolderItem).toBeEnabled();
     fireEvent.click(openFolderItem);
     await waitFor(() => expect(openFolderSpy).toHaveBeenCalledWith(3618390));
 
     const indieRow = screen.getByText('Unknown Indie').closest('.dlc-row') as HTMLElement;
     fireEvent.click(within(indieRow).getByRole('button', { name: 'More actions for Unknown Indie' }));
-    expect(await screen.findByRole('menuitem', { name: 'Open save folder' })).toBeDisabled();
+    expect(await screen.findByRole('menuitem', { name: 'Open Folder' })).toBeDisabled();
 
     // Overflow menu exposes Force Backup and Force Restore.
-    fireEvent.click(within(gamblersRow).getByRole('button', { name: 'More actions for Gamblers Table' }));
+    fireEvent.click(
+      within(screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement).getByRole('button', {
+        name: 'More actions for Gamblers Table',
+      })
+    );
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Force Backup' }));
     await waitFor(() => {
       expect(backupSpy).toHaveBeenCalledWith(3618390, {
@@ -408,7 +456,11 @@ describe('BackupView', () => {
       });
     });
 
-    fireEvent.click(within(gamblersRow).getByRole('button', { name: 'More actions for Gamblers Table' }));
+    fireEvent.click(
+      within(screen.getByText('Gamblers Table').closest('.dlc-row') as HTMLElement).getByRole('button', {
+        name: 'More actions for Gamblers Table',
+      })
+    );
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Force Restore' }));
     await waitFor(() => {
       expect(restoreSpy).toHaveBeenCalledWith({
@@ -488,12 +540,13 @@ describe('BackupView', () => {
 
     const indieRow = (await screen.findByText('Unknown Indie')).closest('.dlc-row') as HTMLElement;
     fireEvent.click(within(indieRow).getByRole('button', { name: 'More actions for Unknown Indie' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Save Paths' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Save Path' }));
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Pick folder' }));
-    expect(await screen.findByText('C:/Users/Alice/AppData/LocalLow/Indie/Saves')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Browse for save folder' }));
+    const pathInput = (await screen.findByLabelText('Custom save path')) as HTMLInputElement;
+    await waitFor(() => expect(pathInput.value).toBe('C:/Users/Alice/AppData/LocalLow/Indie/Saves'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save paths' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(setPathsSpy).toHaveBeenCalledWith(99999, ['C:/Users/Alice/AppData/LocalLow/Indie/Saves']);
     });

@@ -7,7 +7,8 @@ import { CloudConflictModal } from '../modals/CloudConflictModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { ModalShell } from '../ui/ModalShell';
-import { RefreshIcon } from '../ui/icons';
+import { getCachedCover } from '../ui/coverCache';
+import { FolderIcon, RefreshIcon } from '../ui/icons';
 import type { ExternalToolStatus } from '../types/externalTools';
 import {
   CLOUD_SYNC_BATCH_PROGRESS_EVENT,
@@ -28,11 +29,16 @@ import {
   cloudCancelAuth,
   cloudCancelSync,
   cloudConfigureProvider,
+  cloudDisconnectProvider,
+  cloudExportBackupArchive,
   cloudGetStatus,
+  cloudImportBackupArchive,
   cloudListBackupGames,
+  cloudOpenBackupRoot,
   cloudOpenSaveFolder,
   cloudPickSaveFolder,
   cloudSetCustomSavePaths,
+  cloudSetGameExcluded,
   cloudSyncAll,
   cloudTestConnection,
 } from '../util/cloudApi';
@@ -46,18 +52,37 @@ export interface BackupViewProps {
 type BackupTab = 'games' | 'setup';
 type GamesFilter = 'all' | 'withSaves' | 'noSaves' | 'conflicts';
 
-const PROVIDER_OPTIONS: Array<{ id: CloudProviderId; label: string }> = [
+const PROVIDER_OPTIONS: Array<{ id: Exclude<CloudProviderId, 'local'>; label: string }> = [
   { id: 'drive', label: 'Google Drive' },
   { id: 'oneDrive', label: 'OneDrive' },
   { id: 'dropbox', label: 'Dropbox' },
   { id: 's3', label: 'S3 / Cloudflare R2' },
   { id: 'webdav', label: 'WebDAV' },
-  { id: 'local', label: 'Local folder' },
 ];
 
-const GOOGLE_DRIVE_CLIENT_ID_DOC_URL = 'https://rclone.org/drive/#making-your-own-client-id';
+const BACKUP_HINT_DISMISSED_KEY = 'aether_backup_hint_dismissed';
 
-function normalizeProviderId(raw: string): CloudProviderId {
+const GAMES_FILTER_ORDER: readonly GamesFilter[] = ['all', 'withSaves', 'noSaves', 'conflicts'];
+
+function nextGamesFilter(current: GamesFilter): GamesFilter {
+  const idx = GAMES_FILTER_ORDER.indexOf(current);
+  return GAMES_FILTER_ORDER[(idx + 1) % GAMES_FILTER_ORDER.length];
+}
+
+function gamesFilterLabel(filter: GamesFilter, conflictCount: number): string {
+  switch (filter) {
+    case 'withSaves':
+      return 'With Saves';
+    case 'noSaves':
+      return 'No Saves';
+    case 'conflicts':
+      return conflictCount > 0 ? `Conflicts (${conflictCount})` : 'Conflicts';
+    default:
+      return 'All';
+  }
+}
+
+function normalizeProviderId(raw: string): Exclude<CloudProviderId, 'local'> {
   switch (raw.toLowerCase()) {
     case 'onedrive':
       return 'oneDrive';
@@ -67,12 +92,57 @@ function normalizeProviderId(raw: string): CloudProviderId {
       return 's3';
     case 'webdav':
       return 'webdav';
-    case 'local':
-      return 'local';
     default:
       return 'drive';
   }
 }
+
+function buildBackupThumbCandidates(appId: number, imageUrl?: string | null): string[] {
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  const push = (url?: string | null) => {
+    const trimmed = url?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    urls.push(trimmed);
+  };
+  push(imageUrl);
+  push(getCachedCover(String(appId))?.url);
+  push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`);
+  push(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`);
+  push(`https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/capsule_231x87.jpg`);
+  return urls;
+}
+
+const BackupGameThumb = memo(function BackupGameThumb({
+  appId,
+  imageUrl,
+}: {
+  appId: number;
+  imageUrl?: string | null;
+}) {
+  const candidates = useMemo(() => buildBackupThumbCandidates(appId, imageUrl), [appId, imageUrl]);
+  const [candidateIndex, setCandidateIndex] = useState(0);
+
+  useEffect(() => {
+    setCandidateIndex(0);
+  }, [appId, imageUrl]);
+
+  const currentSrc = candidates[candidateIndex];
+  if (!currentSrc) {
+    return <div className="dlc-row-thumb dlc-row-thumb--empty">GAME</div>;
+  }
+
+  return (
+    <img
+      className="dlc-row-thumb"
+      src={currentSrc}
+      alt=""
+      loading="lazy"
+      onError={() => setCandidateIndex((prev) => prev + 1)}
+    />
+  );
+});
 
 function saveSourceMeta(source: SavePathSource): { label: string; className: string } {
   switch (source) {
@@ -162,18 +232,6 @@ function describeToolState(tool: ExternalToolStatus): string {
   }
 }
 
-function gateActionLabel(ludusavi: ExternalToolStatus, rclone: ExternalToolStatus): string {
-  const ludusaviMissing = ludusavi.state !== 'ready';
-  const rcloneMissing = rclone.state !== 'ready';
-  if (ludusaviMissing && rcloneMissing) {
-    return 'Install required tools';
-  }
-  const target = ludusaviMissing ? ludusavi : rclone;
-  if (target.state === 'outdated') return `Update ${target.displayName}`;
-  if (target.state === 'corrupted') return `Reinstall ${target.displayName}`;
-  return `Install ${target.displayName}`;
-}
-
 export const BackupView = memo(function BackupView({ onSettingsUpdated }: BackupViewProps) {
   const [status, setStatus] = useState<CloudStatusSnapshot | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -186,30 +244,41 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   const [searchQuery, setSearchQuery] = useState('');
   const [gamesFilter, setGamesFilter] = useState<GamesFilter>('all');
-  const [driveAdvancedExpanded, setDriveAdvancedExpanded] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(BACKUP_HINT_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [openMenuAppId, setOpenMenuAppId] = useState<number | null>(null);
   const autoCheckedCloudRef = useRef(false);
 
-  const [selectedProvider, setSelectedProvider] = useState<CloudProviderId>('drive');
+  const [selectedProvider, setSelectedProvider] = useState<Exclude<CloudProviderId, 'local'>>('drive');
   const [remotePath, setRemotePath] = useState('AetherCloud');
   const [authorizing, setAuthorizing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [transferringArchive, setTransferringArchive] = useState<'import' | 'export' | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [cancellingSync, setCancellingSync] = useState(false);
   const [batchProgress, setBatchProgress] = useState<CloudSyncBatchProgress | null>(null);
   const [transferProgress, setTransferProgress] = useState<CloudTransferProgress | null>(null);
-  const [savingSetting, setSavingSetting] = useState(false);
+  const settingsWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const userEditedProviderRef = useRef(false);
 
-  // Per-game modals: custom paths & safety snapshots
+  // Per-game modals: custom path & safety snapshots
   const [pathsModalGame, setPathsModalGame] = useState<BackupGameEntry | null>(null);
-  const [draftCustomPaths, setDraftCustomPaths] = useState<string[]>([]);
-  const [manualPathInput, setManualPathInput] = useState('');
+  const [draftCustomPath, setDraftCustomPath] = useState('');
   const [savingPaths, setSavingPaths] = useState(false);
 
   const [safetyModalGame, setSafetyModalGame] = useState<BackupGameEntry | null>(null);
   const [safetySnapshots, setSafetySnapshots] = useState<SafetyBackupInfo[]>([]);
   const [loadingSafety, setLoadingSafety] = useState(false);
+
+  const [excludeModalGame, setExcludeModalGame] = useState<BackupGameEntry | null>(null);
+  const [deleteExcludedBackup, setDeleteExcludedBackup] = useState(false);
+  const [updatingExcluded, setUpdatingExcluded] = useState(false);
 
   // Google Drive optional custom OAuth client fields
   const [driveClientId, setDriveClientId] = useState('');
@@ -217,19 +286,16 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   // S3 / R2 fields
   const [s3Endpoint, setS3Endpoint] = useState('');
-  const [s3Region, setS3Region] = useState('auto');
+  const [s3Region, setS3Region] = useState('');
   const [s3Bucket, setS3Bucket] = useState('');
   const [s3AccessKey, setS3AccessKey] = useState('');
   const [s3SecretKey, setS3SecretKey] = useState('');
 
   // WebDAV fields
   const [webdavUrl, setWebdavUrl] = useState('');
-  const [webdavVendor, setWebdavVendor] = useState('other');
+  const [webdavVendor, setWebdavVendor] = useState('');
   const [webdavUser, setWebdavUser] = useState('');
   const [webdavPass, setWebdavPass] = useState('');
-
-  // Local folder field
-  const [localPath, setLocalPath] = useState('');
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info') => {
     toast.show(message, type, { replaceKey: 'backup-status' });
@@ -278,6 +344,17 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     return snap;
   }, []);
 
+  const refreshEverything = useCallback(async (): Promise<CloudStatusSnapshot | null> => {
+    const snap = await refreshAll();
+    const isReady = Boolean(
+      snap && snap.ludusavi.state === 'ready' && snap.rclone.state === 'ready' && snap.provider.trim()
+    );
+    if (isReady) {
+      await cloud.refreshRemoteStatus();
+    }
+    return snap;
+  }, [cloud.refreshRemoteStatus, refreshAll]);
+
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
@@ -315,7 +392,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         setCancellingSync(false);
         setBatchProgress(null);
         setTransferProgress(null);
-        void refreshAll();
+        void refreshEverything();
       }
     });
 
@@ -329,35 +406,35 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         unlisten();
       }
     };
-  }, [refreshAll]);
+  }, [refreshEverything]);
 
   const persistCloudPatch = useCallback(
-    async (patch: Partial<AppSettings>) => {
-      setSavingSetting(true);
-      try {
-        const current = await getSettings();
-        const next: AppSettings = { ...current, ...patch };
-        const saved = await invoke<AppSettings>('save_settings', { settings: next, base: current });
-        setSettings(saved);
-        onSettingsUpdated?.(saved);
-      } catch (err) {
-        showToast(toErrorMessage(err), 'error');
-      } finally {
-        setSavingSetting(false);
-      }
+    (patch: Partial<AppSettings>) => {
+      setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+      settingsWriteQueueRef.current = settingsWriteQueueRef.current
+        .then(async () => {
+          const current = await getSettings();
+          const next: AppSettings = { ...current, ...patch };
+          const saved = await invoke<AppSettings>('save_settings', { settings: next, base: current });
+          setSettings((prev) => (prev ? { ...saved, ...patch } : saved));
+          onSettingsUpdated?.(saved);
+        })
+        .catch(async (err) => {
+          showToast(toErrorMessage(err), 'error');
+          try {
+            const latest = await getSettings();
+            setSettings(latest);
+          } catch {
+            // Keep current state if settings cannot be reloaded.
+          }
+        });
     },
     [onSettingsUpdated, showToast]
   );
 
   const handleToolInstalled = async () => {
     setToolInstallTarget(null);
-    const snap = await refreshAll();
-    if (!snap) return;
-    if (snap.ludusavi.state !== 'ready') {
-      setToolInstallTarget(snap.ludusavi);
-    } else if (snap.rclone.state !== 'ready') {
-      setToolInstallTarget(snap.rclone);
-    }
+    await refreshAll();
   };
 
   const buildProviderConfig = (): CloudProviderConfig => {
@@ -392,8 +469,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           user: webdavUser.trim(),
           pass: webdavPass,
         };
-      case 'local':
-        return { provider: 'local', path: localPath.trim() };
     }
   };
 
@@ -416,6 +491,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         // Keep snapshot state if settings refresh fails.
       }
       showToast('Cloud provider connected and verified.', 'success');
+      void cloud.refreshRemoteStatus();
     } catch (err) {
       if (isCancelledError(err)) {
         return;
@@ -449,6 +525,65 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     }
   };
 
+  const handleDisconnectProvider = async () => {
+    setDisconnecting(true);
+    try {
+      const snap = await cloudDisconnectProvider();
+      setStatus(snap);
+      userEditedProviderRef.current = false;
+      try {
+        const refreshed = await getSettings();
+        setSettings(refreshed);
+        onSettingsUpdated?.(refreshed);
+      } catch {
+        // Keep snapshot state if settings refresh fails.
+      }
+      showToast('Cloud provider disconnected. Local backups remain active.', 'info');
+      void cloud.refreshRemoteStatus();
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  const handleOpenBackupRoot = async () => {
+    try {
+      await cloudOpenBackupRoot();
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setTransferringArchive('export');
+    try {
+      const report = await cloudExportBackupArchive();
+      if (report) {
+        showToast(`Exported ${report.fileCount} file(s) (${formatKilobytes(report.archiveBytes)}).`, 'success');
+      }
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    } finally {
+      setTransferringArchive(null);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    setTransferringArchive('import');
+    try {
+      const report = await cloudImportBackupArchive();
+      if (report) {
+        await refreshEverything();
+        showToast(`Imported ${report.fileCount} file(s) (${formatKilobytes(report.archiveBytes)}).`, 'success');
+      }
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    } finally {
+      setTransferringArchive(null);
+    }
+  };
+
   const handleCancelSync = async () => {
     setCancellingSync(true);
     try {
@@ -466,7 +601,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     setTransferProgress(null);
     try {
       const results = await cloudSyncAll();
-      await refreshAll();
+      await refreshEverything();
       if (results.length === 0) {
         showToast('No managed games found to sync.', 'info');
       } else {
@@ -482,7 +617,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     } catch (err) {
       if (isCancelledError(err)) {
         showToast('Cloud sync cancelled.', 'info');
-        await refreshAll();
+        await refreshEverything();
         return;
       }
       showToast(toErrorMessage(err), 'error');
@@ -512,19 +647,19 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const handleGameBackup = async (entry: BackupGameEntry) => {
     setCancellingSync(false);
     await cloud.backupGame(entry.appId, activeScope);
-    await refreshAll();
+    await refreshEverything();
   };
 
   const handleGameRestore = async (entry: BackupGameEntry) => {
     setCancellingSync(false);
     await cloud.restoreGame(entry.appId, { scopeOverride: activeScope });
-    await refreshAll();
+    await refreshEverything();
   };
 
   const handleGameSmartSync = async (entry: BackupGameEntry) => {
     setCancellingSync(false);
     await cloud.smartSyncGame(entry.appId, { scopeOverride: activeScope });
-    await refreshAll();
+    await refreshEverything();
   };
 
   const handleOpenSaveFolder = async (entry: BackupGameEntry) => {
@@ -537,8 +672,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   const openPathsModal = (entry: BackupGameEntry) => {
     setPathsModalGame(entry);
-    setDraftCustomPaths([...entry.customSavePaths]);
-    setManualPathInput('');
+    setDraftCustomPath(entry.customSavePaths[0] ?? '');
   };
 
   const handlePickCustomFolder = async () => {
@@ -547,34 +681,24 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       if (!folder) return;
       const trimmed = folder.trim();
       if (!trimmed) return;
-      setDraftCustomPaths((prev) =>
-        prev.some((p) => p.toLowerCase() === trimmed.toLowerCase()) ? prev : [...prev, trimmed]
-      );
+      setDraftCustomPath(trimmed);
     } catch (err) {
       showToast(toErrorMessage(err), 'error');
     }
-  };
-
-  const handleAddManualPath = () => {
-    const trimmed = manualPathInput.trim();
-    if (!trimmed) return;
-    setDraftCustomPaths((prev) =>
-      prev.some((p) => p.toLowerCase() === trimmed.toLowerCase()) ? prev : [...prev, trimmed]
-    );
-    setManualPathInput('');
   };
 
   const handleSaveCustomPaths = async () => {
     if (!pathsModalGame) return;
     setSavingPaths(true);
     try {
-      const saved = await cloudSetCustomSavePaths(pathsModalGame.appId, draftCustomPaths);
+      const trimmed = draftCustomPath.trim();
+      const saved = await cloudSetCustomSavePaths(pathsModalGame.appId, trimmed ? [trimmed] : []);
       setPathsModalGame(null);
       await refreshGames();
       showToast(
         saved.length > 0
-          ? `Saved ${saved.length} custom save path(s) for ${pathsModalGame.name}.`
-          : `Cleared custom save paths for ${pathsModalGame.name} (automatic detection active).`,
+          ? `Saved custom save path for ${pathsModalGame.name}.`
+          : `Cleared custom save path for ${pathsModalGame.name} (automatic detection active).`,
         'success'
       );
     } catch (err) {
@@ -600,16 +724,75 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     const ok = await cloud.restoreSafetyBackup(safetyModalGame.appId, snapshotId, false);
     if (ok) {
       setSafetyModalGame(null);
-      await refreshAll();
+      await refreshEverything();
+    }
+  };
+
+  const openExcludeModal = (entry: BackupGameEntry) => {
+    setExcludeModalGame(entry);
+    setDeleteExcludedBackup(false);
+  };
+
+  const handleConfirmExclude = async () => {
+    if (!excludeModalGame) return;
+    setUpdatingExcluded(true);
+    try {
+      await cloudSetGameExcluded(excludeModalGame.appId, true, deleteExcludedBackup);
+      const name = excludeModalGame.name;
+      setExcludeModalGame(null);
+      await refreshEverything();
+      showToast(
+        deleteExcludedBackup
+          ? `Excluded ${name} and deleted its save backup.`
+          : `Excluded ${name} from automatic and batch backups.`,
+        'info'
+      );
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    } finally {
+      setUpdatingExcluded(false);
+    }
+  };
+
+  const handleIncludeGame = async (entry: BackupGameEntry) => {
+    setUpdatingExcluded(true);
+    try {
+      await cloudSetGameExcluded(entry.appId, false, false);
+      await refreshEverything();
+      showToast(`Included ${entry.name} in backups again.`, 'success');
+    } catch (err) {
+      showToast(toErrorMessage(err), 'error');
+    } finally {
+      setUpdatingExcluded(false);
+    }
+  };
+
+  const handleDismissBanner = () => {
+    setBannerDismissed(true);
+    try {
+      localStorage.setItem(BACKUP_HINT_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage errors in restricted environments.
     }
   };
 
   const isOAuth = selectedProvider === 'drive' || selectedProvider === 'oneDrive' || selectedProvider === 'dropbox';
+  const isSelectedProviderConnected = Boolean(
+    configuredProvider && normalizeProviderId(configuredProvider) === selectedProvider
+  );
   const toolsReady = status?.ludusavi.state === 'ready' && status?.rclone.state === 'ready';
   const cloudReady = Boolean(toolsReady && configuredProvider);
   const cloudAutoSyncOnExit = settings?.cloud_auto_sync_on_exit !== false;
+  const safetyRetention = settings?.cloud_safety_retention ?? 5;
   const anySyncBusy = syncingAll || cloud.busy;
   const activeTransfer = transferProgress ?? cloud.progress;
+  const needsInitialSync = useMemo(() => {
+    if (!toolsReady || games.length === 0 || anySyncBusy) return false;
+    if (cloudReady) {
+      return games.every((g) => g.lastSyncedAt === null);
+    }
+    return games.every((g) => g.lastSyncedAt === null && !g.localBackupUpdatedAt);
+  }, [toolsReady, games, anySyncBusy, cloudReady]);
 
   useEffect(() => {
     if (!cloudReady || autoCheckedCloudRef.current) return;
@@ -641,29 +824,36 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   const conflictCount = useMemo(() => games.filter((g) => g.pendingConflict !== null).length, [games]);
 
+  const totalLocalBackupBytes = useMemo(() => games.reduce((sum, g) => sum + (g.localBackupBytes ?? 0), 0), [games]);
+
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return games.filter((g) => {
+    const list = games.filter((g) => {
       if (gamesFilter === 'withSaves' && g.saveSource === 'none') return false;
       if (gamesFilter === 'noSaves' && g.saveSource !== 'none') return false;
       if (gamesFilter === 'conflicts' && !g.pendingConflict) return false;
       if (!q) return true;
       return g.name.toLowerCase().includes(q) || String(g.appId).includes(q);
     });
-  }, [games, gamesFilter, searchQuery]);
+    const priorityRank = (g: BackupGameEntry): number => {
+      if (g.excluded) return 3;
+      if (g.pendingConflict) return 0;
+      const remoteStatus = cloud.remoteStatusByApp[g.appId]?.status;
+      if (remoteStatus === 'conflict') return 0;
+      if (remoteStatus === 'cloudNewer') return 1;
+      return 2;
+    };
+    return [...list].sort((a, b) => {
+      const rankDiff = priorityRank(a) - priorityRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.appId - b.appId;
+    });
+  }, [games, gamesFilter, searchQuery, cloud.remoteStatusByApp]);
 
   const conflictGameName = useMemo(() => {
     if (!cloud.conflict) return undefined;
     return games.find((g) => g.appId === cloud.conflict?.appId)?.name;
   }, [cloud.conflict, games]);
-
-  const nextMissingTool = status
-    ? status.ludusavi.state !== 'ready'
-      ? status.ludusavi
-      : status.rclone.state !== 'ready'
-        ? status.rclone
-        : null
-    : null;
 
   return (
     <div className="settings-view backup-view">
@@ -679,56 +869,40 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         <div className="dlc-modal-center backup-loading-state">
           <p className="dlc-modal-muted">Checking backup tools...</p>
         </div>
-      ) : !toolsReady && nextMissingTool ? (
+      ) : !toolsReady ? (
         <div className="backup-gate-wrap">
           <div className="backup-gate-card">
-            <h2 className="backup-gate-title">Backup tools required</h2>
+            <h2 className="backup-gate-title">Backup Tools required</h2>
             <p className="backup-gate-copy">
               Backup requires <strong>Ludusavi</strong> to detect and archive game saves and <strong>rclone</strong> to
               sync them with your cloud storage.
             </p>
             <div className="backup-gate-tools">
-              <div className="backup-gate-tool-row">
-                <span className="backup-gate-tool-name">{status.ludusavi.displayName}</span>
-                <span
-                  className={`backup-gate-tool-state${
-                    status.ludusavi.state === 'ready' ? ' backup-gate-tool-state--ready' : ''
-                  }`}
-                >
-                  {describeToolState(status.ludusavi)}
-                </span>
-              </div>
-              <div className="backup-gate-tool-row">
-                <span className="backup-gate-tool-name">{status.rclone.displayName}</span>
-                <span
-                  className={`backup-gate-tool-state${
-                    status.rclone.state === 'ready' ? ' backup-gate-tool-state--ready' : ''
-                  }`}
-                >
-                  {describeToolState(status.rclone)}
-                </span>
-              </div>
+              {[status.ludusavi, status.rclone].map((tool) => (
+                <div className="backup-gate-tool-row" key={tool.toolId}>
+                  <span className="backup-gate-tool-name">{tool.displayName}</span>
+                  {tool.state === 'ready' ? (
+                    <span className="backup-gate-tool-state backup-gate-tool-state--ready">
+                      {describeToolState(tool)}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="panel-btn backup-gate-install-btn"
+                      aria-label={`Install ${tool.displayName}`}
+                      onClick={() => setToolInstallTarget(tool)}
+                    >
+                      Install
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
-            <button type="button" className="save-settings-btn" onClick={() => setToolInstallTarget(nextMissingTool)}>
-              {gateActionLabel(status.ludusavi, status.rclone)}
-            </button>
           </div>
         </div>
       ) : (
         <div className="settings-form backup-content">
           <div className="version-tabs backup-tabs" role="tablist" aria-label="Backup sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'games'}
-              className={`version-tab${activeTab === 'games' ? ' active' : ''}`}
-              onClick={() => {
-                userSelectedTabRef.current = true;
-                setActiveTab('games');
-              }}
-            >
-              Games
-            </button>
             <button
               type="button"
               role="tab"
@@ -740,6 +914,18 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               }}
             >
               Setup
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'games'}
+              className={`version-tab${activeTab === 'games' ? ' active' : ''}`}
+              onClick={() => {
+                userSelectedTabRef.current = true;
+                setActiveTab('games');
+              }}
+            >
+              Games
             </button>
           </div>
 
@@ -757,19 +943,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                           ? `Syncing App ${cloud.activeAppId}...`
                           : 'Syncing to cloud...'}
                     </span>
-                    {activeTransfer && activeTransfer.totalBytes > 0 && (
-                      <span>
-                        {formatMegabytes(activeTransfer.transferredBytes)} /{' '}
-                        {formatMegabytes(activeTransfer.totalBytes)}
-                        {activeTransfer.speedBps > 0 ? ` · ${formatSpeed(activeTransfer.speedBps)}` : ''}
-                      </span>
-                    )}
+                    <span className="backup-progress-stats">
+                      {activeTransfer && activeTransfer.totalBytes > 0
+                        ? `${formatMegabytes(activeTransfer.transferredBytes)} / ${formatMegabytes(activeTransfer.totalBytes)}${
+                            activeTransfer.speedBps > 0 ? ` · ${formatSpeed(activeTransfer.speedBps)}` : ''
+                          }`
+                        : '\u00A0'}
+                    </span>
                   </div>
-                  {activeTransfer?.currentFile && (
-                    <div className="backup-progress-file" title={activeTransfer.currentFile}>
-                      {activeTransfer.currentFile}
-                    </div>
-                  )}
                   <div className="tool-install-progress-track">
                     <div
                       className="tool-install-progress-bar"
@@ -795,45 +976,25 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                   type="text"
                   aria-label="Search backup games"
                   className="dlc-search-input"
-                  placeholder="Search games or AppID..."
+                  placeholder="Search games by name or App ID..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
-                <div className="backup-filter-group" role="group" aria-label="Filter backup games">
-                  {(
-                    [
-                      { id: 'all', label: 'All' },
-                      { id: 'withSaves', label: 'With saves' },
-                      { id: 'noSaves', label: 'No saves' },
-                      { id: 'conflicts', label: conflictCount > 0 ? `Conflicts (${conflictCount})` : 'Conflicts' },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      aria-pressed={gamesFilter === tab.id}
-                      className={`dlc-toolbar-btn backup-toolbar-btn${
-                        gamesFilter === tab.id ? ' dlc-toolbar-btn--active' : ''
-                      }`}
-                      onClick={() => setGamesFilter(tab.id)}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
                 <button
                   type="button"
-                  className="dlc-toolbar-btn backup-toolbar-btn"
-                  disabled={cloud.checkingCloud || anySyncBusy || !cloudReady}
-                  title={providerDisabledTitle}
-                  onClick={() => void cloud.refreshRemoteStatus()}
+                  aria-label={`Filter: ${gamesFilterLabel(gamesFilter, conflictCount)}`}
+                  title={`Filter: ${gamesFilterLabel(gamesFilter, conflictCount)} (click to cycle)`}
+                  className={`dlc-toolbar-btn backup-toolbar-fixed-btn${
+                    gamesFilter !== 'all' ? ' dlc-toolbar-btn--active' : ''
+                  }`}
+                  onClick={() => setGamesFilter((prev) => nextGamesFilter(prev))}
                 >
-                  {cloud.checkingCloud ? 'Checking...' : 'Check cloud'}
+                  {gamesFilterLabel(gamesFilter, conflictCount)}
                 </button>
                 {anySyncBusy ? (
                   <button
                     type="button"
-                    className="dlc-btn dlc-btn-danger backup-toolbar-primary"
+                    className="dlc-btn dlc-btn-danger backup-toolbar-primary backup-toolbar-fixed-btn"
                     disabled={cancellingSync}
                     onClick={() => void handleCancelSync()}
                   >
@@ -842,27 +1003,37 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                 ) : (
                   <button
                     type="button"
-                    className="dlc-btn dlc-btn-primary backup-toolbar-primary"
-                    disabled={anySyncBusy || authorizing || !cloudReady}
-                    title={providerDisabledTitle}
+                    className="dlc-btn dlc-btn-primary backup-toolbar-primary backup-toolbar-fixed-btn"
+                    disabled={anySyncBusy || authorizing || !toolsReady}
                     onClick={() => void handleSyncAll()}
                   >
-                    Sync all
+                    {cloudReady ? 'Sync All' : 'Backup All'}
                   </button>
                 )}
                 <button
                   type="button"
                   className="dlc-toolbar-icon-btn"
-                  title="Refresh"
+                  title={cloudReady ? 'Refresh games and check cloud' : 'Refresh'}
                   aria-label="Refresh"
-                  disabled={loadingGames}
-                  onClick={() => void refreshGames()}
+                  disabled={loadingGames || cloud.checkingCloud}
+                  onClick={() => {
+                    void refreshGames();
+                    if (cloudReady && !anySyncBusy) {
+                      void cloud.refreshRemoteStatus();
+                    }
+                  }}
                 >
                   <RefreshIcon size={15} />
                 </button>
               </div>
 
-              <h4 className="ach-section-header dlc-section-header">MANAGED GAMES ({filteredGames.length})</h4>
+              <div className="backup-section-header-row">
+                <span className="backup-section-header-spacer" aria-hidden="true" />
+                <h4 className="ach-section-header dlc-section-header">MANAGED GAMES ({filteredGames.length})</h4>
+                <span className="backup-total-size">
+                  {totalLocalBackupBytes > 0 ? `Local backups: ${formatKilobytes(totalLocalBackupBytes)}` : ''}
+                </span>
+              </div>
 
               {filteredGames.length === 0 ? (
                 <div className="dlc-modal-center dlc-list-empty">
@@ -888,48 +1059,84 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
                     const primaryLabel = isRowBusy
                       ? 'Working...'
-                      : effectiveStatus === 'cloudNewer'
-                        ? 'Restore ↓'
-                        : effectiveStatus === 'localOnly'
-                          ? 'Backup ↑'
-                          : 'Sync';
+                      : !cloudReady
+                        ? 'Backup'
+                        : effectiveStatus === 'cloudNewer'
+                          ? 'Restore ↓'
+                          : effectiveStatus === 'localOnly'
+                            ? 'Backup ↑'
+                            : 'Sync';
 
+                    const isExcluded = Boolean(entry.excluded);
                     return (
-                      <div className="dlc-row backup-game-row" key={entry.appId}>
+                      <div
+                        className={`dlc-row backup-game-row${isExcluded ? ' backup-game-row--excluded' : ''}`}
+                        key={entry.appId}
+                      >
+                        <BackupGameThumb appId={entry.appId} imageUrl={entry.imageUrl} />
                         <div className="dlc-row-info">
                           <div className="dlc-row-title">{entry.name}</div>
                           <div className="dlc-row-sub">
-                            <span>App ID {entry.appId}</span>
+                            <span>{entry.appId}</span>
                             <span>·</span>
-                            {remoteSubtitle ? (
-                              <span
-                                title={
-                                  remoteStatus?.remoteUpdatedAt
-                                    ? formatTimestamp(remoteStatus.remoteUpdatedAt)
-                                    : undefined
-                                }
-                              >
-                                {remoteSubtitle}
-                              </span>
+                            {isExcluded ? (
+                              <span>Excluded from automatic and batch backups</span>
                             ) : (
-                              <span>
-                                {entry.lastSyncedAt
-                                  ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
-                                  : 'Never synced'}
-                              </span>
+                              <>
+                                {typeof entry.localBackupBytes === 'number' && entry.localBackupBytes > 0 && (
+                                  <>
+                                    <span>Local {formatKilobytes(entry.localBackupBytes)}</span>
+                                    <span>·</span>
+                                  </>
+                                )}
+                                {remoteSubtitle ? (
+                                  <span
+                                    title={
+                                      remoteStatus?.remoteUpdatedAt
+                                        ? formatTimestamp(remoteStatus.remoteUpdatedAt)
+                                        : undefined
+                                    }
+                                  >
+                                    {remoteSubtitle}
+                                  </span>
+                                ) : (
+                                  <span>
+                                    {entry.lastSyncedAt
+                                      ? `Last ${entry.lastDirection ?? 'sync'}: ${formatTimestamp(entry.lastSyncedAt)}`
+                                      : entry.localBackupUpdatedAt
+                                        ? `Local backup: ${formatRelativeTime(entry.localBackupUpdatedAt)}`
+                                        : 'Never synced'}
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
 
                         <div className="dlc-row-badges backup-row-badges">
-                          <span className={badge.className} title={pathsTooltip}>
-                            {badge.label}
-                          </span>
-                          {statusPill && <span className={statusPill.className}>{statusPill.label}</span>}
+                          {isExcluded ? (
+                            <span className="dlc-status-pill dlc-status-pill--disabled">Excluded</span>
+                          ) : (
+                            <>
+                              <span className={badge.className} title={pathsTooltip}>
+                                {badge.label}
+                              </span>
+                              {statusPill && <span className={statusPill.className}>{statusPill.label}</span>}
+                            </>
+                          )}
                         </div>
 
                         <div className="backup-game-actions">
-                          {entry.pendingConflict ? (
+                          {isExcluded ? (
+                            <button
+                              type="button"
+                              className="dlc-btn dlc-btn-ghost backup-row-action-btn"
+                              disabled={anySyncBusy || updatingExcluded}
+                              onClick={() => void handleIncludeGame(entry)}
+                            >
+                              Include
+                            </button>
+                          ) : entry.pendingConflict ? (
                             <button
                               type="button"
                               className="dlc-btn dlc-btn-danger backup-row-action-btn"
@@ -942,8 +1149,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                             <button
                               type="button"
                               className="dlc-btn dlc-btn-primary backup-row-action-btn"
-                              disabled={anySyncBusy || !cloudReady}
-                              title={providerDisabledTitle}
+                              disabled={anySyncBusy || !toolsReady}
                               onClick={() => void handleGameSmartSync(entry)}
                             >
                               {primaryLabel}
@@ -963,23 +1169,25 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                             </button>
                             {isMenuOpen && (
                               <div className="backup-overflow-menu" role="menu">
+                                {!isExcluded && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="backup-overflow-item"
+                                    disabled={anySyncBusy || updatingExcluded}
+                                    onClick={() => {
+                                      setOpenMenuAppId(null);
+                                      openExcludeModal(entry);
+                                    }}
+                                  >
+                                    Exclude
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   role="menuitem"
                                   className="backup-overflow-item"
-                                  disabled={anySyncBusy || entry.resolvedPaths.length === 0}
-                                  onClick={() => {
-                                    setOpenMenuAppId(null);
-                                    void handleOpenSaveFolder(entry);
-                                  }}
-                                >
-                                  Open save folder
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="backup-overflow-item"
-                                  disabled={anySyncBusy || !cloudReady}
+                                  disabled={anySyncBusy || !toolsReady || isExcluded}
                                   onClick={() => {
                                     setOpenMenuAppId(null);
                                     void handleGameBackup(entry);
@@ -991,7 +1199,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                                   type="button"
                                   role="menuitem"
                                   className="backup-overflow-item"
-                                  disabled={anySyncBusy || !cloudReady}
+                                  disabled={anySyncBusy || !toolsReady || isExcluded}
                                   onClick={() => {
                                     setOpenMenuAppId(null);
                                     void handleGameRestore(entry);
@@ -999,17 +1207,31 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                                 >
                                   Force Restore
                                 </button>
+                                {isExcluded && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="backup-overflow-item"
+                                    disabled={anySyncBusy || updatingExcluded}
+                                    onClick={() => {
+                                      setOpenMenuAppId(null);
+                                      void handleIncludeGame(entry);
+                                    }}
+                                  >
+                                    Include
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   role="menuitem"
                                   className="backup-overflow-item"
-                                  disabled={anySyncBusy}
+                                  disabled={anySyncBusy || entry.resolvedPaths.length === 0}
                                   onClick={() => {
                                     setOpenMenuAppId(null);
-                                    openPathsModal(entry);
+                                    void handleOpenSaveFolder(entry);
                                   }}
                                 >
-                                  Save Paths
+                                  Open Folder
                                 </button>
                                 <button
                                   type="button"
@@ -1022,6 +1244,18 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                                   }}
                                 >
                                   Safety Backups
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="backup-overflow-item"
+                                  disabled={anySyncBusy}
+                                  onClick={() => {
+                                    setOpenMenuAppId(null);
+                                    openPathsModal(entry);
+                                  }}
+                                >
+                                  Save Path
                                 </button>
                               </div>
                             )}
@@ -1037,18 +1271,120 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
           {activeTab === 'setup' && (
             <div className="backup-setup-panel">
-              <div className="settings-group">
-                <label className="settings-label">Cloud Provider</label>
-                <div className="settings-sub-options">
+              {needsInitialSync && !bannerDismissed && (
+                <div className="dlc-busy-banner backup-setup-banner">
+                  <span>
+                    Local backups are now active and saves back up automatically on game exit. Go to Games and click{' '}
+                    {cloudReady ? 'Sync All' : 'Backup All'} to back up all of your existing games right now.
+                  </span>
+                  <button
+                    type="button"
+                    className="backup-setup-banner-close"
+                    aria-label="Dismiss notice"
+                    onClick={handleDismissBanner}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
+              <div className="backup-setup-grid">
+                <div className="backup-setup-card">
+                  <div className="backup-setup-card-header">
+                    <h3 className="backup-setup-card-title">What to Sync</h3>
+                  </div>
+                  <div className="backup-scope-grid">
+                    <label
+                      className={`backup-scope-chip${cloudIncludeLuaManifests ? ' backup-scope-chip--active' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={cloudIncludeLuaManifests}
+                        onChange={(e) => persistCloudPatch({ cloud_include_lua_manifests: e.target.checked })}
+                      />
+                      <span>Lua &amp; Manifests</span>
+                    </label>
+                    <label className={`backup-scope-chip${cloudIncludeSaves ? ' backup-scope-chip--active' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={cloudIncludeSaves}
+                        onChange={(e) => persistCloudPatch({ cloud_include_saves: e.target.checked })}
+                      />
+                      <span>Game Saves</span>
+                    </label>
+                    <label
+                      className={`backup-scope-chip${cloudIncludeAchievements ? ' backup-scope-chip--active' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={cloudIncludeAchievements}
+                        onChange={(e) => persistCloudPatch({ cloud_include_achievements: e.target.checked })}
+                      />
+                      <span>Achievements</span>
+                    </label>
+                    <label className={`backup-scope-chip${cloudIncludePlaytime ? ' backup-scope-chip--active' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={cloudIncludePlaytime}
+                        onChange={(e) => persistCloudPatch({ cloud_include_playtime: e.target.checked })}
+                      />
+                      <span>Playtime</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="backup-setup-card">
+                  <div className="backup-setup-card-header">
+                    <h3 className="backup-setup-card-title">Automation</h3>
+                  </div>
+                  <div className="backup-automation-rows">
+                    <div className="settings-toggle-row" title="Automatically back up saves when a managed game exits">
+                      <span className="settings-toggle-text">Auto-backup on game exit</span>
+                      <label className="version-switch">
+                        <input
+                          type="checkbox"
+                          aria-label="Auto-backup on game exit"
+                          checked={cloudAutoSyncOnExit}
+                          onChange={(e) => persistCloudPatch({ cloud_auto_sync_on_exit: e.target.checked })}
+                        />
+                        <span></span>
+                      </label>
+                    </div>
+
+                    <div
+                      className="settings-toggle-row"
+                      title="Maximum pre-restore local safety snapshots kept per game"
+                    >
+                      <span className="settings-toggle-text">Safety backup retention</span>
+                      <select
+                        aria-label="Safety backup retention"
+                        className="settings-front-filter-select backup-provider-select"
+                        value={String(safetyRetention)}
+                        onChange={(e) => persistCloudPatch({ cloud_safety_retention: Number(e.target.value) })}
+                      >
+                        <option value="3">Keep last 3</option>
+                        <option value="5">Keep last 5</option>
+                        <option value="10">Keep last 10</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="backup-setup-card">
+                <div className="backup-setup-card-header">
+                  <h3 className="backup-setup-card-title">Cloud Provider</h3>
+                </div>
+                <div className="backup-provider-fields">
                   <div className="settings-toggle-row">
                     <span className="settings-toggle-text">Cloud provider</span>
                     <select
                       aria-label="Cloud provider"
-                      className="settings-front-filter-select"
+                      className="settings-front-filter-select backup-provider-select"
                       value={selectedProvider}
                       onChange={(e) => {
                         userEditedProviderRef.current = true;
-                        setSelectedProvider(e.target.value as CloudProviderId);
+                        setSelectedProvider(e.target.value as Exclude<CloudProviderId, 'local'>);
                       }}
                     >
                       {PROVIDER_OPTIONS.map((opt) => (
@@ -1059,7 +1395,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                     </select>
                   </div>
 
-                  <div className="settings-toggle-row">
+                  <div className="settings-toggle-row backup-remote-folder-row">
                     <span className="settings-toggle-text">Remote folder</span>
                     <input
                       type="text"
@@ -1070,7 +1406,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                       onBlur={() => {
                         const trimmed = remotePath.trim() || 'AetherCloud';
                         if (trimmed !== (settings?.cloud_remote_path || 'AetherCloud')) {
-                          void persistCloudPatch({ cloud_remote_path: trimmed });
+                          persistCloudPatch({ cloud_remote_path: trimmed });
                         }
                       }}
                       placeholder="AetherCloud"
@@ -1078,44 +1414,28 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                   </div>
 
                   {selectedProvider === 'drive' && (
-                    <div className="backup-advanced-oauth">
-                      <button
-                        type="button"
-                        className="backup-advanced-toggle"
-                        aria-expanded={driveAdvancedExpanded}
-                        onClick={() => setDriveAdvancedExpanded((prev) => !prev)}
-                      >
-                        {driveAdvancedExpanded ? '▾' : '▸'} Advanced: Custom OAuth Client ID / Secret
-                      </button>
-                      {driveAdvancedExpanded && (
-                        <div className="backup-advanced-oauth-fields">
-                          <p className="backup-advanced-oauth-hint">
-                            Optional: override Aether&apos;s built-in Google Drive OAuth client with your own Desktop
-                            OAuth credentials —{' '}
-                            <a href={GOOGLE_DRIVE_CLIENT_ID_DOC_URL} target="_blank" rel="noreferrer">
-                              how to create a Google Drive Client ID
-                            </a>
-                            .
-                          </p>
-                          <input
-                            type="text"
-                            aria-label="Google Drive Client ID"
-                            className="settings-input"
-                            value={driveClientId}
-                            onChange={(e) => setDriveClientId(e.target.value)}
-                            placeholder="Client ID (optional)"
-                          />
-                          <input
-                            type="password"
-                            aria-label="Google Drive Client Secret"
-                            className="settings-input"
-                            value={driveClientSecret}
-                            onChange={(e) => setDriveClientSecret(e.target.value)}
-                            placeholder="Client Secret (optional)"
-                          />
-                        </div>
-                      )}
-                    </div>
+                    <>
+                      <p className="backup-provider-hint">
+                        Override Aether&apos;s built-in Google Drive OAuth client with your own Desktop OAuth
+                        credentials.
+                      </p>
+                      <input
+                        type="text"
+                        aria-label="Google Drive Client ID"
+                        className="settings-input"
+                        value={driveClientId}
+                        onChange={(e) => setDriveClientId(e.target.value)}
+                        placeholder="Client ID (optional)"
+                      />
+                      <input
+                        type="password"
+                        aria-label="Google Drive Client Secret"
+                        className="settings-input"
+                        value={driveClientSecret}
+                        onChange={(e) => setDriveClientSecret(e.target.value)}
+                        placeholder="Client Secret (optional)"
+                      />
+                    </>
                   )}
 
                   {selectedProvider === 's3' && (
@@ -1142,7 +1462,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                         className="settings-input"
                         value={s3Region}
                         onChange={(e) => setS3Region(e.target.value)}
-                        placeholder="Region (auto)"
+                        placeholder="Region (e.g. auto)"
                       />
                       <input
                         type="text"
@@ -1179,7 +1499,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                         className="settings-input"
                         value={webdavVendor}
                         onChange={(e) => setWebdavVendor(e.target.value)}
-                        placeholder="Vendor (nextcloud, owncloud, other)"
+                        placeholder="Vendor (e.g. nextcloud, owncloud, other)"
                       />
                       <input
                         type="text"
@@ -1200,109 +1520,79 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                     </>
                   )}
 
-                  {selectedProvider === 'local' && (
-                    <input
-                      type="text"
-                      aria-label="Local sync folder"
-                      className="settings-input"
-                      value={localPath}
-                      onChange={(e) => setLocalPath(e.target.value)}
-                      placeholder="D:\\Backups\\AetherCloud"
-                    />
-                  )}
-
                   <div className="backup-setup-actions">
-                    <button
-                      type="button"
-                      className="save-settings-btn"
-                      disabled={authorizing}
-                      onClick={() => void handleConnectProvider()}
-                    >
-                      {authorizing
-                        ? isOAuth
-                          ? 'Authorizing...'
-                          : 'Connecting...'
-                        : selectedProvider === 'drive'
-                          ? 'Connect Google Drive'
-                          : 'Connect'}
-                    </button>
+                    {isSelectedProviderConnected && !authorizing ? (
+                      <button
+                        type="button"
+                        className="settings-secondary-btn backup-setup-action-btn backup-disconnect-btn"
+                        disabled={disconnecting || testing}
+                        onClick={() => void handleDisconnectProvider()}
+                      >
+                        {disconnecting ? 'Disconnecting...' : 'Disconnect'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="save-settings-btn backup-setup-action-btn"
+                        disabled={authorizing || disconnecting}
+                        onClick={() => void handleConnectProvider()}
+                      >
+                        {authorizing ? (isOAuth ? 'Authorizing...' : 'Connecting...') : 'Connect'}
+                      </button>
+                    )}
                     {authorizing && isOAuth && (
-                      <button type="button" className="settings-secondary-btn" onClick={() => void handleCancelAuth()}>
+                      <button
+                        type="button"
+                        className="settings-secondary-btn backup-setup-action-btn"
+                        onClick={() => void handleCancelAuth()}
+                      >
                         Cancel
                       </button>
                     )}
                     <button
                       type="button"
-                      className="settings-secondary-btn"
-                      disabled={testing || authorizing || !configuredProvider}
+                      className="settings-secondary-btn backup-setup-action-btn"
+                      disabled={testing || authorizing || disconnecting || !configuredProvider}
                       title={providerDisabledTitle}
                       onClick={() => void handleTestConnection()}
                     >
-                      {testing ? 'Testing...' : 'Test connection'}
+                      {testing ? 'Testing...' : 'Test'}
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div className="settings-separator"></div>
-
-              <div className="settings-group">
-                <label className="settings-label">What to Sync</label>
-                <div className="backup-scope-bar">
-                  <label className="backup-scope-chip">
-                    <input
-                      type="checkbox"
-                      checked={cloudIncludeSaves}
-                      disabled={savingSetting}
-                      onChange={(e) => void persistCloudPatch({ cloud_include_saves: e.target.checked })}
-                    />
-                    <span>Game Saves</span>
-                  </label>
-                  <label className="backup-scope-chip">
-                    <input
-                      type="checkbox"
-                      checked={cloudIncludeAchievements}
-                      disabled={savingSetting}
-                      onChange={(e) => void persistCloudPatch({ cloud_include_achievements: e.target.checked })}
-                    />
-                    <span>Achievements</span>
-                  </label>
-                  <label className="backup-scope-chip">
-                    <input
-                      type="checkbox"
-                      checked={cloudIncludePlaytime}
-                      disabled={savingSetting}
-                      onChange={(e) => void persistCloudPatch({ cloud_include_playtime: e.target.checked })}
-                    />
-                    <span>Playtime</span>
-                  </label>
-                  <label className="backup-scope-chip">
-                    <input
-                      type="checkbox"
-                      checked={cloudIncludeLuaManifests}
-                      disabled={savingSetting}
-                      onChange={(e) => void persistCloudPatch({ cloud_include_lua_manifests: e.target.checked })}
-                    />
-                    <span>Lua &amp; Manifests</span>
-                  </label>
+              <div className="backup-setup-card">
+                <div className="backup-setup-card-header">
+                  <h3 className="backup-setup-card-title">Backup Archive</h3>
                 </div>
-              </div>
-
-              <div className="settings-separator"></div>
-
-              <div className="settings-group">
-                <div className="settings-toggle-row" title="Automatically back up saves when a managed game exits">
-                  <span className="settings-toggle-text">Auto-backup on game exit</span>
-                  <label className="version-switch">
-                    <input
-                      type="checkbox"
-                      aria-label="Auto-backup on game exit"
-                      checked={cloudAutoSyncOnExit}
-                      disabled={savingSetting}
-                      onChange={(e) => void persistCloudPatch({ cloud_auto_sync_on_exit: e.target.checked })}
-                    />
-                    <span></span>
-                  </label>
+                <p className="backup-setup-card-subtitle">
+                  Export all local backups to a single .zip archive or import one on another PC.
+                </p>
+                <div className="backup-local-actions">
+                  <button
+                    type="button"
+                    className="settings-secondary-btn backup-setup-action-btn"
+                    disabled={transferringArchive !== null || anySyncBusy}
+                    onClick={() => void handleExportBackup()}
+                  >
+                    {transferringArchive === 'export' ? 'Exporting...' : 'Export Backup'}
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-secondary-btn backup-setup-action-btn"
+                    disabled={transferringArchive !== null || anySyncBusy}
+                    onClick={() => void handleImportBackup()}
+                  >
+                    {transferringArchive === 'import' ? 'Importing...' : 'Import Backup'}
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-secondary-btn backup-setup-action-btn"
+                    onClick={() => void handleOpenBackupRoot()}
+                  >
+                    Open Folder
+                  </button>
                 </div>
               </div>
             </div>
@@ -1320,22 +1610,21 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         />
       )}
 
-      {/* Custom Save Paths Modal */}
+      {/* Custom Save Path Modal */}
       {pathsModalGame && (
         <ModalShell
-          title={`Save Paths — ${pathsModalGame.name}`}
+          title={`Save Path: ${pathsModalGame.name}`}
           onClose={() => setPathsModalGame(null)}
           containerClassName="uninstall-modal"
           bodyClassName="uninstall-modal-body"
         >
-          <p className="uninstall-modal-lead">
-            Add one or more folders to override automatic save detection for App {pathsModalGame.appId}. Leave empty to
-            use Steam Cloud / PCGamingWiki automatic discovery.
+          <p className="backup-modal-lead">
+            Override automatic save detection with a custom folder. Leave empty to use automatic detection.
           </p>
 
           {pathsModalGame.saveSource !== 'custom' && pathsModalGame.resolvedPaths.length > 0 && (
             <div className="backup-paths-auto-note">
-              <strong>Auto-detected ({saveSourceMeta(pathsModalGame.saveSource).label}):</strong>
+              <span>Auto-detected ({saveSourceMeta(pathsModalGame.saveSource).label}):</span>
               <ul>
                 {pathsModalGame.resolvedPaths.map((p) => (
                   <li key={p}>{p}</li>
@@ -1344,59 +1633,41 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
             </div>
           )}
 
-          <div className="backup-paths-controls">
-            <button type="button" className="dlc-btn dlc-btn-ghost" onClick={() => void handlePickCustomFolder()}>
-              Pick folder
-            </button>
+          <div className="settings-input-wrap backup-path-field">
             <input
               type="text"
               aria-label="Custom save path"
               className="settings-input"
-              placeholder="C:/Users/.../AppData/LocalLow/Studio/Game"
-              value={manualPathInput}
-              onChange={(e) => setManualPathInput(e.target.value)}
+              placeholder={pathsModalGame.resolvedPaths[0] ?? 'C:/Users/.../AppData/LocalLow/Studio/Game'}
+              value={draftCustomPath}
+              onChange={(e) => setDraftCustomPath(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleAddManualPath();
+                  void handleSaveCustomPaths();
                 }
               }}
             />
-            <button type="button" className="dlc-btn dlc-btn-ghost" onClick={handleAddManualPath}>
-              Add
+            <button
+              type="button"
+              className="settings-input-eye"
+              title="Browse for save folder"
+              aria-label="Browse for save folder"
+              onClick={() => void handlePickCustomFolder()}
+            >
+              <FolderIcon size={16} />
             </button>
           </div>
 
-          {draftCustomPaths.length === 0 ? (
-            <div className="backup-empty-state">No custom paths configured (automatic detection active).</div>
-          ) : (
-            <ul className="backup-paths-list">
-              {draftCustomPaths.map((pathItem) => (
-                <li key={pathItem} className="backup-paths-item">
-                  <span title={pathItem}>{pathItem}</span>
-                  <button
-                    type="button"
-                    className="dlc-btn dlc-btn-ghost"
-                    onClick={() => setDraftCustomPaths((prev) => prev.filter((p) => p !== pathItem))}
-                  >
-                    Remove
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
           <div className="uninstall-modal-actions">
-            {draftCustomPaths.length > 0 && (
-              <button
-                type="button"
-                className="uninstall-btn uninstall-btn-secondary"
-                disabled={savingPaths}
-                onClick={() => setDraftCustomPaths([])}
-              >
-                Clear all
-              </button>
-            )}
+            <button
+              type="button"
+              className="uninstall-btn uninstall-btn-primary"
+              disabled={savingPaths}
+              onClick={() => void handleSaveCustomPaths()}
+            >
+              {savingPaths ? 'Saving...' : 'Save'}
+            </button>
             <button
               type="button"
               className="uninstall-btn uninstall-btn-secondary"
@@ -1405,14 +1676,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
             >
               Cancel
             </button>
-            <button
-              type="button"
-              className="uninstall-btn uninstall-btn-primary"
-              disabled={savingPaths}
-              onClick={() => void handleSaveCustomPaths()}
-            >
-              {savingPaths ? 'Saving...' : 'Save paths'}
-            </button>
           </div>
         </ModalShell>
       )}
@@ -1420,13 +1683,13 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       {/* Safety Backups Modal */}
       {safetyModalGame && (
         <ModalShell
-          title={`Safety Backups — ${safetyModalGame.name}`}
+          title={`Safety Backups: ${safetyModalGame.name}`}
           onClose={() => setSafetyModalGame(null)}
           containerClassName="uninstall-modal"
           bodyClassName="uninstall-modal-body"
         >
-          <p className="uninstall-modal-lead">
-            Local snapshots captured automatically before each cloud restore for App {safetyModalGame.appId}.
+          <p className="backup-modal-lead">
+            Local snapshots captured automatically before each cloud restore for {safetyModalGame.name}.
           </p>
           {loadingSafety ? (
             <div className="backup-empty-state">Loading safety backups...</div>
@@ -1463,6 +1726,56 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         </ModalShell>
       )}
 
+      {/* Exclude Game Modal */}
+      {excludeModalGame && (
+        <ModalShell
+          title={`Exclude: ${excludeModalGame.name}`}
+          onClose={() => {
+            if (!updatingExcluded) setExcludeModalGame(null);
+          }}
+          closeDisabled={updatingExcluded}
+          containerClassName="uninstall-modal"
+          bodyClassName="uninstall-modal-body"
+        >
+          <p className="backup-modal-lead">
+            {excludeModalGame.name} will be ignored by {cloudReady ? 'Sync All' : 'Backup All'} and automatic backups on
+            game exit. You can include it again at any time.
+          </p>
+          {((excludeModalGame.localBackupBytes ?? 0) > 0 ||
+            Boolean(cloud.remoteStatusByApp[excludeModalGame.appId]?.remoteSha256)) && (
+            <label className="backup-exclude-delete-check">
+              <span>
+                Also delete existing save backup for this game{cloudReady ? ' (local and cloud)' : ' (local)'}
+              </span>
+              <input
+                type="checkbox"
+                checked={deleteExcludedBackup}
+                disabled={updatingExcluded}
+                onChange={(e) => setDeleteExcludedBackup(e.target.checked)}
+              />
+            </label>
+          )}
+          <div className="uninstall-modal-actions">
+            <button
+              type="button"
+              className="uninstall-btn uninstall-btn-danger"
+              disabled={updatingExcluded}
+              onClick={() => void handleConfirmExclude()}
+            >
+              {updatingExcluded ? 'Excluding...' : 'Exclude'}
+            </button>
+            <button
+              type="button"
+              className="uninstall-btn uninstall-btn-secondary"
+              disabled={updatingExcluded}
+              onClick={() => setExcludeModalGame(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
       {/* Conflict Resolution Modal */}
       {cloud.conflict && (
         <CloudConflictModal
@@ -1472,7 +1785,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           progress={cloud.progress}
           resolvingChoice={cloud.resolvingConflictChoice}
           onResolve={(resolution) => {
-            void cloud.resolveConflict(resolution).then(() => refreshAll());
+            void cloud.resolveConflict(resolution).then(() => refreshEverything());
           }}
           onClose={cloud.dismissConflict}
         />
@@ -1482,14 +1795,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       {cloud.pendingSteamClose && (
         <SteamCloseConfirmModal
           onConfirm={() => {
-            void cloud.confirmSteamClose().then(() => refreshAll());
+            void cloud.confirmSteamClose().then(() => refreshEverything());
           }}
           secondaryAction={
             cloud.pendingSteamClose.kind !== 'safety' && cloudIncludeSaves
               ? {
                   label: 'Restore saves only',
                   onClick: () => {
-                    void cloud.confirmRestoreSavesOnly(activeScope).then(() => refreshAll());
+                    void cloud.confirmRestoreSavesOnly(activeScope).then(() => refreshEverything());
                   },
                 }
               : null

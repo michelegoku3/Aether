@@ -246,7 +246,7 @@ export const HomeView = memo(function HomeView() {
           <input
             className="home-search-input"
             value={query}
-            placeholder={isLoading ? 'Loading Lua games...' : 'Search a Lua game...'}
+            placeholder={isLoading ? 'Loading Lua games...' : 'Search games by name or App ID...'}
             disabled={isLoading}
             onFocus={() => setIsSearchOpen(true)}
             onChange={(event) => {

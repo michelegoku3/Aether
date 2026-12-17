@@ -746,9 +746,9 @@ fn no_wire_key_is_an_unseparated_compound_word() {
 /// Vocabulary of single-word wire keys accepted by the code.
 const COMMON_SINGLE_WORDS: &[&str] = &[
     "base", // expected settings snapshot for conflict-aware three-way patch
-    "code", "config", "confirm", "content", "count", "date", "edits", "enabled", "folder", "kind",
-    "level", "mode", "name", "origin", "path", "paths", "query", "quiet", "request", "settings",
-    "site", "source", "start", "text", "title", "url",
+    "code", "config", "confirm", "content", "count", "date", "edits", "enabled", "excluded",
+    "folder", "kind", "level", "mode", "name", "origin", "path", "paths", "query", "quiet",
+    "request", "settings", "site", "source", "start", "text", "title", "url",
 ];
 
 #[test]
@@ -907,6 +907,10 @@ fn documented_command_contracts_have_the_expected_keys() {
         ),
         ("cloud_cancel_auth", &[]),
         ("cloud_test_connection", &[]),
+        ("cloud_disconnect_provider", &[]),
+        ("cloud_open_backup_root", &[]),
+        ("cloud_export_backup_archive", &[]),
+        ("cloud_import_backup_archive", &[]),
         ("cloud_backup_game", &["appId", "scopeOverride"]),
         (
             "cloud_restore_game",
@@ -925,6 +929,10 @@ fn documented_command_contracts_have_the_expected_keys() {
         ),
         ("cloud_list_backup_games", &[]),
         ("cloud_set_custom_save_paths", &["appId", "paths"]),
+        (
+            "cloud_set_game_excluded",
+            &["appId", "excluded", "deleteBackup"],
+        ),
         ("cloud_pick_save_folder", &[]),
         ("cloud_open_save_folder", &["appId"]),
         ("cloud_list_safety_backups", &["appId"]),

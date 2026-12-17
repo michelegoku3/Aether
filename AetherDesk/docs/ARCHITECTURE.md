@@ -172,33 +172,8 @@ uses the same wait before replacing files in the Steam folder.
   (`AetherData/state/cloud_sync.lock`) → `CLOUD_CONFIG_LOCK` →
   `PLAYTIME_GLOBAL_LOCK` → `core::game_mutations::acquire`. No synchronous
   mutex is held across `.await`.
-- **Multi-PC safety and conflict handling.** Each save upload stores origin
-  metadata (`saves/.aether_meta/<app_id>.json`, including `machineName`,
-  `fileCount`, `totalBytes`, `saveSource`, and `customSavePaths` for
-  custom/UFS games). `cloud_fetch_remote_status` inspects `saves/.aether_meta`
-  in a single read-only `rclone copy` call, and `cloud_smart_sync_game` uses a
-  3-way decision (`cloud/engine.rs::decide_smart_sync`) to fast-forward Backup
-  or Restore without overwriting divergent local saves. Restores synthesize
-  Ludusavi path redirects (`cloud/redirects.rs`) and `customGames` entries for
-  differing user profiles, Steam roots or account IDs, download Aether app
-  artifacts in a single `rclone copy` per app with live progress and
-  cancellation support, and capture a rotating pre-restore safety snapshot
-  (last 3 per game in `AetherData/cloud/safety/`). Divergent remote hashes
-  pause with a conflict surfaced by `CloudConflictModal` (`KeepLocal` vs
-  `UseRemote`) instead of overwriting silently.
-- **Settings and UI.** `BackupView.tsx` is the single Cloud Saves control
-  center: collapsible setup/provider panel with Google Drive advanced OAuth
-  override, sync scope selector (`cloud_include_saves`,
-  `cloud_include_achievements`, `cloud_include_playtime`,
-  `cloud_include_lua_manifests`), managed games catalog
-  (`cloud_list_backup_games`) with cloud status badges
-  (`cloud_fetch_remote_status`), context-aware per-game Smart Sync
-  (`cloud_smart_sync_game`) plus overflow actions (`Force Backup`,
-  `Force Restore`, `Save Paths`, `Safety Backups`), native custom save path
-  picker (`cloud_pick_save_folder`, `cloud_set_custom_save_paths`), safety
-  snapshot restore, human-readable conflict resolution (`CloudConflictModal`),
-  and Steam-close confirmation with a saves-only restore option
-  (`SteamCloseConfirmModal`) via `useCloudSaves.ts`.
+- **Local-First unified archives (`cloud/archive.rs`) and multi-PC conflict handling.** Each game's saves are packaged deterministically into `AetherData/backup/<app_id>/saves/latest.zip` alongside `meta.json` (`machineName`, `fileCount`, `totalBytes`, `saveSource`, `customSavePaths`) and rotating `.zip` pre-restore safety snapshots in `AetherData/backup/<app_id>/saves/safety/` (retention configured by `cloud_safety_retention`, default 5). When a cloud provider is connected, `rclone` mirrors single archives (`games/<app_id>/saves.zip`, `games/<app_id>/aether.zip`, `playtime/UserPlaytime_<account>.json`) and a single remote `index.json` using `--fast-list`, `--no-traverse`, and `--drive-chunk-size=32M` on Google Drive, skipping transfers when local and remote SHA-256 digests match. `cloud_fetch_remote_status` reads `index.json` in one call, and `cloud_smart_sync_game` / `cloud_sync_all` use 3-way decisions (`cloud/engine.rs::decide_smart_sync`) to fast-forward Backup or Restore without overwriting divergent saves. Restores synthesize Ludusavi path redirects (`cloud/redirects.rs`) and `customGames` entries for differing user profiles, Steam roots, or account IDs; divergent hashes pause with a conflict surfaced by `CloudConflictModal` (`KeepLocal` vs `UseRemote`).
+- **Settings and UI.** `BackupView.tsx` is the single Backup & Cloud Saves control center with `Setup` and `Games` tabs: provider configuration (with Google Drive OAuth override, connection status, and `cloud_disconnect_provider`), sync scope selector (`cloud_include_saves`, `cloud_include_achievements`, `cloud_include_playtime`, `cloud_include_lua_manifests`), auto-backup toggle, safety snapshot retention selector, local backup folder tools (`cloud_import_backup_archive`, `cloud_export_backup_archive`, `cloud_open_backup_root`), and a priority-sorted managed games catalog (`cloud_list_backup_games`) with Steam capsule thumbnails, local archive sizes, cloud status badges, unified Refresh, single-button filter cycling, context-aware per-game Backup/Smart Sync, alphabetical overflow actions (`Force Backup`, `Force Restore`, `Open Folder`, `Safety Backups`, `Save Paths`), and Steam-close confirmation with a saves-only restore option (`SteamCloseConfirmModal`) via `useCloudSaves.ts`.
 
 ### Per-game mutations
 

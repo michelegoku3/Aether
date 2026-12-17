@@ -58,6 +58,8 @@ pub struct AppCloudState {
     pub custom_save_paths: Vec<String>,
     #[serde(default)]
     pub save_source: Option<SavePathSource>,
+    #[serde(default)]
+    pub excluded: bool,
 }
 
 /// Root document stored in `<AetherData>/state/cloud_sync_state.json`.

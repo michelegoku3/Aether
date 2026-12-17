@@ -85,6 +85,7 @@ export interface AppSettings {
   cloud_include_playtime?: boolean;
   /** Opt-out toggle for .lua and .manifest backups. Default true. */
   cloud_include_lua_manifests?: boolean;
+  cloud_safety_retention?: number;
 }
 
 /** Steam store currencies offered by the Settings selector (ISO 4217). The

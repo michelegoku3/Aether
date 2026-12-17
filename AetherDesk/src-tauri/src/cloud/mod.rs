@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod archive;
 pub mod artifacts;
 pub mod engine;
 pub mod headless;
