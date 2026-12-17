@@ -888,6 +888,7 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("check_steam_client_update", &["forceRefresh"]),
         ("block_steam_updates", &["allowSteamKill"]),
         ("unblock_steam_updates", &["allowSteamKill"]),
+        ("downgrade_steam_client", &["allowSteamKill"]),
         // Stable contracts (see docs/shared_contracts.md §7 for the wire-key table).
         ("save_settings", &["settings", "base"]),
         ("get_recent_log_lines", &["tailLines", "source"]),

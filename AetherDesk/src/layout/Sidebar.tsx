@@ -16,6 +16,7 @@ interface SidebarProps {
   dllUpdateAvailable: boolean; // Received from parent (App.tsx)
   updateIsTest: boolean; // Whether the shown update is a test build (red)
   steamSafeUpdateAvailable?: boolean; // Verified Steam client update ready while blocked (green)
+  steamDowngradeAvailable?: boolean; // Steam on unapproved build / beta: downgrade recommended (red)
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -27,6 +28,7 @@ export const Sidebar = memo(function Sidebar({
   dllUpdateAvailable,
   updateIsTest,
   steamSafeUpdateAvailable = false,
+  steamDowngradeAvailable = false,
 }: SidebarProps) {
   return (
     <aside className="sidebar">
@@ -81,6 +83,11 @@ export const Sidebar = memo(function Sidebar({
             <span
               className={`sidebar-update-dot${updateIsTest ? ' test' : ''}`}
               title={updateIsTest ? 'Aether TEST update available!' : 'AetherDLL update available!'}
+            ></span>
+          ) : steamDowngradeAvailable ? (
+            <span
+              className="sidebar-update-dot steam-downgrade"
+              title="Steam is on an unapproved build — downgrade to the approved version."
             ></span>
           ) : steamSafeUpdateAvailable ? (
             <span

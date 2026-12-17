@@ -149,6 +149,7 @@ export default function App() {
           dllUpdateAvailable={updates.dllUpdateAvailable || updates.deskUpdateAvailable}
           updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
           steamSafeUpdateAvailable={dll.status.isSteamBlocked && updates.steamUpdateAdvisory?.state === 'update-safe'}
+          steamDowngradeAvailable={Boolean(updates.steamUpdateAdvisory?.downgradeAvailable)}
         />
 
         <MainContent

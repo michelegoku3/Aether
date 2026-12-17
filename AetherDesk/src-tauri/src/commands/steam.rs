@@ -7,6 +7,7 @@ use crate::util::dialog::file_path_to_string;
 use crate::util::validation::validate_steam_path;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -251,6 +252,25 @@ pub async fn unblock_steam_updates(
     })
     .await
     .map_err(|error| format!("Steam update unblock task failed to run: {error}"))?
+}
+
+/// Downgrades the Windows x64 Steam client to the approved Stable build
+/// published in `MigoReleases/state/steam_update.json`, freezes client updates,
+/// and restarts Steam.
+#[tauri::command]
+pub async fn downgrade_steam_client(
+    app: tauri::AppHandle,
+    allow_steam_kill: bool,
+) -> Result<String, String> {
+    let steam_path = command_steam_path(&app)?;
+    let app_handle = app.clone();
+    crate::steam::downgrade::run_steam_downgrade(&steam_path, allow_steam_kill, move |progress| {
+        let _ = app_handle.emit(
+            crate::steam::downgrade::STEAM_DOWNGRADE_PROGRESS_EVENT,
+            progress,
+        );
+    })
+    .await
 }
 
 // UTC `YYYYmmdd-HHmmss`, the only date code this crate needs: backup names sort

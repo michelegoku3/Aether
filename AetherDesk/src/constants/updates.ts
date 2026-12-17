@@ -21,3 +21,15 @@ export interface DeskUpdateProgress {
   /** `Content-Length`, when the server sent one. */
   totalBytes: number | null;
 }
+
+export const STEAM_DOWNGRADE_PROGRESS_EVENT = 'steam-downgrade://progress';
+
+export type SteamDowngradePhase =
+  'fetching-manifest' | 'downloading' | 'closing-steam' | 'applying' | 'verifying' | 'restarting';
+
+export interface SteamDowngradeProgress {
+  phase: SteamDowngradePhase;
+  completedPackages: number;
+  totalPackages: number;
+  targetBuild: number;
+}

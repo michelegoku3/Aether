@@ -2098,6 +2098,20 @@ body {
   animation-name: steamSafePulseGlow;
 }
 
+/* Unapproved Steam client build / beta downgrade dots are red. */
+.sidebar-update-dot.steam-downgrade {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 8px var(--color-denuvo);
+  animation-name: testPulseGlow;
+}
+
+.btn-update-dot.steam-downgrade {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 10px var(--color-denuvo);
+  border-color: var(--bg-surface);
+  animation-name: testPulseGlow;
+}
+
 @keyframes steamSafePulseGlow {
   0% {
     transform: scale(0.9);

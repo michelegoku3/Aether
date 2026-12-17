@@ -72,6 +72,8 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: '1.1.1',
       dllUpdateRecommended: false,
+      downgradeAvailable: false,
+      downgradeTargetBuild: null,
     };
     mockInvokeCommands({ check_steam_client_update: advisory });
     const { result } = renderHook(() => useUpdateCoordinator());
@@ -121,6 +123,8 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: null,
       dllUpdateRecommended: false,
+      downgradeAvailable: false,
+      downgradeTargetBuild: null,
     };
     const secondAdvisory = {
       state: 'up-to-date',
@@ -131,6 +135,8 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: null,
       dllUpdateRecommended: false,
+      downgradeAvailable: false,
+      downgradeTargetBuild: null,
     };
 
     const { result } = renderHook(() => useUpdateCoordinator());

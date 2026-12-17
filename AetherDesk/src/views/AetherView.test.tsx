@@ -415,6 +415,8 @@ const makeAdvisory = (overrides: Partial<SteamUpdateAdvisory> = {}): SteamUpdate
   isBlocked: true,
   minDll: '1.1.1',
   dllUpdateRecommended: false,
+  downgradeAvailable: false,
+  downgradeTargetBuild: null,
   ...overrides,
 });
 
@@ -531,6 +533,55 @@ describe('AetherView Steam update advisory indicator', () => {
       expect.objectContaining({ replaceKey: 'steam-update-reminder' })
     );
     showSpy.mockRestore();
+  });
+
+  it('shows Downgrade button with pulsing red dot when downgradeAvailable is true and invokes downgrade_steam_client', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: false,
+      downgrade_steam_client: 'Steam downgraded to build 1794536281.',
+    });
+    const onRefreshSteamAdvisory = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
+        steamUpdateAdvisory={makeAdvisory({
+          state: 'local-ahead',
+          localBuild: 1800000000,
+          downgradeAvailable: true,
+          downgradeTargetBuild: 1794536281,
+        })}
+        onRefreshSteamAdvisory={onRefreshSteamAdvisory}
+      />
+    );
+    await act(async () => {});
+
+    const downgradeBtn = screen.getByRole('button', { name: 'Downgrade' });
+    const redDot = container.querySelector('.btn-update-dot.steam-downgrade');
+    expect(redDot).not.toBeNull();
+    expect(downgradeBtn.contains(redDot)).toBe(true);
+
+    fireEvent.click(downgradeBtn);
+    await act(async () => {});
+
+    expect(invokeMock).toHaveBeenCalledWith('downgrade_steam_client', { allowSteamKill: false });
+    expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(true);
+  });
+
+  it('hides the Downgrade button when downgradeAvailable is false', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    const { container } = render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
+        steamUpdateAdvisory={makeAdvisory({ state: 'up-to-date', downgradeAvailable: false })}
+      />
+    );
+    await act(async () => {});
+
+    expect(screen.queryByRole('button', { name: 'Downgrade' })).toBeNull();
+    expect(container.querySelector('.btn-update-dot.steam-downgrade')).toBeNull();
   });
 });
 

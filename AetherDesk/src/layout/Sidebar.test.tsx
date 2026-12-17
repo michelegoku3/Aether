@@ -78,4 +78,29 @@ describe('Sidebar', () => {
     );
     expect(container.querySelector('.sidebar-update-dot.test')).not.toBeNull();
   });
+
+  it('shows the red steam-downgrade dot when downgrade is required and no Desk/DLL update is pending', () => {
+    const { container, rerender } = renderSidebar({
+      dllUpdateAvailable: false,
+      updateIsTest: false,
+      steamDowngradeAvailable: true,
+    });
+    const dot = container.querySelector('.sidebar-update-dot.steam-downgrade');
+    expect(dot).not.toBeNull();
+    expect(dot?.getAttribute('title')).toMatch(/downgrade/i);
+
+    rerender(
+      <Sidebar
+        activeTab="home"
+        onTabChange={vi.fn()}
+        onSteamAction={vi.fn()}
+        steamRunning={false}
+        dllUpdateAvailable={true}
+        updateIsTest={false}
+        steamDowngradeAvailable={true}
+      />
+    );
+    expect(container.querySelector('.sidebar-update-dot.steam-downgrade')).toBeNull();
+    expect(container.querySelector('.sidebar-update-dot')).not.toBeNull();
+  });
 });

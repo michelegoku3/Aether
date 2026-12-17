@@ -306,6 +306,7 @@ fn main() {
             commands::steam::probe_steam_running,
             commands::steam::block_steam_updates,
             commands::steam::unblock_steam_updates,
+            commands::steam::downgrade_steam_client,
             commands::steam::get_aetheronline,
             commands::steam::set_aetheronline,
             commands::steam::get_aether_showonline,
