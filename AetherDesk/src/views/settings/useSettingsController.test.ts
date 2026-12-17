@@ -961,4 +961,91 @@ describe('useSettingsController', () => {
     });
     expect(result.current.isSaving).toBe(false);
   });
+
+  it('prompts to restart Steam on Save when Steam Store Add button is enabled while Steam is running', async () => {
+    mockInvokeCommands({
+      ...commandDefaults({ ...settings, steam_store_add_button: true }),
+      probe_steam_running: true,
+      restart_steam: 'Steam restarted.',
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
+
+    act(() => result.current.setField('steamStoreAddButton', true));
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
+    expect(result.current.steamRestartPromptOpen).toBe(true);
+
+    await act(async () => {
+      await result.current.confirmSteamRestart();
+    });
+    expect(invokeMock).toHaveBeenCalledWith('restart_steam');
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+  });
+
+  it('does not prompt to restart Steam on Save when Steam is closed', async () => {
+    mockInvokeCommands({
+      ...commandDefaults({ ...settings, steam_store_add_button: true }),
+      probe_steam_running: false,
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
+
+    act(() => result.current.setField('steamStoreAddButton', true));
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+  });
+
+  it('prompts to restart Steam on Save when the library banner is enabled while Steam is running', async () => {
+    mockInvokeCommands({
+      ...commandDefaults({
+        ...settings,
+        library_banner_enabled: true,
+        library_banner_app_ids: [400],
+        library_banner_steam_id: '76561199523209859',
+      }),
+      probe_steam_running: true,
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
+
+    act(() => {
+      result.current.setField('libraryBannerEnabled', true);
+      result.current.setField('libraryBannerAppIds', '400');
+      result.current.setField('libraryBannerSteamId', '76561199523209859');
+    });
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+
+    expect(result.current.steamRestartPromptOpen).toBe(true);
+  });
+
+  it('skips probing Steam when no restart-requiring setting changed', async () => {
+    mockInvokeCommands({
+      ...commandDefaults({ ...settings, custom_game_name: 'Changed' }),
+      probe_steam_running: true,
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
+
+    act(() => result.current.setField('customGameName', 'Changed'));
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+
+    expect(invokeMock).not.toHaveBeenCalledWith('probe_steam_running');
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+  });
 });

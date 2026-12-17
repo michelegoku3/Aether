@@ -53,7 +53,7 @@ describe('SettingsSteamSection', () => {
     expect(text(container)).not.toContain('A Steam restart may be required the first time');
   });
 
-  it('opens a setup popup with bullet points when enabling the Steam Store Add button', () => {
+  it('only flips the form field on the Steam Store Add button toggle', () => {
     const props = baseProps();
     const { container } = render(<SettingsSteamSection {...props} />);
     const rows = Array.from(container.querySelectorAll('.settings-toggle-row'));
@@ -63,11 +63,7 @@ describe('SettingsSteamSection', () => {
 
     fireEvent.click(toggle);
     expect(props.setSteamStoreAddButton).toHaveBeenCalledWith(true);
-    expect(text(container)).toContain('How to activate and use the Steam Store button:');
-    expect(container.querySelectorAll('.modal-body ul li').length).toBeGreaterThanOrEqual(3);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
-    expect(text(container)).not.toContain('How to activate and use the Steam Store button:');
+    expect(container.querySelector('.modal-overlay')).toBeNull();
   });
 
   it('browses the Steam folder from the icon inside the path field', () => {

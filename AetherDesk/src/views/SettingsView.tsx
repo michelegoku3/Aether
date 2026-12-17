@@ -1,6 +1,7 @@
 import { memo, type FormEvent } from 'react';
 import { HubcapUpdateWarningModal } from '../modals/HubcapUpdateWarningModal';
 import { ResetSettingsConfirmModal } from '../modals/ResetSettingsConfirmModal';
+import { SteamRestartPromptModal } from '../modals/SteamRestartPromptModal';
 import { SettingsAetherSection } from './settings/SettingsAetherSection';
 import { SettingsSteamSection } from './settings/SettingsSteamSection';
 import { SettingsProvidersSection } from './settings/SettingsProvidersSection';
@@ -191,6 +192,13 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           busy={c.resetBusy}
           onConfirm={() => void c.confirmReset()}
           onCancel={c.cancelReset}
+        />
+      )}
+      {c.steamRestartPromptOpen && (
+        <SteamRestartPromptModal
+          busy={c.steamRestartBusy}
+          onConfirm={() => void c.confirmSteamRestart()}
+          onCancel={c.cancelSteamRestart}
         />
       )}
       <LuaToolsLoginModal

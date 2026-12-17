@@ -40,6 +40,8 @@ export function useSettingsController(params: Params) {
   const [showHubcapWarning, setShowHubcapWarning] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
+  const [steamRestartPromptOpen, setSteamRestartPromptOpen] = useState(false);
+  const [steamRestartBusy, setSteamRestartBusy] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const saveInFlightRef = useRef(false);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
@@ -259,6 +261,10 @@ export function useSettingsController(params: Params) {
       const hadDevtools = model.rawSettings.enable_webview_devtools;
       const hadIconEnabled = model.rawSettings.custom_icon_enabled;
       const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
+      const hadStoreAddButton = Boolean(model.rawSettings.steam_store_add_button);
+      const hadLibraryBannerEnabled = Boolean(model.rawSettings.library_banner_enabled);
+      const hadLibraryBannerAppIds = JSON.stringify(model.rawSettings.library_banner_app_ids ?? []);
+      const hadLibraryBannerSteamId = model.rawSettings.library_banner_steam_id ?? '';
       const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
       applySettings(saved);
       // Flipping the test channel changes which releases count, so the dots in
@@ -318,6 +324,22 @@ export function useSettingsController(params: Params) {
       await appearance.reload();
       // The Steam path may have changed: the picker must not keep stale names.
       void reloadSteamAccounts();
+      const storeAddButtonActivated = Boolean(saved.steam_store_add_button) && !hadStoreAddButton;
+      const libraryBannerActivatedOrChanged =
+        Boolean(saved.library_banner_enabled) &&
+        (!hadLibraryBannerEnabled ||
+          JSON.stringify(saved.library_banner_app_ids ?? []) !== hadLibraryBannerAppIds ||
+          (saved.library_banner_steam_id ?? '') !== hadLibraryBannerSteamId);
+      if (storeAddButtonActivated || libraryBannerActivatedOrChanged) {
+        try {
+          const running = await invoke<boolean>('probe_steam_running');
+          if (running) {
+            setSteamRestartPromptOpen(true);
+          }
+        } catch {
+          /* best effort */
+        }
+      }
       return finishSave(true);
     } catch (err) {
       if (needsHubcapKey(err)) {
@@ -447,6 +469,22 @@ export function useSettingsController(params: Params) {
     }
   }, [reset]);
 
+  const cancelSteamRestart = useCallback(() => {
+    if (!steamRestartBusy) setSteamRestartPromptOpen(false);
+  }, [steamRestartBusy]);
+  const confirmSteamRestart = useCallback(async () => {
+    setSteamRestartBusy(true);
+    try {
+      const message = await invoke<string>('restart_steam');
+      showStatus(message || 'Steam restarted.', 'success');
+    } catch (err) {
+      showStatus(`Failed to restart Steam: ${toErrorMessage(err)}`, 'error');
+    } finally {
+      setSteamRestartBusy(false);
+      setSteamRestartPromptOpen(false);
+    }
+  }, [showStatus]);
+
   return {
     form,
     setField,
@@ -479,6 +517,10 @@ export function useSettingsController(params: Params) {
     requestReset,
     cancelReset,
     confirmReset,
+    steamRestartPromptOpen,
+    steamRestartBusy,
+    cancelSteamRestart,
+    confirmSteamRestart,
     browseSteam: steamPath.browse,
     detectSteam: steamPath.detect,
     changeDownloadUpdates,
