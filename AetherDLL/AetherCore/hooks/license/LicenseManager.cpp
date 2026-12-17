@@ -453,33 +453,46 @@ void ApplyHotReloadOnSteamThread(bool& didMutate, bool& needRefresh) {
 
     const std::vector<AppId> removals = luadata::TakePendingRemovals();
     const std::vector<AppId> additions = luadata::TakePendingAdditions();
-    std::vector<AppId> pruneIds = removals;
     const std::vector<AppId> familyRoots = ActiveFamilyRootIds();
-    pruneIds.insert(pruneIds.end(), familyRoots.begin(), familyRoots.end());
-    if (pruneIds.empty() && additions.empty()) {
+    if (removals.empty() && additions.empty() && familyRoots.empty()) {
         AC_LOG_DEBUG(kModule, "NotifyLicenseChanged drain: no pending changes; skipping.");
         return;
     }
 
-    std::size_t removed = 0;
-    RemoveAllFromPackage0(pkg, pkg->appIdVec, pruneIds, removed);
-    std::size_t removedDepots = 0;
-    RemoveAllFromPackage0(pkg, pkg->depotIdVec, pruneIds, removedDepots);
-    if (removedDepots != 0)
-        AC_LOG_DEBUG(kModule, "Removed %zu depot/family-root entry(s) from package 0 depotIdVec.", removedDepots);
+    const std::vector<AppId> seedable = SeedableIds();
+    const std::vector<AppId> pruneIds = policy::ComputeHotReloadPruneIds(removals, seedable, familyRoots);
 
-    const PackageSeedResult result = SeedPackageVectors(pkg, SeedableIds(), "hotreload", true);
+    std::size_t removed = 0;
+    std::size_t removedDepots = 0;
+    if (!pruneIds.empty()) {
+        RemoveAllFromPackage0(pkg, pkg->appIdVec, pruneIds, removed);
+        RemoveAllFromPackage0(pkg, pkg->depotIdVec, pruneIds, removedDepots);
+        if (removedDepots != 0)
+            AC_LOG_DEBUG(kModule, "Removed %zu depot/family-root entry(s) from package 0 depotIdVec.", removedDepots);
+    }
+
+    const PackageSeedResult result = SeedPackageVectors(pkg, seedable, "hotreload", false);
     if (!result.apps.complete)
         AC_LOG_WARN(kModule, "Package 0 hot-reload containment incomplete; the next add repairs it.");
     g_state.package0Seeded.store(true, std::memory_order_release);
 
     const std::uint32_t total = pkg->appIdVec.size;
     g_state.package0AppCount.store(static_cast<std::size_t>(total), std::memory_order_relaxed);
+
+    const bool packageChanged = removed != 0 || removedDepots != 0 || result.Changed();
+    if (!packageChanged) {
+        AC_LOG_INFO(kModule,
+                    "Package 0 hot-reload skipped refresh: no net app/depot changes "
+                    "(raw_add=%zu, raw_rem=%zu, family_roots=%zu, total %u).",
+                    additions.size(), removals.size(), familyRoots.size(), total);
+        return;
+    }
+
     didMutate = true;
     needRefresh = true;
-    AC_LOG_INFO(kModule, "Package 0 hot-reload applied (+%zu -%zu/d-%zu, family_roots=%zu, total %u).",
-                additions.size(), removed, removedDepots, familyRoots.size(), total);
-    diag::Record("license_refresh", "+" + std::to_string(additions.size()) + " -" + std::to_string(removed));
+    AC_LOG_INFO(kModule, "Package 0 hot-reload applied (+%zu/d+%zu -%zu/d-%zu, family_roots=%zu, total %u).",
+                result.apps.appended, result.depots.appended, removed, removedDepots, familyRoots.size(), total);
+    diag::Record("license_refresh", "+" + std::to_string(result.apps.appended) + " -" + std::to_string(removed));
 }
 
 void RunUpdateCheckOnSteamThread(AppId app) {

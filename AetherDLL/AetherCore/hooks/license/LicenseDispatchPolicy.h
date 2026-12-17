@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 #include "core/SteamTypes.h"
@@ -53,6 +54,35 @@ constexpr bool ShouldNotifyUiAfterRefresh(bool hadDeferredRefresh, bool steamUiS
 constexpr bool ShouldForceAppLicensesReload(bool package0Ready, std::size_t package0AppCount,
                                             bool aetherRefreshInFlight) noexcept {
     return (package0Ready && package0AppCount > 0) || aetherRefreshInFlight;
+}
+
+// Computes the net set of AppIDs/DepotIDs to prune from Package 0 during a Lua
+// hot-reload.
+//
+// Reloading an edited `.lua` (e.g. changing only a `setManifestid` pin) first
+// unloads the file's IDs into `pendingRemovals` and immediately re-parses the
+// same IDs into `seedableIds`. Pruning IDs that remain in `seedableIds` would
+// needlessly churn Package 0 (`+N -N`) and force a `ProcessPendingLicenseUpdates`
+// refresh even though the licensed ID set did not change at all. Only IDs no
+// longer in `seedableIds`, plus active family-shared root IDs, need pruning.
+inline std::vector<steam::AppId> ComputeHotReloadPruneIds(const std::vector<steam::AppId>& pendingRemovals,
+                                                          const std::vector<steam::AppId>& seedableIds,
+                                                          const std::vector<steam::AppId>& familyRoots) {
+    const std::unordered_set<steam::AppId> activeSeedable(seedableIds.begin(), seedableIds.end());
+    std::unordered_set<steam::AppId> seen;
+    std::vector<steam::AppId> out;
+    out.reserve(pendingRemovals.size() + familyRoots.size());
+    for (const steam::AppId id : pendingRemovals) {
+        if (id == 0 || activeSeedable.count(id) != 0 || !seen.insert(id).second)
+            continue;
+        out.push_back(id);
+    }
+    for (const steam::AppId id : familyRoots) {
+        if (id == 0 || !seen.insert(id).second)
+            continue;
+        out.push_back(id);
+    }
+    return out;
 }
 
 struct LicenseDispatchBatch {

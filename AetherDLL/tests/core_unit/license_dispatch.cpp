@@ -211,6 +211,24 @@ void GuardsAppLicensesReloadForcingUntilPackage0Ready() {
                                        /*aetherRefreshInFlight=*/true));
 }
 
+void HotReloadPruneIdsSkipsStillSeedableIds() {
+    using ac::hooks::license::policy::ComputeHotReloadPruneIds;
+
+    // Pin-only edit on 2868840.lua: unload queued [2868840..2868843] into
+    // pendingRemovals, then parse re-added the exact same IDs into seedableIds.
+    // Net prune list must be empty so Package 0 is not needlessly churned.
+    const std::vector<AppId> pinOnlyRemovals = {2868840, 2868841, 2868842, 2868843};
+    const std::vector<AppId> seedable = {2868840, 2868841, 2868842, 2868843, 993090};
+    CHECK(ComputeHotReloadPruneIds(pinOnlyRemovals, seedable, {}).empty());
+
+    // Real removal + family root: IDs no longer in seedableIds and family roots
+    // are both returned (deduplicated, excluding 0).
+    const std::vector<AppId> mixedRemovals = {0, 2868840, 555000, 555001, 555000};
+    const std::vector<AppId> familyRoots = {431960, 555000, 0};
+    const std::vector<AppId> pruned = ComputeHotReloadPruneIds(mixedRemovals, seedable, familyRoots);
+    CHECK(pruned == (std::vector<AppId>{555000, 555001, 431960}));
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -221,4 +239,5 @@ void LicenseDispatchTest() {
     RemoveAppCancelsPendingAddAndDefersUiRecheck();
     UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied();
     GuardsAppLicensesReloadForcingUntilPackage0Ready();
+    HotReloadPruneIdsSkipsStillSeedableIds();
 }
