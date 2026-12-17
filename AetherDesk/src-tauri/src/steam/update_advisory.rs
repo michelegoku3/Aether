@@ -85,6 +85,7 @@ pub struct SteamUpdateAdvisory {
     pub is_blocked: bool,
     pub min_dll: Option<String>,
     pub dll_update_recommended: bool,
+    pub update_available: bool,
     pub downgrade_available: bool,
     pub downgrade_target_build: Option<u64>,
 }
@@ -100,6 +101,7 @@ impl SteamUpdateAdvisory {
             is_blocked: false,
             min_dll: None,
             dll_update_recommended: false,
+            update_available: false,
             downgrade_available: false,
             downgrade_target_build: None,
         }
@@ -358,16 +360,16 @@ pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
         None
     };
 
-    let downgrade_available = match (input.channel, input.local_build.filter(|&b| b > 0)) {
-        (SteamChannel::Stable, Some(_)) => {
-            state == SteamUpdateState::LocalAhead && stable_target.is_some()
-        }
-        (SteamChannel::Beta, Some(local)) => {
-            let beta_approved = input.approved_build.unwrap_or(0);
-            let on_approved_beta = beta_approved > 0 && local == beta_approved;
-            !on_approved_beta && stable_target.is_some()
-        }
-        _ => false,
+    // Pinned Update and Downgrade apply strictly on the Stable channel; Beta
+    // installations are never interfered with by AetherDesk.
+    let (update_available, downgrade_available) = match (
+        input.channel,
+        input.local_build.filter(|&b| b > 0),
+        stable_target,
+    ) {
+        (SteamChannel::Stable, Some(local), Some(target)) if local < target => (true, false),
+        (SteamChannel::Stable, Some(local), Some(target)) if local > target => (false, true),
+        _ => (false, false),
     };
     let downgrade_target_build = if downgrade_available {
         stable_target
@@ -384,6 +386,7 @@ pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
         is_blocked: input.is_blocked,
         min_dll: input.min_dll.clone(),
         dll_update_recommended,
+        update_available,
         downgrade_available,
         downgrade_target_build,
     }
@@ -778,6 +781,7 @@ mod tests {
 
         assert_eq!(advisory.state, SteamUpdateState::UpdateSafe);
         assert!(advisory.dll_update_recommended);
+        assert!(advisory.update_available);
         assert!(!advisory.downgrade_available);
         assert_eq!(advisory.downgrade_target_build, None);
     }
@@ -846,14 +850,25 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_advisory_downgrade_available_on_stable_ahead_and_unapproved_beta() {
+    fn evaluate_advisory_downgrade_and_pinned_update_are_stable_only() {
         let stable_ahead = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Stable,
             local_build: Some(1800000000),
             ..base_input()
         });
+        assert!(!stable_ahead.update_available);
         assert!(stable_ahead.downgrade_available);
         assert_eq!(stable_ahead.downgrade_target_build, Some(1794536281));
+
+        let stable_behind_while_latest_unapproved = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1700000000),
+            latest_build: Some(1800000000),
+            approved_build: Some(1794536281),
+            ..base_input()
+        });
+        assert!(stable_behind_while_latest_unapproved.update_available);
+        assert!(!stable_behind_while_latest_unapproved.downgrade_available);
 
         let stable_ahead_no_manifest = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Stable,
@@ -861,8 +876,17 @@ mod tests {
             stable_manifest_url: None,
             ..base_input()
         });
+        assert!(!stable_ahead_no_manifest.update_available);
         assert!(!stable_ahead_no_manifest.downgrade_available);
         assert_eq!(stable_ahead_no_manifest.downgrade_target_build, None);
+
+        let stable_behind_no_manifest = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1700000000),
+            stable_manifest_url: None,
+            ..base_input()
+        });
+        assert!(!stable_behind_no_manifest.update_available);
 
         let stable_ahead_http_rejected = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Stable,
@@ -872,6 +896,7 @@ mod tests {
         });
         assert!(!stable_ahead_http_rejected.downgrade_available);
 
+        // Beta channel is never interfered with: neither Update nor Downgrade.
         let beta_unapproved = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Beta,
             local_build: Some(1797035034),
@@ -879,18 +904,19 @@ mod tests {
             approved_build: Some(0),
             ..base_input()
         });
-        assert!(beta_unapproved.downgrade_available);
-        assert_eq!(beta_unapproved.downgrade_target_build, Some(1794536281));
+        assert!(!beta_unapproved.update_available);
+        assert!(!beta_unapproved.downgrade_available);
+        assert_eq!(beta_unapproved.downgrade_target_build, None);
 
-        let beta_approved_match = evaluate_advisory(&AdvisoryInput {
+        let beta_behind = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Beta,
-            local_build: Some(1797035034),
+            local_build: Some(1700000000),
             latest_build: Some(1797035034),
             approved_build: Some(1797035034),
             ..base_input()
         });
-        assert!(!beta_approved_match.downgrade_available);
-        assert_eq!(beta_approved_match.downgrade_target_build, None);
+        assert!(!beta_behind.update_available);
+        assert!(!beta_behind.downgrade_available);
     }
 
     #[test]
