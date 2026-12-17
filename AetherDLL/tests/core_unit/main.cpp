@@ -79,6 +79,7 @@ int main(int argc, char** argv) {
         {"invite_rewriter", InviteRewriterTest},
         {"hook_telemetry", HookTelemetryTest},
         {"cloud_sync_trigger", CloudSyncTriggerTest},
+        {"store_cdp", StoreCdpTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

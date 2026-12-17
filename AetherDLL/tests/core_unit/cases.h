@@ -144,3 +144,4 @@ void InviteRewriterTest();
 void GamesPlayedOrderTest();
 void HookTelemetryTest();
 void CloudSyncTriggerTest();
+void StoreCdpTest();
