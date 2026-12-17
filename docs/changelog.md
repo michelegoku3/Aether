@@ -1,5 +1,291 @@
 # Changelog
 
+## AetherDesk V1.7.0
+
+### Backup: local-first game backups with optional cloud mirror
+
+- New **Backup** view (Games and Setup tabs) replaces the old placeholder:
+  every game keeps a compressed save archive with metadata under
+  `AetherData/backup`, and the cloud mirrors single per-game archives behind
+  one remote `index.json`, so unchanged games sync with zero transfers. The
+  whole backup folder can be exported and re-imported as one zip, games can be
+  excluded from automatic and batch backups, and disconnecting the cloud
+  provider keeps local backups active.
+- Cloud providers: Google Drive, OneDrive and Dropbox sign in through OAuth;
+  S3/R2 and WebDAV can be configured directly. Google Drive connects out of
+  the box with Aether's own OAuth client restricted to the `drive.file` scope
+  (only files Aether created); your own Client ID/Secret can still be supplied
+  under Advanced OAuth. OneDrive sign-in prefers the personal drive and
+  retries the other candidates instead of failing with rclone's raw error.
+- Saves are backed up and restored through pinned, hash-verified Ludusavi and
+  rclone sidecars with isolated configurations (your own installs are never
+  touched), and path redirects make a backup made on another PC — different
+  user, drive, Steam root or account — restore to the right places.
+- Save folders are discovered automatically: your custom folders first, then
+  Steam Cloud's own UFS rules from `appinfo.vdf` (plus the populated
+  `userdata/…/remote` folder), then the Ludusavi/PCGamingWiki database, so
+  games missing from PCGamingWiki still back up their saves. A per-game action
+  opens the resolved save folder in Explorer.
+- **Smart sync** compares local, cloud and last-synced saves: it backs up or
+  restores automatically when one side fast-forwards, reports up-to-date when
+  identical, and only asks when both sides really diverged. The conflict
+  dialog names both PCs, shows relative times, file counts and sizes, and
+  offers **Restore saves only** to proceed without closing Steam.
+- Each game carries a cloud status pill (up to date, cloud newer, local only,
+  conflict) and one context-aware sync action, with per-game backup/restore, a
+  what-to-sync scope picker, search and filters, custom save folders, and
+  force backup/restore, save paths and safety backups in an overflow menu.
+  Cloud controls left the library game-actions modal; they live only in the
+  Backup view.
+- Games that only exist in the cloud backup — synced from another PC, with
+  no local Lua — now appear in the Backup view with a **Cloud only** badge
+  and their real name, and their `.lua`/manifests can be synced down to
+  this PC.
+- Aether artifact hashes (`.lua`, manifests, achievements) are tracked
+  alongside the save hash, and the cloud status is scope-aware: it only
+  compares what your what-to-sync selection includes, so a game no longer
+  shows as local-only or up to date because of artifacts outside the
+  selected scope.
+- Achievements, playtime, `.lua` and `.manifest` files sync alongside the
+  saves, merging monotonically so unlocks, stats and playtime never regress;
+  playtime is written back into `localconfig.vdf` losslessly (Steam closed,
+  `.bak` copy, atomic commit) and manifests are restored before the Lua.
+- Every restore first takes a safety snapshot, compressed, with configurable
+  retention (3/5/10) and a restore action in the Backup view.
+- Auto-sync runs headless when a managed game exits — upload only, never an
+  automatic restore, and it stops cleanly on a conflict instead of
+  overwriting the other PC's saves.
+- Transfers stream live progress (game, stage, bytes, speed, current file)
+  with a **Cancel** button that terminates the rclone process tree;
+  **Sync all** uploads Aether artifacts in at most two batched transfers
+  instead of one per game and reports per-game progress. Conflict resolution
+  shows the same live progress and cannot be dismissed mid-resolution.
+- Robustness: a Ludusavi restore that writes nothing is reported as an error
+  instead of a success; games Ludusavi has no saves for no longer fail the
+  sync (their Aether artifacts still sync); restoring achievements/playtime
+  asks to close Steam immediately instead of queueing behind a running sync;
+  result messages say plainly whether saves, Aether data, both or neither
+  were synced; the cloud status check no longer stays stuck on "checking".
+- Cloud sync fails closed on a corrupt, unsupported or unreachable remote
+  `index.json` instead of treating it as an empty cloud, and batch sync
+  commits the index after each game before advancing the local checkpoint, so
+  an interrupted run cannot strand local state ahead of the remote index.
+  Copying a portable AetherDesk folder to another PC no longer reuses the
+  first PC's cloud identity: the machine id rotates and sync checkpoints
+  reset, so it cannot silently overwrite that PC's cloud saves.
+- Removed: the "Local folder" cloud provider and the "Enable Cloud Saves"
+  toggle — local backup is always on, the cloud is an optional mirror.
+
+### ADD DLCs
+
+- **ADD DLCs is now a real feature** instead of a placeholder notice: pick an
+  installed game on Home to browse its DLC catalog with artwork and status,
+  search and filter it, and add entitlement or depot DLC to the game's
+  `.lua` — including games you legitimately own, which get a DLC-only Lua
+  that never re-declares the base game. Depot DLC keys come from LuaTools or
+  a Hubcap/Ryuu/DepotBox bundle.
+- The window works on the whole selection at once: one **Add** applies base
+  DLC immediately and only asks for a decryption-key source when depot DLC
+  are included, and **Disable**/**Remove** act on every selected DLC
+  together. **Remove** is only offered for owned games with a DLC-only Lua,
+  where removing DLC from the `.lua` is meaningful.
+- Hidden or pre-purchase DLC with no Store page show the base game's artwork
+  and a resolved name instead of a blank row, and the window no longer closes
+  on an accidental backdrop click.
+- New **Tools** tab in the Add DLCs window installs SmokeAPI or CreamAPI into
+  a game folder for DLC that stay locked in-game: the original
+  `steam_api[64].dll` is backed up once as `steam_api[64]_o.dll`, switching
+  unlockers never overwrites that backup, and uninstalling restores the
+  original DLL. SmokeAPI is downloaded automatically; CreamAPI is loaded
+  from DLLs you place in Aether's local cache, and Aether says so plainly.
+- Removing a Lua (or a DLC depot) from an owned, installed game no longer
+  leaves Steam stuck in a "Missing decryption key" loop: Aether keeps the
+  removed depots' decryption keys and restores their local manifests so
+  Steam can finish reconfiguring and delete the DLC files. A corrupt
+  retired-keys store is quarantined instead of being overwritten.
+
+### Steam client updates: approved build, pinned update and downgrade
+
+- AetherDesk knows whether a Steam client update is approved for Aether: it
+  reads the local channel and build and compares them with the published
+  approved build, fail-closed when anything is unknown, cached for 15
+  minutes and degrading to "unknown" offline. The Steam panel shows the
+  local client build (`s…` for stable, `b…` for beta).
+- When a verified update is ready while updates are blocked, a pulsing green
+  dot marks the Aether tab; when the client runs ahead of the approved
+  Stable build, a red dot flags it instead.
+- One-click pinned sync replaces the unlock–launch–reblock dance: the Steam
+  card shows a single **Update** (or **Downgrade**) button when a verified
+  pinned build is ready; packages are downloaded from Valve, hash-verified
+  before anything is touched, applied through Steam's own bootstrapper with
+  a progress bar, and updates are locked again afterwards. Stable channel
+  only: the sync refuses to run on Beta (or when the channel cannot be
+  verified) instead of switching the installation to Stable itself, and
+  reports whether Steam was updated or downgraded. Its config backup lives
+  in the temporary work folder and is cleaned up on completion.
+- Blocking Steam updates now also disables the bootstrapper's self-update in
+  `steam.cfg`, so Steam cannot update itself around the block.
+- **Download games with updates on** no longer requires a valid Hubcap key:
+  the warning popup and the save-time validation are gone.
+
+### Store, sources and downloads
+
+- New opt-in **Add** button on Steam Store game pages (Settings → Show "Add"
+  button on Steam Store pages, off by default): adds the game to the library
+  through the top-priority source without opening AetherDesk, shows
+  Adding/Added state live, follows library removals, and never touches
+  Steam's internal windows.
+- Missing manifests are looked up on the free LuaTools mirror before Hubcap
+  generation is used — in Store downloads, version changes, manifest repair
+  and Workshop sync alike — so a sync no longer needs a Hubcap key, or
+  spends Hubcap quota, for manifests the mirror already has.
+- Store downloads run as tracked jobs: starting a second download for the
+  same game is refused, progress follows the real phase, and a download can
+  be cancelled before it commits — including while a DepotBox server build
+  is still running. Manual version edits and manifest repair run as the
+  same tracked, cancellable jobs and verify every pinned manifest before
+  committing, so a failed resolution leaves the installed Lua untouched.
+  Download and version modals show the live job phase with a Cancel button,
+  and reopening a modal during a running job shows its real progress.
+- A store install is refused before anything is written when a referenced
+  manifest is missing, and manifest/Lua publishing is verified before the
+  atomic swap, so a failed or interrupted install no longer leaves a Lua
+  pointing at missing manifests or half-deleted files. Restoring local
+  manifests verifies each file before it replaces anything and refuses an
+  invalid Steam folder.
+- The Store download modal marks which of Hubcap and LuaTools actually has
+  the game, checked when the modal opens (LuaTools only when signed in);
+  Store cards no longer probe availability for the whole page. Settings
+  shows the live LuaTools daily usage (`used/25`, with a star for
+  supporters), and source checks use the direct backend first with the
+  authenticated proxy as fallback.
+- DepotBox is hidden by default: enable **Show DepotBox source in Store** in
+  Settings to bring back the source and its API-key field. A saved key is
+  kept.
+- Store search handles mixed CJK + Latin titles, Steam hardware (Steam Deck,
+  Valve Index, controllers, docks) no longer appears in results, and an
+  app-details reply for a different game is rejected instead of being shown
+  under the requested one. Requests keep working when the system DNS is
+  blocked or sinkholed via a Cloudflare DNS-over-HTTPS fallback for the rest
+  of the session.
+- Store downloads fall through to the next LuaTools source and tolerate
+  transient DepotBox poll errors; Hubcap outages are reported as errors
+  instead of an empty result list.
+- The DepotBox API key is only sent to DepotBox itself: external download
+  links must be HTTPS and are fetched without credentials, and provider
+  package downloads are size-capped so a hostile or broken upstream cannot
+  exhaust memory.
+- A cancelled or interrupted Hubcap generation no longer leaves other
+  requests hanging or silently eats a unit of the daily quota: waiters are
+  woken with an error and the reserved unit is returned — but a generation
+  reserved before midnight EST no longer refunds quota into the new day,
+  and in-flight deduplication is scoped per API key. A corrupt Hubcap quota
+  file no longer silently resets the daily budget: it is preserved aside for
+  diagnosis and generation is refused until it is dealt with (a missing file
+  still starts at zero).
+- Workshop sync picks up a new subscription as soon as Steam records it,
+  instead of waiting for Steam to write it into the appworkshop file.
+- Manifest repair now says how many manifests it restored from the local
+  backup, instead of reporting that nothing needed repairing.
+
+### Library, versions and game updates
+
+- The broken **Auto** build-switching tab is gone for good: Change Version
+  opens the per-depot manual editor directly, and the unused Lua history
+  listing went with it.
+- The Manual Change Version editor now also marks Steam China, ARM and
+  low-violence depots with the reason AetherDLL skips them, and no longer
+  shows a permanent "Lua ready" banner when the rows are valid.
+- A version switch first restores the currently mounted depot manifests into
+  `depotcache`, so Steam can compute the update/downgrade delta locally;
+  missing source manifests are logged and never block the switch.
+- The Game Updates window lists every Lua game with its update state (On /
+  Blocked / No pins) and lets you search, filter and select exactly which
+  games to block or unblock, instead of applying to all of them at once;
+  rows show landscape header thumbnails with fallbacks.
+- Bulk local import isolates broken files: a malformed pin, a non-numeric
+  `.lua` name or a locked game is skipped and reported instead of aborting
+  the whole import, and the valid files still land.
+- The library count reads "X games" and the Refresh button is gone from the
+  toolbar (the library refreshes on its own); Repair Workshop stays.
+- Steam's new sharded AppInfo cache (`appcache/appinfo/*.vdf`, v30) is read
+  for depot host hints and Steam Cloud save rules, with the legacy
+  `appinfo.vdf` (v29) as fallback; corrupt or half-written buckets are
+  skipped instead of failing the scan. **Repair Cache** moves the sharded
+  v30 directory aside (and any stale v29 file with it) so Steam rebuilds
+  the cache on the next start, and ACF repair preserves CRLF line endings.
+
+### External tools, elevation and updates
+
+- Steamless and UCOnline2 are no longer bundled with AetherDesk. Each is
+  downloaded on first use, pinned to an exact version and verified by
+  SHA-256 before it is installed; an outdated or incomplete copy is offered
+  as an update or reinstall instead of being run.
+- Downloaded external tools are integrity-checked before every use (per-file
+  SHA-256 manifest; GitHub-only HTTPS downloads with published-digest
+  verification for the DLC unlocker), an interrupted tool install recovers
+  its previous version instead of deleting it, and an interrupted Steamless
+  executable swap is rolled back on the next run.
+- AetherDesk no longer asks for administrator rights on every launch.
+  Elevation is requested only for the operations that need it, such as
+  Windows Defender exclusions, and a permission error offers a **Restart as
+  Admin** action instead of dead-ending.
+- Desk and DLL update packages are verified against their published SHA-256
+  digest and the extracted binary's embedded version must match the release
+  tag before anything is installed; test-channel DLL builds can no longer
+  silently downgrade a newer installed or stable DLL, and releases now ship
+  `.sha256` sidecars.
+- Online (UCO2) state and preferences are updated under a file lock with
+  corrupt files quarantined instead of silently reset; enabling online on a
+  moved install backs up the original `steam_api` DLL at the new path
+  first; disabling with a missing recovery journal and an unknown game
+  folder refuses and keeps the state instead of stranding UCO2 files.
+  Online **Disable** stays clickable when the UCOnline2 bundle is missing,
+  verbose logging is off by default, and crack apply/remove and the
+  AetherOnline toggle run off the UI runtime so they no longer stall the
+  app.
+
+### Steam lifecycle and settings
+
+- Restarting Steam from AetherDesk asks Steam to close cleanly first and
+  only force-kills it if that times out, and the Desk window no longer
+  freezes while Steam exits. Steam started from AetherDesk is fully detached
+  from its process tree and Job Object, so Task Manager no longer groups
+  Steam (and its games) under AetherDesk.
+- Saving settings that need a Steam restart (Store Add button, library
+  banner) now asks first: confirm to save and restart Steam, or cancel and
+  keep editing; nothing is saved until you confirm.
+- The missing-Steam-path warning has a single action, **Go to Settings**: it
+  can no longer be dismissed with Later, Escape or a backdrop click and left
+  unresolved. The Save Settings button shows **Saving...** and stays
+  disabled while a save is in flight. An external edit to `settings.json`
+  made while AetherDesk is reading or saving can no longer be masked by the
+  in-memory settings cache.
+- LuaTools sign-in survives transient refresh failures (429/5xx keep the
+  stored session; only a real rejection signs out), and concurrent
+  refreshes are serialized so they cannot consume the same single-use
+  refresh token.
+
+### UI, achievements and diagnostics
+
+- Status messages are top-centre toast notifications instead of inline
+  banners scattered through the views and modals, so results and errors are
+  visible wherever the action was started.
+- Achievement icons load again for games whose artwork Steam moved to the
+  new CDN path: the modal tries the new locations first and falls back to
+  the legacy one. Float achievement stats are decoded as floats instead of
+  showing their raw bit pattern as a huge integer, and the achievements
+  list can no longer be overwritten by a stale load.
+- Appearance auto-save no longer persists unrelated unsaved Settings edits,
+  the spoof App ID field can be cleared and retyped, busy states cover the
+  online clean action, and a failed restore no longer leaves the Aether
+  view stuck updating. The persisted cover cache evicts its oldest entries
+  over the cap instead of the newest.
+- Log exports bundle sanitized diagnostics — a Lua summary without keys or
+  tokens, the managed games' ACFs, depotcache/backup indexes and a redacted
+  config snapshot — plus Steam's `cloud_log.txt`, so a shared `AetherLogs`
+  zip explains the on-disk state without leaking secrets.
+
 ## AetherDesk V1.6.0
 
 ### Achievements
@@ -408,6 +694,154 @@
 - Legacy compatibility dropped: Roaming/ProgramFiles and old-settings adoption,
   legacy wallpaper and `aether.ico` paths, `-aetheronline`/`-showonline` launch
   options, and the `dwmapi.dll` proxy bookkeeping in the DLL installer.
+
+## AetherDLL V1.1.0
+
+### Depot plans: realm, language and disabled DLC
+
+- Depot plans now also skip depots for another Steam realm (Steam China vs
+  global), low-violence builds and another CPU architecture (ARM vs
+  x86/x64), so they can no longer overwrite shared game files or bloat the
+  install.
+- Language depots follow the game's configured language from Steam's own
+  `localconfig.vdf` first, then the Steam client language or the Windows UI
+  language, falling back to English — instead of downloading every language
+  pack in the Lua.
+- Fixed: a DLC disabled in Steam's Properties → DLC could be
+  force-downloaded back (or block its own uninstall) when Aether repaired
+  the depot plan; disabled DLC depots are now read from `localconfig.vdf`
+  and left out of the plan, even on a fresh install plan.
+- A single malformed `setmanifestid` pin no longer unloads the whole
+  `.lua`: that pin is skipped with a log warning and the rest of the game
+  is kept. Editing only a manifest pin in a `.lua` no longer churns
+  package 0 or forces a licence refresh: hot-reloads prune only the IDs
+  that actually disappeared.
+- Manifests left in `Steam\config\depotcache` by other tools are published
+  into `Steam\depotcache` (after a format check) so Steam can actually use
+  them, and an already-authorized Valve manifest reply — owned/free games,
+  shared redistributables — is never overwritten. A restored manifest is
+  size-checked before it is published, so a torn copy can no longer leave
+  a truncated manifest that looks present.
+- When Steam asks for a manifest request code that is not available
+  locally, one is fetched from ManifestDeX before falling back to staging
+  the manifest itself, so fewer downloads need a Hubcap generation; a
+  download no longer briefly fails with a "no internet connection" error
+  while that lookup is still in flight.
+- The Hubcap quota gets the same midnight-rollover guard as Desk: a failed
+  generation reserved before midnight EST no longer refunds quota into the
+  new day. The proactive manifest worker can no longer deadlock shutdown,
+  and its retry queue tracks explicit queued/in-flight/backoff phases so a
+  depot is never fetched twice at once.
+
+### Library, licences and uninstall
+
+- Fixed package 0 seeding being blocked by an unrelated pending licence
+  refresh, which could leave Lua games missing from the library; on
+  accounts with no Steam licences, SteamUI no longer gets stuck on the
+  startup spinner — the licences-changed reload is only forced once package
+  0 actually carries entries.
+- Installed games no longer get stuck on a bogus "Update Required" when
+  Steam plans their depots before the Package 0 licence rebuild lands; the
+  stored depot config is kept until the rebuild completes. Update checks
+  requested during the rebuild are deferred and run once it lands instead
+  of reporting a false up-to-date, and if the rebuild retry budget runs
+  out the deferral is released instead of blocking depot plans
+  indefinitely.
+- Uninstalling an Aether-managed game in Steam now cleans up its leftover
+  folder automatically — crack/online files Steam leaves behind included —
+  while refusing to touch a folder another installed game still uses or one
+  whose manifest is only being rewritten.
+- Retired depot keys are retained and served for Steam teardown, so
+  removing a Lua or DLC depot from an owned, installed game no longer
+  leaves Steam stuck in a "Missing decryption key" loop.
+- If AetherDesk was moved, its empty data folder is no longer recreated at
+  the old location: the stale pointer disables Desk backups and
+  configuration for that session, and Steam startup warns with the steps to
+  reconnect it. Startup warnings never stack — only the most severe one is
+  shown (Steam beta, moved folder, then inactive Hubcap key).
+- The Steam beta's extended ownership struct is no longer treated as a
+  layout mismatch: both the stable and beta shapes are accepted, so
+  ownership handling keeps working instead of degrading.
+
+### Presence, spoofing and online
+
+- With a foreign spoof (UCO2/OFME) active, Spacewar stays the topmost
+  played game even when a helper tool registers the real app after launch,
+  and game invites sent from the overlay during a spoofed session are
+  rewritten to Spacewar (480), so friends can actually join the lobby.
+  Presence clears when the topmost game stops being a managed spoof instead
+  of lingering on the previous game.
+- Fixed the `BuildSpawnEnvBlock`/`SpawnProcess` hook signatures, so the
+  Steam overlay stays bound to the real game (title, icons, achievements)
+  during spoofed sessions. The Spacewar language sync finds the
+  appmanifests in any Steam library and replaces the language value itself
+  instead of corrupting the ACF around it.
+- A failed pre-entry payload injection no longer blocks the PipeWatch
+  fallback, the IPC bus can arm on a retry after a partial first pass, and
+  donor achievement replies drop their CRC with the progress and are
+  validated before being stored, so a held reply cannot be delivered
+  twice. Remote DLL injection no longer frees the path buffer while the
+  target may still be reading it after a timeout, and a child process that
+  cannot be resumed after injection is terminated and reported instead of
+  being left frozen.
+- The opt-in Steam Store **Add** button bridge attaches only to Store page
+  targets, remounts on navigation, and syncs its state on Lua removal.
+
+### Achievements
+
+- Achievement schemas are prefetched for every managed app in the library,
+  not only the installed ones, on one paced queue with a single retry pass
+  — so the overlay and unlocks work on first launch even after a full
+  cache wipe. Adding a Lua mid-session also queues its schema prefetch,
+  without a Steam restart.
+- On a clean Steam install or after wiping `appcache\stats`, transcribed
+  achievement schemas create the missing stats and backup folders instead
+  of failing to write. The backup's never-regress guard counts only real
+  achievement buckets, so a numeric counter stat can no longer block the
+  backup from updating.
+- AetherDLL triggers the headless cloud backup when a managed game exits,
+  if auto-sync on exit is enabled.
+
+### Diagnostics and hardening
+
+- Hook runtime telemetry: `status.json` reports per-hook
+  call/effective/anomaly counters and the loaded DLL's real build time
+  (read from the module's PE header), and ABI canaries log a warning when a
+  hooked function stops matching the expected signature.
+- Hardening across the DLL: logger shutdown can no longer race concurrent
+  emitters, a failed worker start is reported instead of thrown into
+  Steam, packet rewrites are bounds-checked against their scratch buffers,
+  and a depot-plan refill that cannot fit clears the plan instead of
+  leaving truncated rows for Steam to read.
+
+### Internal (no behaviour change)
+
+- The cross-process file locks, corrupt-file quarantine and atomic writers
+  shared by AetherDesk and AetherDLL (Hubcap quota, retired depot keys,
+  manifests) now have one implementation per half instead of a copy per
+  store, with per-process staging names.
+- Dead code removed: the unused `DeskError` enum and `ManifestSource`
+  trait, redundant `write_atomic` wrappers, write-only eticket counters,
+  the old Backup placeholder UI, build-pin helpers left over from Auto
+  versioning, and the unused `roxmltree` dependency — about 900 lines net
+  in the first cleanup wave alone.
+- Presence-session injection identity split from the spoofed real AppID;
+  manual join unrolling replaced with `JoinSet`; test-only helpers gated.
+
+### Build, quality, docs and tooling
+
+- Frontend dependencies updated (cross-spawn, minimatch override past the
+  patched release, serde_json, pin-project-lite) and vendor chunks split to
+  keep bundles under 500 kB.
+- Internal contracts documented: retired depot keys teardown, ManifestDeX
+  MRC and LuaTools Workshop flow, Cloud Saves architecture and smart sync,
+  Steam update advisory flow, achievement prefetch, save-path priority.
+  Ludusavi and rclone added to credits and licences.
+- New internal tool to prepare the approved-build URL manifest
+  (`steam_update.json` policy) for Steam client update/downgrade.
+- The Google Drive OAuth client for local builds is loaded from a
+  gitignored `.env` file by the build script instead of being hardcoded.
+- Clippy/lint cleanups in tests and on the phase-0 hardening fixes.
 
 ## AetherDLL V1.0.3
 
