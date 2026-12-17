@@ -8,6 +8,8 @@ const STEAM_CFG_FILE_NAME: &str = "steam.cfg";
 const TEMP_FILE_SUFFIX: &str = ".aether-tmp";
 const UPDATE_BLOCK_KEY: &str = "BootStrapperInhibitAll";
 const BLOCKED_VALUE: &str = "Enable";
+const FORCE_SELF_UPDATE_KEY: &str = "BootStrapperForceSelfUpdate";
+const FORCE_SELF_UPDATE_DISABLED: &str = "Disable";
 
 /// Owns every read/write/delete operation related to Steam's update guard config.
 ///
@@ -133,8 +135,11 @@ impl SteamUpdateGuard {
     }
 
     fn upsert_update_directive(&self, content: &str) -> String {
-        let directive = self.render_directive().trim_end().to_string();
-        let mut found = false;
+        let inhibit_directive = format!("{}={}", UPDATE_BLOCK_KEY, BLOCKED_VALUE);
+        let self_update_directive =
+            format!("{}={}", FORCE_SELF_UPDATE_KEY, FORCE_SELF_UPDATE_DISABLED);
+        let mut found_inhibit = false;
+        let mut found_self_update = false;
 
         let mut lines: Vec<String> = content
             .lines()
@@ -144,28 +149,31 @@ impl SteamUpdateGuard {
                 };
 
                 if key.eq_ignore_ascii_case(UPDATE_BLOCK_KEY) {
-                    found = true;
-                    directive.clone()
+                    found_inhibit = true;
+                    inhibit_directive.clone()
+                } else if key.eq_ignore_ascii_case(FORCE_SELF_UPDATE_KEY) {
+                    found_self_update = true;
+                    self_update_directive.clone()
                 } else {
                     line.to_string()
                 }
             })
             .collect();
 
-        if !found {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push(directive);
+        let missing_any = !found_inhibit || !found_self_update;
+        if missing_any && !lines.is_empty() {
+            lines.push(String::new());
+        }
+        if !found_inhibit {
+            lines.push(inhibit_directive);
+        }
+        if !found_self_update {
+            lines.push(self_update_directive);
         }
 
         let mut output = lines.join("\n");
         output.push('\n');
         output
-    }
-
-    fn render_directive(&self) -> String {
-        format!("{}={}\n", UPDATE_BLOCK_KEY, BLOCKED_VALUE)
     }
 
     fn parse_key_value(line: &str) -> Option<(&str, &str)> {
@@ -231,6 +239,7 @@ mod tests {
 
         let content = fs::read_to_string(dir.path().join("steam.cfg")).expect("read steam.cfg");
         assert!(content.contains("BootStrapperInhibitAll=Enable"));
+        assert!(content.contains("BootStrapperForceSelfUpdate=Disable"));
         assert!(guard.is_blocked().expect("read state"));
     }
 
@@ -240,7 +249,7 @@ mod tests {
         let cfg = dir.path().join("steam.cfg");
         fs::write(
             &cfg,
-            "# my comment\nOtherKey=1\nbootstrapperinhibitall=Enable\n",
+            "# my comment\nOtherKey=1\nbootstrapperinhibitall=Enable\nbootstrapperforceselfupdate=Enable\n",
         )
         .expect("seed steam.cfg");
 
@@ -249,10 +258,17 @@ mod tests {
         let content = fs::read_to_string(&cfg).expect("read steam.cfg");
         assert!(content.contains("# my comment"));
         assert!(content.contains("OtherKey=1"));
-        // The key is matched case-insensitively and normalised, so a stale
-        // spelling can never survive beside the directive Aether writes.
-        assert_eq!(content.matches("=Enable").count(), 1);
+        // Keys are matched case-insensitively and normalised, so stale
+        // spellings can never survive beside the directives Aether writes.
+        assert_eq!(content.matches("BootStrapperInhibitAll=Enable").count(), 1);
+        assert_eq!(
+            content
+                .matches("BootStrapperForceSelfUpdate=Disable")
+                .count(),
+            1
+        );
         assert!(!content.contains("bootstrapperinhibitall=Enable"));
+        assert!(!content.contains("bootstrapperforceselfupdate=Enable"));
     }
 
     #[test]
