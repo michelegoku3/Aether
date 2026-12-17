@@ -726,6 +726,8 @@ mod tests {
             machine_name: Some("DESKTOP-A".to_string()),
             file_count: Some(2),
             total_bytes: Some(11),
+            game_name: Some("Portal 2".to_string()),
+            has_aether_artifacts: true,
         }
     }
 

@@ -83,6 +83,10 @@ pub struct SaveMachineMeta {
     pub file_count: Option<u64>,
     #[serde(default)]
     pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub game_name: Option<String>,
+    #[serde(default)]
+    pub has_aether_artifacts: bool,
 }
 
 /// Local machine paths and active Steam account used to synthesize redirects
@@ -161,6 +165,10 @@ pub struct RemoteAppStatus {
     pub remote_file_count: Option<u64>,
     pub remote_total_bytes: Option<u64>,
     pub remote_sha256: Option<String>,
+    #[serde(default)]
+    pub remote_game_name: Option<String>,
+    #[serde(default)]
+    pub has_remote_artifacts: bool,
 }
 
 /// Pure 3-way smart sync decision for a single game.

@@ -287,6 +287,8 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     machine_name: Some(machine_name.clone()),
                     file_count: Some(local_file_count),
                     total_bytes: Some(local_total_bytes),
+                    game_name: Some(game_name.clone()),
+                    has_aether_artifacts: true,
                 };
 
                 if !local_unchanged {

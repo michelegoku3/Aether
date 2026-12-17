@@ -215,6 +215,8 @@ function formatRemoteMetaSubtitle(remote: RemoteAppStatus): string | null {
   parts.push(formatRelativeTime(remote.remoteUpdatedAt));
   if (typeof remote.remoteTotalBytes === 'number' && Number.isFinite(remote.remoteTotalBytes)) {
     parts.push(formatKilobytes(remote.remoteTotalBytes));
+  } else if (remote.hasRemoteArtifacts) {
+    parts.push('Lua / Manifests');
   }
   return parts.join(' · ');
 }
@@ -786,13 +788,40 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
   const safetyRetention = settings?.cloud_safety_retention ?? 5;
   const anySyncBusy = syncingAll || cloud.busy;
   const activeTransfer = transferProgress ?? cloud.progress;
-  const needsInitialSync = useMemo(() => {
-    if (!toolsReady || games.length === 0 || anySyncBusy) return false;
-    if (cloudReady) {
-      return games.every((g) => g.lastSyncedAt === null);
+  const allGames = useMemo<BackupGameEntry[]>(() => {
+    const localIds = new Set(games.map((g) => g.appId));
+    const remoteOnly: BackupGameEntry[] = [];
+    for (const remote of Object.values(cloud.remoteStatusByApp)) {
+      if (localIds.has(remote.appId)) continue;
+      if (!remote.remoteSha256 && !remote.hasRemoteArtifacts && remote.status !== 'cloudNewer') continue;
+      remoteOnly.push({
+        appId: remote.appId,
+        name: remote.remoteGameName?.trim() || `App ${remote.appId}`,
+        saveSource: 'none',
+        resolvedPaths: [],
+        customSavePaths: [],
+        ludusaviGameName: remote.remoteGameName ?? null,
+        lastSyncedAt: null,
+        lastDirection: null,
+        pendingConflict: null,
+        hasLocalLua: false,
+        hasLocalAchievements: false,
+        localBackupBytes: null,
+        localBackupUpdatedAt: null,
+        imageUrl: null,
+        excluded: false,
+      });
     }
-    return games.every((g) => g.lastSyncedAt === null && !g.localBackupUpdatedAt);
-  }, [toolsReady, games, anySyncBusy, cloudReady]);
+    return remoteOnly.length > 0 ? [...games, ...remoteOnly] : games;
+  }, [games, cloud.remoteStatusByApp]);
+
+  const needsInitialSync = useMemo(() => {
+    if (!toolsReady || allGames.length === 0 || anySyncBusy) return false;
+    if (cloudReady) {
+      return allGames.every((g) => g.lastSyncedAt === null);
+    }
+    return allGames.every((g) => g.lastSyncedAt === null && !g.localBackupUpdatedAt);
+  }, [toolsReady, allGames, anySyncBusy, cloudReady]);
 
   useEffect(() => {
     if (!cloudReady || autoCheckedCloudRef.current) return;
@@ -822,13 +851,16 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
 
   const providerDisabledTitle = !configuredProvider ? 'Connect a cloud provider in Setup first' : undefined;
 
-  const conflictCount = useMemo(() => games.filter((g) => g.pendingConflict !== null).length, [games]);
+  const conflictCount = useMemo(() => allGames.filter((g) => g.pendingConflict !== null).length, [allGames]);
 
-  const totalLocalBackupBytes = useMemo(() => games.reduce((sum, g) => sum + (g.localBackupBytes ?? 0), 0), [games]);
+  const totalLocalBackupBytes = useMemo(
+    () => allGames.reduce((sum, g) => sum + (g.localBackupBytes ?? 0), 0),
+    [allGames]
+  );
 
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = games.filter((g) => {
+    const list = allGames.filter((g) => {
       if (gamesFilter === 'withSaves' && g.saveSource === 'none') return false;
       if (gamesFilter === 'noSaves' && g.saveSource !== 'none') return false;
       if (gamesFilter === 'conflicts' && !g.pendingConflict) return false;
@@ -848,12 +880,12 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
       if (rankDiff !== 0) return rankDiff;
       return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.appId - b.appId;
     });
-  }, [games, gamesFilter, searchQuery, cloud.remoteStatusByApp]);
+  }, [allGames, gamesFilter, searchQuery, cloud.remoteStatusByApp]);
 
   const conflictGameName = useMemo(() => {
     if (!cloud.conflict) return undefined;
-    return games.find((g) => g.appId === cloud.conflict?.appId)?.name;
-  }, [cloud.conflict, games]);
+    return allGames.find((g) => g.appId === cloud.conflict?.appId)?.name;
+  }, [cloud.conflict, allGames]);
 
   return (
     <div className="settings-view backup-view">
@@ -1038,7 +1070,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               {filteredGames.length === 0 ? (
                 <div className="dlc-modal-center dlc-list-empty">
                   <p className="dlc-modal-muted">
-                    {games.length === 0
+                    {allGames.length === 0
                       ? 'No managed games found in Steam yet.'
                       : 'No games match the current search or filter.'}
                   </p>
@@ -1046,8 +1078,11 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
               ) : (
                 <div className="dlc-list backup-games-list">
                   {filteredGames.map((entry) => {
-                    const badge = saveSourceMeta(entry.saveSource);
                     const remoteStatus = cloud.remoteStatusByApp[entry.appId];
+                    const isCloudOnly = !entry.hasLocalLua && Boolean(remoteStatus);
+                    const badge = isCloudOnly
+                      ? { label: 'Cloud only', className: 'backup-source-badge backup-source-badge--steam' }
+                      : saveSourceMeta(entry.saveSource);
                     const effectiveStatus: CloudSyncStatus = entry.pendingConflict
                       ? 'conflict'
                       : (remoteStatus?.status ?? 'unknown');

@@ -617,4 +617,54 @@ describe('BackupView', () => {
     await waitFor(() => expect(cancelSyncSpy).toHaveBeenCalledOnce());
     expect(toastSpy).toHaveBeenCalledWith('Cloud sync cancelled.', 'info', expect.anything());
   });
+
+  it('surfaces cloud-only games on a clean PC and restores them on click', async () => {
+    vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue(makeStatus(true, 'drive'));
+    vi.spyOn(cloudApi, 'cloudListBackupGames').mockResolvedValue([]);
+    vi.spyOn(cloudApi, 'cloudFetchRemoteStatus').mockResolvedValue([
+      {
+        appId: 1091500,
+        status: 'cloudNewer',
+        remoteUpdatedAt: 1700000400,
+        remoteMachineName: 'DESKTOP-MAIN',
+        remoteMachineId: 'pc-a',
+        remoteFileCount: null,
+        remoteTotalBytes: null,
+        remoteSha256: null,
+        remoteGameName: 'Cyberpunk 2077',
+        hasRemoteArtifacts: true,
+      },
+    ]);
+    const smartSyncSpy = vi.spyOn(cloudApi, 'cloudSmartSyncGame').mockResolvedValue({
+      appId: 1091500,
+      phase: 'synced',
+      direction: 'restore',
+      conflict: null,
+      syncedAt: 1700000500,
+      message: 'Restored Aether data.',
+      savesSynced: false,
+      artifactsSynced: true,
+      saveSource: 'none',
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'get_settings') return makeSettings({ cloud_provider: 'drive', cloud_saves_enabled: true });
+      return undefined;
+    });
+
+    render(<BackupView />);
+
+    expect(await screen.findByText('Cyberpunk 2077')).toBeTruthy();
+    const row = screen.getByText('Cyberpunk 2077').closest('.dlc-row') as HTMLElement;
+    expect(within(row).getByText('Cloud only')).toBeTruthy();
+    expect(within(row).getByText(/Lua \/ Manifests/)).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Restore ↓' }));
+
+    await waitFor(() => {
+      expect(smartSyncSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appId: 1091500,
+        })
+      );
+    });
+  });
 });

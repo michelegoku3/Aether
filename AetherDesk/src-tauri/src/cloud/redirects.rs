@@ -146,6 +146,8 @@ mod tests {
             machine_name: None,
             file_count: None,
             total_bytes: None,
+            game_name: Some("Portal 2".to_string()),
+            has_aether_artifacts: false,
         }
     }
 

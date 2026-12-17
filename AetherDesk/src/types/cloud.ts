@@ -15,6 +15,8 @@ export interface RemoteAppStatus {
   remoteFileCount: number | null;
   remoteTotalBytes: number | null;
   remoteSha256: string | null;
+  remoteGameName?: string | null;
+  hasRemoteArtifacts?: boolean;
 }
 
 export type CloudConflictResolution = 'keepLocal' | 'useRemote';
