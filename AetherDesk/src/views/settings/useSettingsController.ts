@@ -42,8 +42,6 @@ export function useSettingsController(params: Params) {
   const [resetBusy, setResetBusy] = useState(false);
   const [steamRestartPromptOpen, setSteamRestartPromptOpen] = useState(false);
   const [steamRestartBusy, setSteamRestartBusy] = useState(false);
-  const steamRestartPendingRef = useRef(false);
-  const pendingSavedToastRef = useRef<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const saveInFlightRef = useRef(false);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
@@ -199,186 +197,191 @@ export function useSettingsController(params: Params) {
     return () => window.removeEventListener('focus', onWindowFocus);
   }, [reloadSteamAccounts]);
 
-  const save = useCallback(async (): Promise<boolean> => {
-    if (saveInFlightRef.current) return false;
-    saveInFlightRef.current = true;
-    setIsSaving(true);
-    const finishSave = (succeeded: boolean): boolean => {
-      saveInFlightRef.current = false;
-      setIsSaving(false);
-      return succeeded;
-    };
-    if (form.libraryBannerEnabled) {
-      const { ids, invalid } = parseAppIdList(form.libraryBannerAppIds);
-      if (invalid.length > 0) {
-        showStatus(`Invalid App ID: ${invalid.map((token) => `"${token}"`).join(', ')}`, 'error');
-        return finishSave(false);
-      }
-      if (ids.length === 0) {
-        showStatus('Add at least one App ID for the library banner.', 'error');
-        return finishSave(false);
-      }
-      if (!isValidSteamId64(form.libraryBannerSteamId)) {
-        showStatus('Select the owner account for the library banner.', 'error');
-        return finishSave(false);
-      }
-    }
-    let apiKeyWarning = '';
-    let hubcapKeyValid = false;
-    if (form.apiKey.trim()) {
-      showStatus('Validating API key...', 'info', { persist: true });
-      try {
-        hubcapKeyValid = Boolean(await invoke('validate_hubcap_key', { apiKey: form.apiKey.trim() }));
-        if (!hubcapKeyValid) {
-          apiKeyWarning =
-            'The Hubcap API key is not active (expired, revoked or invalid); it was kept so you can replace it.';
+  const executeSave = useCallback(
+    async (allowSteamRestart: boolean): Promise<boolean> => {
+      if (saveInFlightRef.current) return false;
+      saveInFlightRef.current = true;
+      setIsSaving(true);
+      const finishSave = (succeeded: boolean): boolean => {
+        saveInFlightRef.current = false;
+        setIsSaving(false);
+        return succeeded;
+      };
+      if (form.libraryBannerEnabled) {
+        const { ids, invalid } = parseAppIdList(form.libraryBannerAppIds);
+        if (invalid.length > 0) {
+          showStatus(`Invalid App ID: ${invalid.map((token) => `"${token}"`).join(', ')}`, 'error');
+          return finishSave(false);
         }
-      } catch (err) {
-        apiKeyWarning = `Hubcap API key could not be validated (${toErrorMessage(err)}); the rest of your settings were saved anyway.`;
+        if (ids.length === 0) {
+          showStatus('Add at least one App ID for the library banner.', 'error');
+          return finishSave(false);
+        }
+        if (!isValidSteamId64(form.libraryBannerSteamId)) {
+          showStatus('Select the owner account for the library banner.', 'error');
+          return finishSave(false);
+        }
       }
-    }
-    if (form.downloadGamesWithUpdatesOn && !hubcapKeyValid) {
-      setField('downloadGamesWithUpdatesOn', false);
-      setShowHubcapWarning(true);
-      return finishSave(false);
-    }
-    try {
-      if (!(await checkSteamPath(form.steamPath)).valid) {
-        params.onMissingSteamPath();
-        return finishSave(false);
-      }
-    } catch {
-      /* let the repository surface the real save error */
-    }
-    try {
-      showStatus('Saving settings...', 'info', { persist: true });
-      if (form.customCssEnabled || form.personalWallpaperEnabled) {
+      let apiKeyWarning = '';
+      let hubcapKeyValid = false;
+      if (form.apiKey.trim()) {
+        showStatus('Validating API key...', 'info', { persist: true });
         try {
-          await invoke('ensure_custom_css');
-        } catch {
-          /* best effort */
+          hubcapKeyValid = Boolean(await invoke('validate_hubcap_key', { apiKey: form.apiKey.trim() }));
+          if (!hubcapKeyValid) {
+            apiKeyWarning =
+              'The Hubcap API key is not active (expired, revoked or invalid); it was kept so you can replace it.';
+          }
+        } catch (err) {
+          apiKeyWarning = `Hubcap API key could not be validated (${toErrorMessage(err)}); the rest of your settings were saved anyway.`;
         }
+      }
+      if (form.downloadGamesWithUpdatesOn && !hubcapKeyValid) {
+        setField('downloadGamesWithUpdatesOn', false);
+        setShowHubcapWarning(true);
+        return finishSave(false);
+      }
+      try {
+        if (!(await checkSteamPath(form.steamPath)).valid) {
+          params.onMissingSteamPath();
+          return finishSave(false);
+        }
+      } catch {
+        /* let the repository surface the real save error */
       }
       const settings = model.getLocalSettings();
-      const hadDevtools = model.rawSettings.enable_webview_devtools;
-      const hadIconEnabled = model.rawSettings.custom_icon_enabled;
-      const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
-      const hadStoreAddButton = Boolean(model.rawSettings.steam_store_add_button);
-      const hadLibraryBannerEnabled = Boolean(model.rawSettings.library_banner_enabled);
-      const hadLibraryBannerAppIds = JSON.stringify(model.rawSettings.library_banner_appids ?? []);
-      const hadLibraryBannerSteamId = model.rawSettings.library_banner_steamid ?? '';
-      const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
-      applySettings(saved);
-      // Flipping the test channel changes which releases count, so the dots in
-      // the AETHER panel are stale until the backend looks again.
-      recheckTestChannel(saved.enable_test_updates, hadTestUpdates);
-      // Switches stored outside `settings.json` only reach their command on
-      // Save: that is what makes them part of the unsaved-changes guard.
-      if (presenceDefaultShowOnline !== presenceSavedRef.current) {
-        // IPC key `showOnline` (Rust `show_online` → lowerCamelCase), NOT the
-        // TOML value, which stays "showonline": see docs/shared_contracts.md §7.
-        const args: SetPresenceDefaultModeArgs = { showOnline: presenceDefaultShowOnline };
-        await invoke('set_presence_default_mode', args);
-        presenceSavedRef.current = presenceDefaultShowOnline;
-      }
-      if (manifestRestoreOnStartup !== manifestRestoreSavedRef.current) {
-        await invoke('set_manifest_restore_enabled', { enabled: manifestRestoreOnStartup });
-        manifestRestoreSavedRef.current = manifestRestoreOnStartup;
-      }
-      if (saved.custom_icon_enabled !== hadIconEnabled) {
-        try {
-          await invoke('apply_window_icon');
-        } catch (err) {
-          console.warn('[settings] failed to apply the window icon:', err);
-        }
-      }
-      const wasCorrupt = settingsCorrupt;
-      setSettingsCorrupt(false);
-      // Devtools follow the saved setting and only change on Save (never on
-      // toggle): opening right after persisting satisfies the backend gate,
-      // and closing needs no gate at all.
-      let devtoolsNote = '';
-      if (saved.enable_webview_devtools && !hadDevtools) {
-        try {
-          await invoke('open_webview_devtools');
-        } catch (err) {
-          devtoolsNote = ` (devtools did not open: ${toErrorMessage(err)})`;
-        }
-      } else if (!saved.enable_webview_devtools && hadDevtools) {
-        try {
-          await invoke('close_webview_devtools');
-        } catch {
-          // Already closed or window gone: nothing to do.
-        }
-      }
-      const savedToastText = wasCorrupt
-        ? `Settings recovered and saved successfully!${devtoolsNote}`
-        : apiKeyWarning || `Settings saved successfully!${devtoolsNote}`;
-      const savedToastKind = apiKeyWarning || devtoolsNote ? 'error' : 'success';
-      const storeAddButtonChanged = Boolean(saved.steam_store_add_button) !== hadStoreAddButton;
+      const storeAddButtonChanged =
+        Boolean(settings.steam_store_add_button) !== Boolean(model.rawSettings.steam_store_add_button);
       const libraryBannerChanged =
-        Boolean(saved.library_banner_enabled) !== hadLibraryBannerEnabled ||
-        (Boolean(saved.library_banner_enabled) &&
-          (JSON.stringify(saved.library_banner_appids ?? []) !== hadLibraryBannerAppIds ||
-            (saved.library_banner_steamid ?? '') !== hadLibraryBannerSteamId));
-      let willPromptSteamRestart = false;
-      if (storeAddButtonChanged || libraryBannerChanged || steamRestartPendingRef.current) {
+        Boolean(settings.library_banner_enabled) !== Boolean(model.rawSettings.library_banner_enabled) ||
+        (Boolean(settings.library_banner_enabled) &&
+          (JSON.stringify(settings.library_banner_appids ?? []) !==
+            JSON.stringify(model.rawSettings.library_banner_appids ?? []) ||
+            (settings.library_banner_steamid ?? '') !== (model.rawSettings.library_banner_steamid ?? '')));
+      if (!allowSteamRestart && (storeAddButtonChanged || libraryBannerChanged)) {
         try {
           const running = await invoke<boolean>('probe_steam_running');
           if (running) {
-            steamRestartPendingRef.current = true;
-            willPromptSteamRestart = true;
-          } else {
-            steamRestartPendingRef.current = false;
+            setSteamRestartPromptOpen(true);
+            return finishSave(false);
           }
         } catch {
           /* best effort */
         }
       }
-      if (willPromptSteamRestart && savedToastKind === 'success') {
-        pendingSavedToastRef.current = savedToastText;
-      } else {
-        pendingSavedToastRef.current = null;
-        showStatus(savedToastText, savedToastKind);
+      try {
+        showStatus('Saving settings...', 'info', { persist: true });
+        if (form.customCssEnabled || form.personalWallpaperEnabled) {
+          try {
+            await invoke('ensure_custom_css');
+          } catch {
+            /* best effort */
+          }
+        }
+        const hadDevtools = model.rawSettings.enable_webview_devtools;
+        const hadIconEnabled = model.rawSettings.custom_icon_enabled;
+        const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
+        const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
+        applySettings(saved);
+        // Flipping the test channel changes which releases count, so the dots in
+        // the AETHER panel are stale until the backend looks again.
+        recheckTestChannel(saved.enable_test_updates, hadTestUpdates);
+        // Switches stored outside `settings.json` only reach their command on
+        // Save: that is what makes them part of the unsaved-changes guard.
+        if (presenceDefaultShowOnline !== presenceSavedRef.current) {
+          // IPC key `showOnline` (Rust `show_online` → lowerCamelCase), NOT the
+          // TOML value, which stays "showonline": see docs/shared_contracts.md §7.
+          const args: SetPresenceDefaultModeArgs = { showOnline: presenceDefaultShowOnline };
+          await invoke('set_presence_default_mode', args);
+          presenceSavedRef.current = presenceDefaultShowOnline;
+        }
+        if (manifestRestoreOnStartup !== manifestRestoreSavedRef.current) {
+          await invoke('set_manifest_restore_enabled', { enabled: manifestRestoreOnStartup });
+          manifestRestoreSavedRef.current = manifestRestoreOnStartup;
+        }
+        if (saved.custom_icon_enabled !== hadIconEnabled) {
+          try {
+            await invoke('apply_window_icon');
+          } catch (err) {
+            console.warn('[settings] failed to apply the window icon:', err);
+          }
+        }
+        const wasCorrupt = settingsCorrupt;
+        setSettingsCorrupt(false);
+        // Devtools follow the saved setting and only change on Save (never on
+        // toggle): opening right after persisting satisfies the backend gate,
+        // and closing needs no gate at all.
+        let devtoolsNote = '';
+        if (saved.enable_webview_devtools && !hadDevtools) {
+          try {
+            await invoke('open_webview_devtools');
+          } catch (err) {
+            devtoolsNote = ` (devtools did not open: ${toErrorMessage(err)})`;
+          }
+        } else if (!saved.enable_webview_devtools && hadDevtools) {
+          try {
+            await invoke('close_webview_devtools');
+          } catch {
+            // Already closed or window gone: nothing to do.
+          }
+        }
+        if (allowSteamRestart) {
+          try {
+            const message = await invoke<string>('restart_steam');
+            showStatus(
+              apiKeyWarning || devtoolsNote ? `${apiKeyWarning}${devtoolsNote}` : message || 'Steam restarted.',
+              apiKeyWarning || devtoolsNote ? 'error' : 'success'
+            );
+          } catch (err) {
+            showStatus(`Settings saved, but failed to restart Steam: ${toErrorMessage(err)}`, 'error');
+          }
+        } else {
+          showStatus(
+            wasCorrupt
+              ? `Settings recovered and saved successfully!${devtoolsNote}`
+              : apiKeyWarning || `Settings saved successfully!${devtoolsNote}`,
+            apiKeyWarning || devtoolsNote ? 'error' : 'success'
+          );
+        }
+        // The inline message above is the feedback for a rejected key; the quiet
+        // refresh keeps the "Expired" badge without a second modal on top of it.
+        await params.onRefreshUsage(form.apiKey, undefined, {
+          quiet: Boolean(form.apiKey.trim()) && !hubcapKeyValid,
+        });
+        await params.onRefreshCustomCss();
+        await appearance.reload();
+        // The Steam path may have changed: the picker must not keep stale names.
+        void reloadSteamAccounts();
+        return finishSave(true);
+      } catch (err) {
+        if (needsHubcapKey(err)) {
+          setField('downloadGamesWithUpdatesOn', false);
+          setShowHubcapWarning(true);
+        }
+        // The wrapped status text below no longer starts with the code, so the
+        // conflict flag is raised here on the raw error instead of in showStatus.
+        if (isSettingsConflict(err)) setSettingsConflict(true);
+        showStatus(`Error during save: ${toErrorMessage(err)}`, 'error');
+        return finishSave(false);
       }
-      // The inline message above is the feedback for a rejected key; the quiet
-      // refresh keeps the "Expired" badge without a second modal on top of it.
-      await params.onRefreshUsage(form.apiKey, undefined, {
-        quiet: Boolean(form.apiKey.trim()) && !hubcapKeyValid,
-      });
-      await params.onRefreshCustomCss();
-      await appearance.reload();
-      // The Steam path may have changed: the picker must not keep stale names.
-      void reloadSteamAccounts();
-      if (willPromptSteamRestart) {
-        setSteamRestartPromptOpen(true);
-      }
-      return finishSave(true);
-    } catch (err) {
-      if (needsHubcapKey(err)) {
-        setField('downloadGamesWithUpdatesOn', false);
-        setShowHubcapWarning(true);
-      }
-      // The wrapped status text below no longer starts with the code, so the
-      // conflict flag is raised here on the raw error instead of in showStatus.
-      if (isSettingsConflict(err)) setSettingsConflict(true);
-      showStatus(`Error during save: ${toErrorMessage(err)}`, 'error');
-      return finishSave(false);
-    }
-  }, [
-    appearance,
-    applySettings,
-    form,
-    manifestRestoreOnStartup,
-    model,
-    params,
-    presenceDefaultShowOnline,
-    recheckTestChannel,
-    reloadSteamAccounts,
-    setField,
-    settingsCorrupt,
-    showStatus,
-  ]);
+    },
+    [
+      appearance,
+      applySettings,
+      form,
+      manifestRestoreOnStartup,
+      model,
+      params,
+      presenceDefaultShowOnline,
+      recheckTestChannel,
+      reloadSteamAccounts,
+      setField,
+      settingsCorrupt,
+      showStatus,
+    ]
+  );
+
+  const save = useCallback((): Promise<boolean> => executeSave(false), [executeSave]);
 
   const discard = useCallback(() => {
     const baseline = model.rawSettings;
@@ -483,28 +486,17 @@ export function useSettingsController(params: Params) {
   }, [reset]);
 
   const cancelSteamRestart = useCallback(() => {
-    if (steamRestartBusy) return;
-    setSteamRestartPromptOpen(false);
-    const pendingToast = pendingSavedToastRef.current;
-    pendingSavedToastRef.current = null;
-    if (pendingToast) {
-      showStatus(pendingToast, 'success');
-    }
-  }, [showStatus, steamRestartBusy]);
+    if (!steamRestartBusy) setSteamRestartPromptOpen(false);
+  }, [steamRestartBusy]);
   const confirmSteamRestart = useCallback(async () => {
     setSteamRestartBusy(true);
-    pendingSavedToastRef.current = null;
     try {
-      const message = await invoke<string>('restart_steam');
-      steamRestartPendingRef.current = false;
-      showStatus(message || 'Steam restarted.', 'success');
-    } catch (err) {
-      showStatus(`Failed to restart Steam: ${toErrorMessage(err)}`, 'error');
+      await executeSave(true);
     } finally {
       setSteamRestartBusy(false);
       setSteamRestartPromptOpen(false);
     }
-  }, [showStatus]);
+  }, [executeSave]);
 
   return {
     form,

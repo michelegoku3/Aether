@@ -13,7 +13,7 @@ describe('SteamRestartPromptModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart Steam' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
@@ -21,8 +21,8 @@ describe('SteamRestartPromptModal', () => {
     render(<SteamRestartPromptModal busy onConfirm={vi.fn()} onCancel={vi.fn()} />);
 
     const restartBtn = screen.getByRole('button', { name: 'Restarting…' }) as HTMLButtonElement;
-    const laterBtn = screen.getByRole('button', { name: 'Later' }) as HTMLButtonElement;
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement;
     expect(restartBtn.disabled).toBe(true);
-    expect(laterBtn.disabled).toBe(true);
+    expect(cancelBtn.disabled).toBe(true);
   });
 });

@@ -962,7 +962,7 @@ describe('useSettingsController', () => {
     expect(result.current.isSaving).toBe(false);
   });
 
-  it('prompts to restart Steam on Save when Steam Store Add button is enabled while Steam is running', async () => {
+  it('gates Save behind the Steam restart prompt when Steam Store Add button is enabled while Steam is running', async () => {
     mockInvokeCommands({
       ...commandDefaults({ ...settings, steam_store_add_button: true }),
       probe_steam_running: true,
@@ -974,22 +974,24 @@ describe('useSettingsController', () => {
 
     act(() => result.current.setField('steamStoreAddButton', true));
     await act(async () => {
-      expect(await result.current.save()).toBe(true);
+      expect(await result.current.save()).toBe(false);
     });
 
     expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
+    expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
     expect(result.current.steamRestartPromptOpen).toBe(true);
     expect(latestToast().text).not.toBe('Settings saved successfully!');
 
     await act(async () => {
       await result.current.confirmSteamRestart();
     });
+    expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
     expect(invokeMock).toHaveBeenCalledWith('restart_steam');
     expect(result.current.steamRestartPromptOpen).toBe(false);
     expect(latestToast().text).toBe('Steam restarted.');
   });
 
-  it('does not prompt to restart Steam on Save when Steam is closed', async () => {
+  it('saves immediately without prompting when Steam is closed', async () => {
     mockInvokeCommands({
       ...commandDefaults({ ...settings, steam_store_add_button: true }),
       probe_steam_running: false,
@@ -1004,10 +1006,11 @@ describe('useSettingsController', () => {
     });
 
     expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
+    expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
     expect(result.current.steamRestartPromptOpen).toBe(false);
   });
 
-  it('prompts to restart Steam on Save when the library banner is enabled while Steam is running', async () => {
+  it('gates Save behind the Steam restart prompt when the library banner is enabled while Steam is running', async () => {
     mockInvokeCommands({
       ...commandDefaults({
         ...settings,
@@ -1027,9 +1030,10 @@ describe('useSettingsController', () => {
       result.current.setField('libraryBannerSteamId', '76561199523209859');
     });
     await act(async () => {
-      expect(await result.current.save()).toBe(true);
+      expect(await result.current.save()).toBe(false);
     });
 
+    expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
     expect(result.current.steamRestartPromptOpen).toBe(true);
   });
 
@@ -1051,7 +1055,7 @@ describe('useSettingsController', () => {
     expect(result.current.steamRestartPromptOpen).toBe(false);
   });
 
-  it('re-prompts to restart Steam on a subsequent Save when the previous prompt was dismissed', async () => {
+  it('aborts Save when the Steam restart prompt is cancelled and prompts again on the next Save', async () => {
     const enabled = {
       ...settings,
       library_banner_enabled: true,
@@ -1073,33 +1077,33 @@ describe('useSettingsController', () => {
       result.current.setField('libraryBannerSteamId', '76561199523209859');
     });
     await act(async () => {
-      expect(await result.current.save()).toBe(true);
+      expect(await result.current.save()).toBe(false);
     });
     expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
 
-    // Dismiss without restarting -> shows the deferred saved toast; saving again prompts again.
+    // Cancel leaves settings unsaved (no saved toast) and re-prompts on the next Save.
     act(() => result.current.cancelSteamRestart());
     expect(result.current.steamRestartPromptOpen).toBe(false);
-    expect(latestToast().text).toBe('Settings saved successfully!');
+    expect(params.guardRef.current?.isDirty()).toBe(true);
+    expect(latestToast().text).not.toBe('Settings saved successfully!');
 
     await act(async () => {
-      expect(await result.current.save()).toBe(true);
+      expect(await result.current.save()).toBe(false);
     });
     expect(result.current.steamRestartPromptOpen).toBe(true);
 
-    // Confirming restart clears the pending flag so a later save does not re-prompt.
+    // Confirming persists the settings and restarts Steam.
     await act(async () => {
       await result.current.confirmSteamRestart();
     });
+    expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith('restart_steam');
     expect(result.current.steamRestartPromptOpen).toBe(false);
-
-    await act(async () => {
-      expect(await result.current.save()).toBe(true);
-    });
-    expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(params.guardRef.current?.isDirty()).toBe(false);
   });
 
-  it('prompts to restart Steam on Save when disabling a restart-requiring setting while Steam is running', async () => {
+  it('gates Save behind the Steam restart prompt when disabling a restart-requiring setting while Steam is running', async () => {
     const initialEnabled = {
       ...settings,
       library_banner_enabled: true,
@@ -1117,9 +1121,10 @@ describe('useSettingsController', () => {
 
     act(() => result.current.setField('libraryBannerEnabled', false));
     await act(async () => {
-      expect(await result.current.save()).toBe(true);
+      expect(await result.current.save()).toBe(false);
     });
 
+    expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
     expect(result.current.steamRestartPromptOpen).toBe(true);
   });
 });
