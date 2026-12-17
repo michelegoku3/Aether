@@ -94,6 +94,11 @@ pub async fn install_tool(
         .to_path_buf();
     fs::create_dir_all(&parent_dir)
         .map_err(|e| format!("Failed to create {}: {e}", parent_dir.display()))?;
+    recover_orphaned_backup(&parent_dir, spec, &dest_dir);
+    let after_recovery = inspect_status_at(spec, &dest_dir);
+    if after_recovery.state == ExternalToolState::Ready {
+        return Ok(after_recovery);
+    }
     cleanup_stale_staging(&parent_dir, tool_id);
 
     let nonce = unique_nonce();
@@ -447,13 +452,69 @@ fn swap_directory_atomic(
     if let Some(bak) = backup_dir {
         let _ = fs::remove_dir_all(bak);
     }
+    cleanup_old_backups(parent, tool_id);
 
     Ok(())
 }
 
-/// Best-effort cleanup of orphaned `.tmp-<tool>-*` and `.bak-<tool>-*` directories.
+/// Restores a valid `.bak-<tool>-*` directory back to `dest_dir` if a previous
+/// swap crashed between moving the old install aside and moving the new one in.
+pub(crate) fn recover_orphaned_backup(
+    parent_dir: &Path,
+    spec: &ExternalToolSpec,
+    dest_dir: &Path,
+) -> bool {
+    if dest_dir.exists() {
+        return false;
+    }
+    let bak_prefix = format!(".bak-{}-", spec.id.as_str());
+    let Ok(entries) = fs::read_dir(parent_dir) else {
+        return false;
+    };
+    let mut candidates: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            name.starts_with(&bak_prefix).then(|| entry.path())
+        })
+        .collect();
+    candidates.sort();
+    for candidate in candidates.into_iter().rev() {
+        if spec.is_valid_dir(&candidate) {
+            if fs::rename(&candidate, dest_dir).is_ok() {
+                crate::desk_log_warn!(
+                    "external_tools",
+                    "sm=ext_tool_install tool={} event=recovered_orphaned_backup from={}",
+                    spec.id.as_str(),
+                    candidate.display()
+                );
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Best-effort cleanup of orphaned `.tmp-<tool>-*` staging directories only.
+/// Preserves `.bak-<tool>-*` backups until a new Ready install is swapped in.
 pub(crate) fn cleanup_stale_staging(parent_dir: &Path, tool_id: ExternalToolId) {
     let tmp_prefix = format!(".tmp-{}-", tool_id.as_str());
+    let Ok(entries) = fs::read_dir(parent_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with(&tmp_prefix) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Removes leftover `.bak-<tool>-*` directories after a new Ready install has
+/// been committed in place.
+fn cleanup_old_backups(parent_dir: &Path, tool_id: ExternalToolId) {
     let bak_prefix = format!(".bak-{}-", tool_id.as_str());
     let Ok(entries) = fs::read_dir(parent_dir) else {
         return;
@@ -462,7 +523,7 @@ pub(crate) fn cleanup_stale_staging(parent_dir: &Path, tool_id: ExternalToolId) 
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if name.starts_with(&tmp_prefix) || name.starts_with(&bak_prefix) {
+        if name.starts_with(&bak_prefix) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -635,5 +696,26 @@ mod tests {
         let err = extract_and_swap_from_zip(&zip_path, &staging, &spec, &dest).unwrap_err();
         assert!(err.contains("version mismatch"));
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn cleanup_stale_staging_preserves_bak_directories_until_new_install_succeeds() {
+        let tmp = TempDir::new().unwrap();
+        let stale_tmp = tmp.path().join(".tmp-steamless-123");
+        let preserved_bak = tmp.path().join(".bak-steamless-456");
+        fs::create_dir_all(&stale_tmp).unwrap();
+        fs::create_dir_all(&preserved_bak).unwrap();
+        fs::write(preserved_bak.join("Steamless.CLI.exe"), b"good-backup").unwrap();
+
+        cleanup_stale_staging(tmp.path(), ExternalToolId::Steamless);
+
+        assert!(
+            !stale_tmp.exists(),
+            "stale .tmp-* staging should be removed"
+        );
+        assert!(
+            preserved_bak.exists(),
+            "orphaned .bak-* must NOT be deleted before a new Ready tool exists"
+        );
     }
 }

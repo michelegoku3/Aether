@@ -88,6 +88,94 @@ pub fn write_manifest(dir: &Path, manifest: &InstalledToolManifest) -> Result<()
     fs::write(&path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
+/// Re-verifies every file recorded in `.aether-manifest.json` against its
+/// on-disk SHA-256 digest before executing an installed tool.
+pub fn verify_manifest_integrity(
+    dir: &Path,
+    expected_tool_id: &str,
+    expected_version: &str,
+) -> Result<(), String> {
+    let manifest_path = dir.join(TOOL_MANIFEST_FILE);
+    let raw = fs::read_to_string(&manifest_path).map_err(|e| {
+        crate::desk_log_warn!(
+            "external_tools",
+            "sm=ext_tool_integrity tool={} reason=manifest_unreadable err={}",
+            expected_tool_id,
+            e
+        );
+        format!(
+            "{expected_tool_id} integrity manifest is missing or unreadable; reinstall to restore it."
+        )
+    })?;
+    let manifest: InstalledToolManifest = serde_json::from_str(&raw).map_err(|e| {
+        crate::desk_log_warn!(
+            "external_tools",
+            "sm=ext_tool_integrity tool={} reason=manifest_corrupt err={}",
+            expected_tool_id,
+            e
+        );
+        format!("{expected_tool_id} integrity manifest is corrupted; reinstall to restore it.")
+    })?;
+    if manifest.tool_id != expected_tool_id || manifest.version != expected_version {
+        crate::desk_log_warn!(
+            "external_tools",
+            "sm=ext_tool_integrity tool={} reason=manifest_metadata_mismatch got_tool={} got_version={} expected_version={}",
+            expected_tool_id,
+            manifest.tool_id,
+            manifest.version,
+            expected_version
+        );
+        return Err(format!(
+            "{expected_tool_id} integrity manifest does not match expected version {expected_version}; reinstall to restore it."
+        ));
+    }
+    for entry in &manifest.files {
+        let rel = Path::new(&entry.path);
+        if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(format!(
+                "{expected_tool_id} integrity manifest contains unsafe path '{}'.",
+                entry.path
+            ));
+        }
+        let full = dir.join(rel);
+        let actual = sha256_file(&full).map_err(|e| {
+            crate::desk_log_warn!(
+                "external_tools",
+                "sm=ext_tool_integrity tool={} file={} reason=file_missing_or_unreadable err={}",
+                expected_tool_id,
+                entry.path,
+                e
+            );
+            format!(
+                "{expected_tool_id} integrity check failed: missing or unreadable file '{}'.",
+                entry.path
+            )
+        })?;
+        if !actual.eq_ignore_ascii_case(&entry.sha256) {
+            crate::desk_log_error!(
+                "external_tools",
+                "sm=ext_tool_integrity tool={} file={} reason=sha256_mismatch expected={} actual={}",
+                expected_tool_id,
+                entry.path,
+                entry.sha256,
+                actual
+            );
+            return Err(format!(
+                "{expected_tool_id} integrity check failed: SHA-256 mismatch for '{}'. Reinstall to continue.",
+                entry.path
+            ));
+        }
+    }
+    crate::desk_log_debug!(
+        "external_tools",
+        "sm=ext_tool_integrity tool={} version={} files={} state=verified",
+        expected_tool_id,
+        expected_version,
+        manifest.files.len()
+    );
+    Ok(())
+}
+
 /// Reads and validates `.aether-manifest.json` inside `dir`.
 ///
 /// Returns `Ok(None)` when the manifest file does not exist. Rejects any entry

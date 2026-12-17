@@ -269,7 +269,56 @@ fn prepare_snapshot(candidate: &Path, expected_machine: u16) -> Result<PathBuf, 
     Ok(snapshot)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SteamlessSwapJournal {
+    original: String,
+    backup: String,
+    snapshot: String,
+}
+
+fn swap_journal_path(original: &Path) -> PathBuf {
+    let mut name = original.as_os_str().to_os_string();
+    name.push(".aether-steamless-swap.json");
+    PathBuf::from(name)
+}
+
+/// Recovers an interrupted Steamless executable swap if the process crashed
+/// between moving `original -> backup` and moving `snapshot -> original`.
+pub(crate) fn recover_interrupted_swap(original: &Path) -> Result<bool, String> {
+    let journal_path = swap_journal_path(original);
+    let raw = match fs::read_to_string(&journal_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot read Steamless swap journal: {e}")),
+    };
+    let journal: SteamlessSwapJournal =
+        serde_json::from_str(&raw).map_err(|e| format!("Corrupt Steamless swap journal: {e}"))?;
+    let backup = PathBuf::from(&journal.backup);
+    let snapshot = PathBuf::from(&journal.snapshot);
+    let mut recovered = false;
+    if !original.exists() && backup.is_file() {
+        fs::rename(&backup, original).map_err(|e| {
+            format!(
+                "Failed to recover Steamless backup {} -> {}: {e}",
+                backup.display(),
+                original.display()
+            )
+        })?;
+        recovered = true;
+        crate::desk_log_warn!(
+            "steamless",
+            "sm=steamless_swap event=recovered_interrupted_swap original={} backup={}",
+            original.display(),
+            backup.display()
+        );
+    }
+    let _ = fs::remove_file(&snapshot);
+    let _ = fs::remove_file(&journal_path);
+    Ok(recovered)
+}
+
 fn replace_executable(original: &Path, snapshot: &Path, backup: &Path) -> Result<(), String> {
+    recover_interrupted_swap(original)?;
     match fs::symlink_metadata(backup) {
         Ok(_) => {
             return Err(format!(
@@ -280,15 +329,41 @@ fn replace_executable(original: &Path, snapshot: &Path, backup: &Path) -> Result
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    fs::rename(original, backup).map_err(|e| {
-        format!(
+    let journal_path = swap_journal_path(original);
+    let journal = SteamlessSwapJournal {
+        original: original.to_string_lossy().into_owned(),
+        backup: backup.to_string_lossy().into_owned(),
+        snapshot: snapshot.to_string_lossy().into_owned(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&journal) {
+        let _ = crate::core::state_io::write_atomic(&journal_path, &bytes);
+    }
+    crate::desk_log_info!(
+        "steamless",
+        "sm=steamless_swap event=begin original={} backup={}",
+        original.display(),
+        backup.display()
+    );
+    if let Err(e) = fs::rename(original, backup) {
+        let _ = fs::remove_file(&journal_path);
+        return Err(format!(
             "Could not back up {}; original unchanged: {e}",
             original.display()
-        )
-    })?;
-    if let Err(error) = fs::rename(snapshot, original) {
-        return Err(restore_after_failed_replace(original, backup, &error));
+        ));
     }
+    if let Err(error) = fs::rename(snapshot, original) {
+        let msg = restore_after_failed_replace(original, backup, &error);
+        if original.exists() {
+            let _ = fs::remove_file(&journal_path);
+        }
+        return Err(msg);
+    }
+    let _ = fs::remove_file(&journal_path);
+    crate::desk_log_info!(
+        "steamless",
+        "sm=steamless_swap event=committed original={}",
+        original.display()
+    );
     Ok(())
 }
 
@@ -692,5 +767,32 @@ mod tests {
         drop(locked);
         fs::rename(&backup, &original).unwrap();
         assert_eq!(fs::read(original).unwrap(), b"original backup");
+    }
+
+    #[test]
+    fn recover_interrupted_swap_restores_original_from_journal() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("game.exe");
+        let backup = temp.path().join("game.exe.original.bak");
+        let snapshot = temp.path().join("game.exe.steamless.tmp");
+        fs::write(&backup, b"original-exe").unwrap();
+        fs::write(&snapshot, b"unpacked-exe").unwrap();
+        let journal = SteamlessSwapJournal {
+            original: original.to_string_lossy().into_owned(),
+            backup: backup.to_string_lossy().into_owned(),
+            snapshot: snapshot.to_string_lossy().into_owned(),
+        };
+        fs::write(
+            swap_journal_path(&original),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+
+        let recovered = recover_interrupted_swap(&original).unwrap();
+        assert!(recovered);
+        assert_eq!(fs::read(&original).unwrap(), b"original-exe");
+        assert!(!backup.exists());
+        assert!(!snapshot.exists());
+        assert!(!swap_journal_path(&original).exists());
     }
 }

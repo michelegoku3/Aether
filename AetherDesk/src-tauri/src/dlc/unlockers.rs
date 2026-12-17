@@ -332,6 +332,51 @@ struct GitHubRelease {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    /// GitHub Releases API SHA-256 digest when published (e.g. `"sha256:<hex>"`).
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn validate_github_download_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid GitHub asset URL: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "Refusing non-HTTPS unlocker asset URL (scheme '{}')",
+            parsed.scheme()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    let allowed = host == "github.com"
+        || host.ends_with(".github.com")
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        return Err(format!(
+            "Refusing unlocker asset download from non-GitHub host '{host}'"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_optional_github_digest(bytes: &[u8], digest: Option<&str>) -> Result<bool, String> {
+    use sha2::{Digest, Sha256};
+    let Some(raw_digest) = digest.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let expected_hex = raw_digest
+        .strip_prefix("sha256:")
+        .or_else(|| raw_digest.strip_prefix("SHA256:"))
+        .unwrap_or(raw_digest);
+    let actual_hex = format!("{:x}", Sha256::digest(bytes));
+    if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+        return Err(format!(
+            "SmokeAPI archive failed SHA-256 digest verification (expected {expected_hex}, got {actual_hex})"
+        ));
+    }
+    Ok(true)
 }
 
 fn extract_unlocker_dlls_from_zip(
@@ -399,7 +444,29 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
     let _lock = download_lock(kind).lock().await;
     let cache_dir = cache_dir_for(kind);
     if is_cache_ready(&cache_dir) {
-        return Ok(cache_dir);
+        let manifest_path = cache_dir.join(crate::external_tools::manifest::TOOL_MANIFEST_FILE);
+        if manifest_path.is_file() {
+            let version = fs::read_to_string(cache_dir.join("VERSION"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
+            if let Err(err) = crate::external_tools::manifest::verify_manifest_integrity(
+                &cache_dir,
+                kind.display_name(),
+                &version,
+            ) {
+                crate::desk_log_warn!(
+                    "dlc",
+                    "sm=dlc_unlocker kind={} event=cache_integrity_failed err={} action=refetch",
+                    kind.display_name(),
+                    err
+                );
+                let _ = fs::remove_dir_all(&cache_dir);
+            } else {
+                return Ok(cache_dir);
+            }
+        } else {
+            return Ok(cache_dir);
+        }
     }
 
     let Some(release_url) = kind.github_latest_url() else {
@@ -440,24 +507,43 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
             )
         })?;
 
+    validate_github_download_url(&asset.browser_download_url)?;
     let dl_client = http::shared_client(DOWNLOAD_TIMEOUT_SECS);
-    let bytes = dl_client
+    let resp = dl_client
         .get(&asset.browser_download_url)
         .send()
         .await
         .map_err(|e| format!("Failed to download {}: {e}", asset.name))?
         .error_for_status()
-        .map_err(|e| format!("Download error for {}: {e}", asset.name))?
-        .bytes()
+        .map_err(|e| format!("Download error for {}: {e}", asset.name))?;
+    let bytes = http::read_bytes_capped(resp, 32 * 1024 * 1024, "SmokeAPI archive")
         .await
         .map_err(|e| format!("Failed to read {} bytes: {e}", asset.name))?;
+    let digest_checked = verify_optional_github_digest(&bytes, asset.digest.as_deref())?;
 
     let staging = cache_dir.with_extension("staging");
     let _ = fs::remove_dir_all(&staging);
     extract_unlocker_dlls_from_zip(bytes.as_ref(), &staging)?;
-    if let Some(tag) = release.tag_name {
-        let _ = fs::write(staging.join("VERSION"), tag);
+    let version_tag = release
+        .tag_name
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+    let _ = fs::write(staging.join("VERSION"), &version_tag);
+    if let Ok(manifest) = crate::external_tools::manifest::build_manifest_for_dir(
+        kind.display_name(),
+        &version_tag,
+        &staging,
+    ) {
+        let _ = crate::external_tools::manifest::write_manifest(&staging, &manifest);
     }
+    crate::desk_log_info!(
+        "dlc",
+        "sm=dlc_unlocker kind={} event=download_verified tag={} bytes={} digest_checked={}",
+        kind.display_name(),
+        version_tag,
+        bytes.len(),
+        digest_checked
+    );
     let _ = fs::remove_dir_all(&cache_dir);
     if let Some(parent) = cache_dir.parent() {
         let _ = fs::create_dir_all(parent);
