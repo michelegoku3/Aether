@@ -28,6 +28,9 @@ AetherDesk/src-tauri/target/
 
 # Ignore local Tauri state / environment files
 AetherDesk/src-tauri/.tauri/
+.env
+.env.local
+.env.*.local
 
 # --- C++ & CMake (AetherDLL) ---
 AetherDLL/out/
