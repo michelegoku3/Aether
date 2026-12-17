@@ -131,8 +131,14 @@ impl HubcapClient {
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string);
-            let bytes = match response.bytes().await {
-                Ok(bytes) => bytes.to_vec(),
+            let bytes = match crate::providers::http::read_bytes_capped(
+                response,
+                crate::providers::http::MAX_PROVIDER_PACKAGE_BYTES,
+                "hubcap_package",
+            )
+            .await
+            {
+                Ok(bytes) => bytes,
                 Err(error) => {
                     crate::desk_log_error!(
                         "hubcap",

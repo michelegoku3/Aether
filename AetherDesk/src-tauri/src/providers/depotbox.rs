@@ -78,6 +78,9 @@ pub(crate) struct JobStatus {
 #[derive(Clone)]
 pub struct DepotBoxClient {
     client: reqwest::Client,
+    /// Credential-free client used for external CDN download links so the
+    /// user's `X-API-Key` is never sent to third-party hosts.
+    download_client: reqwest::Client,
 }
 
 impl DepotBoxClient {
@@ -88,6 +91,7 @@ impl DepotBoxClient {
         }
         Self {
             client: http::shared_client_with_headers(DOWNLOAD_TIMEOUT_SECONDS, headers),
+            download_client: http::shared_client(DOWNLOAD_TIMEOUT_SECONDS),
         }
     }
 
@@ -334,15 +338,26 @@ impl DepotBoxClient {
     }
 
     async fn download_zip(&self, link: &str, app_id: u32) -> Result<Vec<u8>, String> {
-        let url = if link.starts_with("http://") || link.starts_with("https://") {
-            link.to_string()
-        } else {
-            format!("{BASE_URL}{link}")
-        };
+        let (url, attach_api_key) = resolve_download_target(link)?;
         let started = Instant::now();
-        let response = self
-            .client
-            .get(url)
+        crate::desk_log_debug!(
+            "depotbox",
+            "sm=depotbox_download app_id={} host_scope={} api_key_attached={}",
+            app_id,
+            if attach_api_key {
+                "depotbox"
+            } else {
+                "external"
+            },
+            attach_api_key
+        );
+        let http_client = if attach_api_key {
+            &self.client
+        } else {
+            &self.download_client
+        };
+        let response = http_client
+            .get(&url)
             .timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECONDS))
             .send()
             .await
@@ -359,10 +374,13 @@ impl DepotBoxClient {
             );
             return Err(format!("Could not download the DepotBox package: {detail}"));
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| format!("Could not read the DepotBox package bytes: {error}"))?;
+        let bytes = http::read_bytes_capped(
+            response,
+            http::MAX_PROVIDER_PACKAGE_BYTES,
+            "DepotBox package",
+        )
+        .await
+        .map_err(|error| format!("Could not read the DepotBox package bytes: {error}"))?;
         crate::desk_log_info!(
             "depotbox",
             "Downloaded DepotBox package for {} ({} bytes in {} ms)",
@@ -370,8 +388,45 @@ impl DepotBoxClient {
             bytes.len(),
             started.elapsed().as_millis()
         );
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
+}
+
+/// Validates a DepotBox `download_link` and decides whether `X-API-Key` may be
+/// attached. Relative links target `BASE_URL` (DepotBox itself); absolute links
+/// must use `https://` and only attach `X-API-Key` when targeting `depotbox.org`.
+fn resolve_download_target(link: &str) -> Result<(String, bool), String> {
+    let trimmed = link.trim();
+    if trimmed.is_empty() {
+        return Err("DepotBox returned an empty download link".to_string());
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        return Ok((format!("{BASE_URL}{trimmed}"), true));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("DepotBox returned an invalid download link: {e}"))?;
+    if parsed.scheme() != "https" {
+        crate::desk_log_warn!(
+            "depotbox",
+            "sm=depotbox_download event=rejected_non_https scheme={}",
+            parsed.scheme()
+        );
+        return Err(format!(
+            "DepotBox download link must use https (got '{}')",
+            parsed.scheme()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    let base_host = reqwest::Url::parse(BASE_URL)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let is_depotbox_origin =
+        !base_host.is_empty() && (host == base_host || host.ends_with(&format!(".{base_host}")));
+    Ok((parsed.into(), is_depotbox_origin))
 }
 
 /// Parses one `GET /api/status/:token` body. A failure names the payload shape
@@ -530,5 +585,68 @@ async fn sleep_or_cancel(duration: Duration, cancel: Option<&CancelToken>) -> Re
     tokio::select! {
         () = tokio::time::sleep(duration) => token.check(),
         () = token.cancelled() => token.check(),
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn download_zip_never_leaks_api_key_to_arbitrary_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) =
+                tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                    .await
+                    .unwrap_or(Err(std::io::Error::other("timeout")))
+            else {
+                return String::new();
+            };
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nPK")
+                .await;
+            req
+        });
+
+        let client = DepotBoxClient::new("super-secret-depotbox-key");
+        let res = client
+            .download_zip(&format!("http://{addr}/evil.zip"), 620)
+            .await;
+        let captured = server.await.unwrap();
+
+        // Either the non-HTTPS / untrusted link is rejected outright, or the
+        // request must never carry X-API-Key.
+        assert!(
+            res.is_err()
+                || !captured
+                    .to_ascii_lowercase()
+                    .contains("super-secret-depotbox-key"),
+            "X-API-Key leaked to arbitrary host: {captured}"
+        );
+    }
+
+    #[test]
+    fn resolve_download_target_scopes_api_key_and_requires_https() {
+        let (rel_url, rel_key) = resolve_download_target("/api/file/abc").unwrap();
+        assert_eq!(rel_url, format!("{BASE_URL}/api/file/abc"));
+        assert!(rel_key);
+
+        let (_, same_host_key) =
+            resolve_download_target("https://cdn.depotbox.lol/pkg.zip").unwrap();
+        assert!(same_host_key);
+
+        let (_, ext_host_key) =
+            resolve_download_target("https://storage.example.com/pkg.zip").unwrap();
+        assert!(!ext_host_key);
+
+        assert!(resolve_download_target("http://depotbox.lol/pkg.zip").is_err());
+        assert!(resolve_download_target("//evil.example/pkg.zip").is_err());
     }
 }

@@ -160,7 +160,13 @@ pub async fn fetch_public_manifest(
             "LuaTools public mirror returned HTTP {status} for {depot_id}_{manifest_gid}"
         ));
     }
-    let bytes = response.bytes().await.map_err(|error| {
+    let bytes = http::read_bytes_capped(
+        response,
+        http::MAX_PROVIDER_PACKAGE_BYTES,
+        "luatools_public_mirror",
+    )
+    .await
+    .map_err(|error| {
         format!("Could not read LuaTools public mirror body for {depot_id}_{manifest_gid}: {error}")
     })?;
     if bytes.is_empty() {
@@ -386,7 +392,13 @@ impl LuaToolsClient {
                 describe_api_error(status, &detail)
             ));
         }
-        let bytes = response.bytes().await.map_err(|e| {
+        let bytes = http::read_bytes_capped(
+            response,
+            http::MAX_PROVIDER_PACKAGE_BYTES,
+            "luatools_manifest",
+        )
+        .await
+        .map_err(|e| {
             format!(
                 "Could not read LuaTools manifest {}_{}: {e}",
                 pin.depot_id, manifest_gid

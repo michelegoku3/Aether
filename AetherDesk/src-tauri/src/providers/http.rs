@@ -98,6 +98,62 @@ struct AutoDohResolver {
     system_dns_suspect: AtomicBool,
 }
 
+/// Upper bound for provider manifest/Lua ZIP bodies so a hostile or corrupted
+/// upstream cannot trigger unbounded memory growth.
+pub const MAX_PROVIDER_PACKAGE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DOH_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// Streams an HTTP response body into memory while enforcing a hard byte cap.
+/// Checks `Content-Length` upfront when present and also bounds the streamed
+/// chunks for chunked/unknown-length responses.
+pub async fn read_bytes_capped(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(declared) = response.content_length() {
+        if declared > max_bytes as u64 {
+            crate::desk_log_warn!(
+                "http",
+                "sm=http_cap label={} reason=content_length_exceeded declared={} max={}",
+                label,
+                declared,
+                max_bytes
+            );
+            return Err(format!(
+                "{label} response exceeds size limit ({declared} bytes > {max_bytes} bytes)"
+            ));
+        }
+    }
+    let initial_cap = response
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_bytes).min(1024 * 1024))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("failed reading {label} body: {e}"))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            let observed = out.len().saturating_add(chunk.len());
+            crate::desk_log_warn!(
+                "http",
+                "sm=http_cap label={} reason=stream_exceeded observed={} max={}",
+                label,
+                observed,
+                max_bytes
+            );
+            return Err(format!(
+                "{label} response exceeds size limit (>{max_bytes} bytes)"
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 impl AutoDohResolver {
     fn new() -> Self {
         let mut headers = HeaderMap::new();
@@ -150,7 +206,9 @@ impl AutoDohResolver {
         if !response.status().is_success() {
             return None;
         }
-        let bytes = response.bytes().await.ok()?;
+        let bytes = read_bytes_capped(response, MAX_DOH_RESPONSE_BYTES, "doh_json")
+            .await
+            .ok()?;
         let (ips, ttl) = parse_doh_json(&bytes)?;
         self.store_cache(key, ips.clone(), ttl);
         Some(ips)
@@ -366,5 +424,56 @@ mod tests {
 
         let nxdomain = br#"{"Status":3,"Answer":[]}"#;
         assert!(parse_doh_json(nxdomain).is_none());
+    }
+
+    #[tokio::test]
+    async fn read_bytes_capped_rejects_oversized_content_length_and_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let n = sock.read(&mut req).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req[..n]);
+                if req_str.contains("/declared") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n")
+                        .await;
+                } else {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n",
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let resp1 = client
+            .get(format!("http://{addr}/declared"))
+            .send()
+            .await
+            .unwrap();
+        let err1 = read_bytes_capped(resp1, 8, "test_declared")
+            .await
+            .unwrap_err();
+        assert!(err1.contains("exceeds size limit"));
+
+        let resp2 = client
+            .get(format!("http://{addr}/chunked"))
+            .send()
+            .await
+            .unwrap();
+        let err2 = read_bytes_capped(resp2, 8, "test_chunked")
+            .await
+            .unwrap_err();
+        assert!(err2.contains("exceeds size limit"));
+
+        server.await.unwrap();
     }
 }

@@ -87,15 +87,18 @@ impl RyuuClient {
             ));
         }
 
-        let bytes = resp.bytes().await.map(|b| b.to_vec()).map_err(|e| {
-            crate::desk_log_error!(
-                "ryuu",
-                "Failed to read Ryuu manifest ZIP bytes for {}: {}",
-                crate::core::logger::format_appid(app_id),
-                e
-            );
-            format!("Failed to read Ryuu ZIP: {}", e)
-        })?;
+        let bytes =
+            http::read_bytes_capped(resp, http::MAX_PROVIDER_PACKAGE_BYTES, "ryuu_manifest_zip")
+                .await
+                .map_err(|e| {
+                    crate::desk_log_error!(
+                        "ryuu",
+                        "Failed to read Ryuu manifest ZIP bytes for {}: {}",
+                        crate::core::logger::format_appid(app_id),
+                        e
+                    );
+                    format!("Failed to read Ryuu ZIP: {}", e)
+                })?;
         crate::desk_log_info!(
             "ryuu",
             "Downloaded Ryuu manifest ZIP for {} successfully ({} bytes)",
