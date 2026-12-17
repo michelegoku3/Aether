@@ -1,5 +1,6 @@
 #include "cases.h"
 
+#include "hooks/steamui/StoreButtonScript.h"
 #include "hooks/steamui/StoreUiPolicy.h"
 
 void StoreUiPolicyTest() {
@@ -180,5 +181,15 @@ void StoreUiPolicyTest() {
         errMsg.clear();
         CHECK(!ParseCdpErrorSummary(R"({"id":2,"result":{}})", errMsg));
         CHECK(!ParseCdpErrorSummary(R"({"method":"Target.targetCreated","params":{}})", errMsg));
+    }
+
+    // Store button script invariants: safe at NewDocument (before documentElement),
+    // idempotent re-mount on navigation/bfcache, and matches Community Hub height.
+    {
+        CHECK(kStoreButtonJs.find("__aetherStoreMount") != std::string_view::npos);
+        CHECK(kStoreButtonJs.find("observer.observe(document,") != std::string_view::npos);
+        CHECK(kStoreButtonJs.find("DOMContentLoaded") != std::string_view::npos);
+        CHECK(kStoreButtonJs.find("pageshow") != std::string_view::npos);
+        CHECK(kStoreButtonJs.find("getBoundingClientRect") != std::string_view::npos);
     }
 }
