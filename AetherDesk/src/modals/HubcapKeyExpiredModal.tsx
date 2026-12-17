@@ -35,8 +35,7 @@ export const HubcapKeyExpiredModal = ({ reason, onGoToSettings, onClose }: Hubca
   >
     <p className="uninstall-modal-copy">{detailFor(reason)}</p>
     <p className="uninstall-modal-copy">
-      Adding games, manifest generation, Workshop mods, and whatever else that need Hubcap will fail until you replace
-      the key in Settings.
+      Hubcap downloads and Hubcap-backed manifest generation will fail until you replace or remove the key in Settings.
     </p>
 
     <div className="uninstall-modal-actions">

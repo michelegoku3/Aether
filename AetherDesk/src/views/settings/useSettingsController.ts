@@ -5,7 +5,7 @@ import type { SettingsGuard } from './types';
 import type { SettingsPatch } from './settingsModel';
 import { useSettingsForm } from './useSettingsForm';
 import { getSteamAccounts, isValidSteamId64, parseAppIdList, type SteamAccount } from './libraryBanner';
-import { isSettingsConflict, needsHubcapKey, toErrorMessage } from '../../util/errors';
+import { isSettingsConflict, toErrorMessage } from '../../util/errors';
 import type { SetPresenceDefaultModeArgs } from '../../types/online';
 import { useAppearanceSettings } from './useAppearanceSettings';
 import { useLuaToolsAuth } from './useLuaToolsAuth';
@@ -37,7 +37,6 @@ export function useSettingsController(params: Params) {
   const [showDepotBoxKey, setShowDepotBoxKey] = useState(false);
   const [settingsConflict, setSettingsConflict] = useState(false);
   const [settingsCorrupt, setSettingsCorrupt] = useState(false);
-  const [showHubcapWarning, setShowHubcapWarning] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [steamRestartPromptOpen, setSteamRestartPromptOpen] = useState(false);
@@ -236,11 +235,6 @@ export function useSettingsController(params: Params) {
           apiKeyWarning = `Hubcap API key could not be validated (${toErrorMessage(err)}); the rest of your settings were saved anyway.`;
         }
       }
-      if (form.downloadGamesWithUpdatesOn && !hubcapKeyValid) {
-        setField('downloadGamesWithUpdatesOn', false);
-        setShowHubcapWarning(true);
-        return finishSave(false);
-      }
       try {
         if (!(await checkSteamPath(form.steamPath)).valid) {
           params.onMissingSteamPath();
@@ -354,10 +348,6 @@ export function useSettingsController(params: Params) {
         void reloadSteamAccounts();
         return finishSave(true);
       } catch (err) {
-        if (needsHubcapKey(err)) {
-          setField('downloadGamesWithUpdatesOn', false);
-          setShowHubcapWarning(true);
-        }
         // The wrapped status text below no longer starts with the code, so the
         // conflict flag is raised here on the raw error instead of in showStatus.
         if (isSettingsConflict(err)) setSettingsConflict(true);
@@ -411,28 +401,10 @@ export function useSettingsController(params: Params) {
   }, [discard, extraDirty, model.dirty, params.guardRef, save]);
 
   const changeDownloadUpdates = useCallback(
-    async (enabled: boolean) => {
-      if (!enabled) {
-        setField('downloadGamesWithUpdatesOn', false);
-        return;
-      }
-      const key = form.apiKey.trim();
-      if (!key) {
-        setShowHubcapWarning(true);
-        return;
-      }
-      try {
-        if (!(await invoke<boolean>('validate_hubcap_key', { apiKey: key }))) {
-          setShowHubcapWarning(true);
-          return;
-        }
-        setField('downloadGamesWithUpdatesOn', true);
-        showStatus('Hubcap key validated. Latest downloads may enable Steam updates.', 'success');
-      } catch {
-        setShowHubcapWarning(true);
-      }
+    (enabled: boolean) => {
+      setField('downloadGamesWithUpdatesOn', enabled);
     },
-    [form.apiKey, setField, showStatus]
+    [setField]
   );
 
   const reloadSaved = useCallback(async () => {
@@ -511,8 +483,6 @@ export function useSettingsController(params: Params) {
     steamCheck: steamPath.checkStatus,
     settingsConflict,
     settingsCorrupt,
-    showHubcapWarning,
-    setShowHubcapWarning,
     manifestRestoreOnStartup,
     setManifestRestoreOnStartup,
     presenceDefaultShowOnline,

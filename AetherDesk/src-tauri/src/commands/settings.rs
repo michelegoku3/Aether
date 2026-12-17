@@ -1,6 +1,5 @@
 use tauri::Emitter;
 
-use crate::core::error::{codes, DeskError};
 use crate::core::settings::{load_settings, AppSettings, SettingsManager};
 use crate::providers::hubcap::key_status::{key_fingerprint_hex, HubcapKeyState};
 use crate::providers::hubcap::HubcapClient;
@@ -64,44 +63,11 @@ pub async fn save_settings(
     // user just reviewed wins over garbage (quarantined aside, never deleted).
     let previous_healthy = previous_result.is_ok();
     let previous = previous_result.unwrap_or_default();
-    let candidate = if previous_healthy {
-        crate::core::settings::merge_settings(&base, &settings, &previous)?
-    } else {
-        settings.clone()
-    };
-    if candidate.download_games_with_updates_on {
-        if candidate.hubcap_api_key.trim().is_empty() {
-            return Err(DeskError::coded(
-                codes::HUBCAP_KEY_REQUIRED_FOR_UPDATES,
-                "enable updates only with a valid active Hubcap key",
-            ));
-        }
-        let active = HubcapClient::new_quiet(&candidate.hubcap_api_key)
-            .validate_api_key()
-            .await
-            .map_err(|e| DeskError::coded(codes::HUBCAP_KEY_REQUIRED_FOR_UPDATES, e))?;
-        if !active {
-            return Err(DeskError::coded(
-                codes::HUBCAP_KEY_REQUIRED_FOR_UPDATES,
-                "the Hubcap key is not active",
-            ));
-        }
-    }
     manager.update_or_reset("ui-patch", |current| {
         if previous_healthy {
-            let next = crate::core::settings::merge_settings(&base, &settings, current)?;
-            if next.download_games_with_updates_on
-                && (!candidate.download_games_with_updates_on
-                    || next.hubcap_api_key != candidate.hubcap_api_key)
-            {
-                return Err(DeskError::coded(
-                    codes::SETTINGS_CONFLICT,
-                    "update policy/key changed during validation; retry",
-                ));
-            }
-            *current = next;
+            *current = crate::core::settings::merge_settings(&base, &settings, current)?;
         } else {
-            *current = candidate.clone();
+            *current = settings.clone();
         }
         Ok(())
     })?;

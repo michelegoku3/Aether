@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getErrorCode, isSettingsConflict, isUserCancellation, needsHubcapKey, toErrorMessage } from './errors';
+import { getErrorCode, isSettingsConflict, isUserCancellation, toErrorMessage } from './errors';
 
 describe('toErrorMessage', () => {
   it('returns Error messages verbatim', () => {
@@ -42,7 +42,6 @@ describe('getErrorCode', () => {
   it('parses every control-flow code with its body intact', () => {
     expect(getErrorCode('SETTINGS_CONFLICT: k changed; retry')).toBe('SETTINGS_CONFLICT');
     expect(getErrorCode(new Error('GAME_STATE_CONFLICT: f changed; retry'))).toBe('GAME_STATE_CONFLICT');
-    expect(getErrorCode('HUBCAP_KEY_REQUIRED_FOR_UPDATES: need key')).toBe('HUBCAP_KEY_REQUIRED_FOR_UPDATES');
   });
 
   it('never misfires on ordinary text', () => {
@@ -60,7 +59,5 @@ describe('getErrorCode', () => {
   it('drives the typed predicates', () => {
     expect(isSettingsConflict('SETTINGS_CONFLICT: retry')).toBe(true);
     expect(isSettingsConflict('something else failed')).toBe(false);
-    expect(needsHubcapKey('HUBCAP_KEY_REQUIRED_FOR_UPDATES: need key')).toBe(true);
-    expect(needsHubcapKey('SETTINGS_CONFLICT: retry')).toBe(false);
   });
 });

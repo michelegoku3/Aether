@@ -21,7 +21,6 @@ impl DeskError {
 pub mod codes {
     pub const SETTINGS_CONFLICT: &str = "SETTINGS_CONFLICT";
     pub const GAME_STATE_CONFLICT: &str = "GAME_STATE_CONFLICT";
-    pub const HUBCAP_KEY_REQUIRED_FOR_UPDATES: &str = "HUBCAP_KEY_REQUIRED_FOR_UPDATES";
     pub const CONFIG_CONFLICT: &str = "CONFIG_CONFLICT";
     pub const GAME_BUSY: &str = "GAME_BUSY";
 

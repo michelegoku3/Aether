@@ -1,5 +1,4 @@
 import { memo, type FormEvent } from 'react';
-import { HubcapUpdateWarningModal } from '../modals/HubcapUpdateWarningModal';
 import { ResetSettingsConfirmModal } from '../modals/ResetSettingsConfirmModal';
 import { SteamRestartPromptModal } from '../modals/SteamRestartPromptModal';
 import { SettingsAetherSection } from './settings/SettingsAetherSection';
@@ -186,7 +185,6 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
         </div>
       </form>
 
-      {c.showHubcapWarning && <HubcapUpdateWarningModal onClose={() => c.setShowHubcapWarning(false)} />}
       {c.resetConfirmOpen && (
         <ResetSettingsConfirmModal
           busy={c.resetBusy}

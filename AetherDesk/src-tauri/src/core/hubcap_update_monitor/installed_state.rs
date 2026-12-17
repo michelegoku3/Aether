@@ -76,13 +76,10 @@ pub(crate) fn installed_gid_for_depot(
         .or_else(|| latest_installed_gid(steam_path, depot_id))
 }
 
-/// Realigns informational pins to Steam's installed truth and archives both
-/// the pre-change and post-change Lua plus referenced manifests.
-pub(crate) fn realign_pins_to_installed(
+fn collect_realignment(
     steam_path: &str,
     app_id: u32,
-    _mutation: &crate::core::game_mutations::MutationGuard,
-) -> Result<usize, String> {
+) -> Result<(LuaManifestPins, String, Vec<DepotManifestPin>), String> {
     let editor = LuaManifestPins::new(steam_path.to_string(), app_id);
     let content = editor.read_lua()?;
     let active_depots: Vec<u32> = LuaManifestPins::rows_for_manifest_sync(&content)
@@ -103,6 +100,17 @@ pub(crate) fn realign_pins_to_installed(
             }
         }
     }
+    Ok((editor, content, realignment))
+}
+
+/// Realigns informational pins to Steam's installed truth and archives both
+/// the pre-change and post-change Lua plus referenced manifests.
+pub(crate) fn realign_pins_to_installed(
+    steam_path: &str,
+    app_id: u32,
+    _mutation: &crate::core::game_mutations::MutationGuard,
+) -> Result<usize, String> {
+    let (editor, content, realignment) = collect_realignment(steam_path, app_id)?;
     if realignment.is_empty() {
         return Ok(0);
     }
@@ -138,6 +146,17 @@ pub(super) async fn sync_pins_after_steam_update(
     steam_path: &str,
     app_id: u32,
 ) -> Result<usize, String> {
+    // Check read-only before acquiring MutationGuard: dropping a guard bumps
+    // the app's mutation generation and would invalidate concurrent plans even
+    // when no pin actually needs realignment.
+    if collect_realignment(steam_path, app_id)?.2.is_empty() {
+        crate::desk_log_debug!(
+            "hubcap-updates",
+            "Pin sync found nothing to realign app_id={}",
+            app_id
+        );
+        return Ok(0);
+    }
     let mutation = crate::core::game_mutations::acquire(
         std::path::Path::new(steam_path),
         app_id,
@@ -166,4 +185,47 @@ pub(super) async fn sync_pins_after_steam_update(
         [app_id],
     );
     Ok(realigned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_realignment_is_empty_when_commented_pin_matches_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let stplugin = dir.path().join("config").join("stplug-in");
+        let depotcache = dir.path().join("depotcache");
+        fs::create_dir_all(&stplugin).unwrap();
+        fs::create_dir_all(&depotcache).unwrap();
+        fs::write(
+            stplugin.join("100.lua"),
+            "addappid(100)\naddappid(101, 1, \"deadbeef\")\n--setManifestid(101, \"999\")\n",
+        )
+        .unwrap();
+        fs::write(depotcache.join("101_999.manifest"), b"data").unwrap();
+
+        let (_, _, realignment) = collect_realignment(&dir.path().to_string_lossy(), 100).unwrap();
+        assert!(realignment.is_empty());
+    }
+
+    #[test]
+    fn collect_realignment_detects_changed_installed_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let stplugin = dir.path().join("config").join("stplug-in");
+        let depotcache = dir.path().join("depotcache");
+        fs::create_dir_all(&stplugin).unwrap();
+        fs::create_dir_all(&depotcache).unwrap();
+        fs::write(
+            stplugin.join("100.lua"),
+            "addappid(100)\naddappid(101, 1, \"deadbeef\")\n--setManifestid(101, \"999\")\n",
+        )
+        .unwrap();
+        fs::write(depotcache.join("101_1000.manifest"), b"data").unwrap();
+
+        let (_, _, realignment) = collect_realignment(&dir.path().to_string_lossy(), 100).unwrap();
+        assert_eq!(realignment.len(), 1);
+        assert_eq!(realignment[0].depot_id, 101);
+        assert_eq!(realignment[0].manifest_id, "1000");
+    }
 }

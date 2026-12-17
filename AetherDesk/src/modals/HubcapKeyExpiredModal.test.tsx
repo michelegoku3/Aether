@@ -11,7 +11,11 @@ describe('HubcapKeyExpiredModal', () => {
 
     expect(screen.getByText('Hubcap API Key expired')).toBeInTheDocument();
     expect(screen.getByText(/Hubcap rejected the saved API key/i)).toBeInTheDocument();
-    expect(screen.getByText(/Adding games, manifest generation, Workshop mods/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Hubcap downloads and Hubcap-backed manifest generation will fail until you replace or remove the key in Settings.'
+      )
+    ).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(onGoToSettings).toHaveBeenCalledOnce();

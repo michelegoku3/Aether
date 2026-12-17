@@ -39,7 +39,6 @@ export const getErrorCode = (err: unknown): string | null => {
 const ErrorCodes = {
   SETTINGS_CONFLICT: 'SETTINGS_CONFLICT',
   GAME_STATE_CONFLICT: 'GAME_STATE_CONFLICT',
-  HUBCAP_KEY_REQUIRED_FOR_UPDATES: 'HUBCAP_KEY_REQUIRED_FOR_UPDATES',
   CONFIG_CONFLICT: 'CONFIG_CONFLICT',
   GAME_BUSY: 'GAME_BUSY',
   CANCELLED: 'CANCELLED',
@@ -50,7 +49,3 @@ export const isCancelledError = (err: unknown): boolean => getErrorCode(err) ===
 
 /** True when the backend reports a concurrent settings change. */
 export const isSettingsConflict = (err: unknown): boolean => getErrorCode(err) === ErrorCodes.SETTINGS_CONFLICT;
-
-/** True when an update needs a valid Hubcap key first. */
-export const needsHubcapKey = (err: unknown): boolean =>
-  getErrorCode(err) === ErrorCodes.HUBCAP_KEY_REQUIRED_FOR_UPDATES;

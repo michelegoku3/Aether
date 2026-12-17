@@ -13,10 +13,6 @@ fn test_code_registry_roundtrip() {
             codes::GAME_STATE_CONFLICT,
         ),
         (
-            DeskError::coded(codes::HUBCAP_KEY_REQUIRED_FOR_UPDATES, "need key"),
-            codes::HUBCAP_KEY_REQUIRED_FOR_UPDATES,
-        ),
-        (
             DeskError::coded(codes::CONFIG_CONFLICT, "changed; retry"),
             codes::CONFIG_CONFLICT,
         ),

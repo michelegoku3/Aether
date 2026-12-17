@@ -486,40 +486,30 @@ describe('useSettingsController', () => {
     expect(latestToast().text).toContain('could not be validated');
   });
 
-  it('blocks enabling updates without a valid key', async () => {
+  it('allows enabling and saving download updates without a Hubcap key', async () => {
     mockInvokeCommands(commandDefaults());
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));
     await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
-    act(() => result.current.setField('downloadGamesWithUpdatesOn', true));
 
-    let success = true;
+    act(() => result.current.changeDownloadUpdates(true));
+    expect(result.current.form.downloadGamesWithUpdatesOn).toBe(true);
+
+    let success = false;
     await act(async () => {
       success = await result.current.save();
     });
 
-    expect(success).toBe(false);
-    expect(result.current.showHubcapWarning).toBe(true);
-    expect(invokeMock.mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
-  });
+    expect(success).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_settings',
+      expect.objectContaining({
+        settings: expect.objectContaining({ download_games_with_updates_on: true }),
+      })
+    );
 
-  it('surfaces backend hubcap and conflict failures distinctly', async () => {
-    mockInvokeCommands({
-      ...commandDefaults(),
-      save_settings: () => Promise.reject(new Error('HUBCAP_KEY_REQUIRED_FOR_UPDATES: key rotated')),
-    });
-    const params = createParams();
-    const { result } = renderHook(() => useSettingsController(params));
-    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
-
-    let success = true;
-    await act(async () => {
-      success = await result.current.save();
-    });
-
-    expect(success).toBe(false);
-    expect(result.current.showHubcapWarning).toBe(true);
-    expect(result.current.settingsConflict).toBe(false);
+    act(() => result.current.changeDownloadUpdates(false));
+    expect(result.current.form.downloadGamesWithUpdatesOn).toBe(false);
   });
 
   it('flags settings conflicts from failed saves', async () => {
@@ -538,45 +528,6 @@ describe('useSettingsController', () => {
 
     expect(success).toBe(false);
     expect(result.current.settingsConflict).toBe(true);
-  });
-
-  it('changeDownloadUpdates covers off, missing, invalid and valid keys', async () => {
-    mockInvokeCommands({ ...commandDefaults(), validate_hubcap_key: true });
-    const params = createParams();
-    const { result } = renderHook(() => useSettingsController(params));
-    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
-
-    await act(async () => {
-      await result.current.changeDownloadUpdates(false);
-    });
-    expect(result.current.form.downloadGamesWithUpdatesOn).toBe(false);
-
-    await act(async () => {
-      await result.current.changeDownloadUpdates(true);
-    });
-    expect(result.current.showHubcapWarning).toBe(true);
-
-    act(() => result.current.setField('apiKey', 'smm_good'));
-    await act(async () => {
-      await result.current.changeDownloadUpdates(true);
-    });
-    expect(result.current.form.downloadGamesWithUpdatesOn).toBe(true);
-    expect(latestToast().type).toBe('success');
-  });
-
-  it('changeDownloadUpdates warns on invalid keys and validation errors', async () => {
-    mockInvokeCommands({ ...commandDefaults(), validate_hubcap_key: false });
-    const params = createParams();
-    const { result } = renderHook(() => useSettingsController(params));
-    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
-    act(() => result.current.setField('apiKey', 'smm_bad'));
-
-    await act(async () => {
-      await result.current.changeDownloadUpdates(true);
-    });
-
-    expect(result.current.form.downloadGamesWithUpdatesOn).toBe(false);
-    expect(result.current.showHubcapWarning).toBe(true);
   });
 
   it('reset restores defaults and reports failures', async () => {

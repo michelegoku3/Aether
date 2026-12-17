@@ -23,7 +23,7 @@ export interface AppSettings {
   show_depotbox_source?: boolean;
   /** DepotBox download API key (depotbox.lol). Separate from the depotbox.org build-details token. */
   depotbox_api_key?: string;
-  /** Latest-version downloads comment setManifestid pins so Steam can update the game; OFF by default and requires an active Hubcap key. */
+  /** Latest-version downloads comment setManifestid pins so Steam can update the game; OFF by default. */
   download_games_with_updates_on?: boolean;
   /** Backend-owned one-time safe-default migration marker persisted in settings.json. */
   download_updates_default_off_migrated?: boolean;
