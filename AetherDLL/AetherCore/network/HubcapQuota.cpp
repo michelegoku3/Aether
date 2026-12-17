@@ -189,9 +189,8 @@ bool TryReserveGameGeneration(std::string* outReservedDay) {
     }
     if (outReservedDay)
         *outReservedDay = quota.day;
-    AC_LOG_INFO(kModule, "sm=hubcap_quota event=reserved day=%s used=%llu/%llu",
-                quota.day.c_str(), static_cast<unsigned long long>(quota.gameUsed),
-                static_cast<unsigned long long>(kMaxGamePerDay));
+    AC_LOG_INFO(kModule, "sm=hubcap_quota event=reserved day=%s used=%llu/%llu", quota.day.c_str(),
+                static_cast<unsigned long long>(quota.gameUsed), static_cast<unsigned long long>(kMaxGamePerDay));
     return true;
 }
 
@@ -222,8 +221,8 @@ void ReleaseGameGeneration(const std::string& reservedDay) {
     if (!WriteQuota(quotaPath, quota)) {
         AC_LOG_WARN(kModule, "Could not persist the shared quota release.");
     } else {
-        AC_LOG_INFO(kModule, "sm=hubcap_quota event=released day=%s used=%llu",
-                    quota.day.c_str(), static_cast<unsigned long long>(quota.gameUsed));
+        AC_LOG_INFO(kModule, "sm=hubcap_quota event=released day=%s used=%llu", quota.day.c_str(),
+                    static_cast<unsigned long long>(quota.gameUsed));
     }
 }
 

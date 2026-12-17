@@ -21,6 +21,7 @@ use crate::cloud::types::CloudError;
 use crate::core::state_io::write_atomic;
 use crate::manifest::package::ManifestPackageFile;
 use crate::steam::compat::SteamCompat;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -110,6 +111,19 @@ pub fn collect_app_artifacts(
     account_id: Option<u32>,
     opts: ArtifactSyncOptions,
 ) -> CollectedArtifacts {
+    collect_app_artifacts_with_steam(data_root, None, app_id, account_id, opts)
+}
+
+/// Collects local Aether artifacts for `app_id`, falling back to
+/// `Steam/config/stplug-in/<app_id>.lua` when `AetherData/backup/<app_id>/lua/`
+/// has not been populated yet.
+pub fn collect_app_artifacts_with_steam(
+    data_root: &Path,
+    steam_root: Option<&Path>,
+    app_id: u32,
+    account_id: Option<u32>,
+    opts: ArtifactSyncOptions,
+) -> CollectedArtifacts {
     let mut out = CollectedArtifacts::default();
 
     if opts.include_lua_manifests {
@@ -124,6 +138,18 @@ pub fn collect_app_artifacts(
                 .unwrap_or(false)
         {
             out.lua_file = Some(lua_path);
+        } else if let Some(steam) = steam_root {
+            let live_lua = steam
+                .join("config")
+                .join("stplug-in")
+                .join(format!("{app_id}.lua"));
+            if live_lua.is_file()
+                && fs::metadata(&live_lua)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
+            {
+                out.lua_file = Some(live_lua);
+            }
         }
         if let Ok(entries) = fs::read_dir(&lua_dir) {
             let mut manifests: Vec<PathBuf> = entries
@@ -174,6 +200,75 @@ pub fn collect_app_artifacts(
     }
 
     out
+}
+
+/// Computes a deterministic SHA-256 fingerprint over the per-app Aether
+/// artifacts enabled by `opts` (`.lua`, `.manifest`, and achievement mirrors).
+///
+/// Returns `None` when none of the enabled artifact files exist locally.
+pub fn hash_collected_artifacts(
+    collected: &CollectedArtifacts,
+    opts: ArtifactSyncOptions,
+) -> Option<String> {
+    let mut hasher = Sha256::new();
+    let mut file_count = 0usize;
+
+    let mut feed_file = |tag: &str, path: &Path| {
+        if let Ok(bytes) = read_bytes_with_retry(path) {
+            hasher.update(tag.as_bytes());
+            hasher.update([0u8]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+            file_count += 1;
+        }
+    };
+
+    if opts.include_lua_manifests {
+        if let Some(lua) = &collected.lua_file {
+            feed_file("lua", lua);
+        }
+        for manifest in &collected.manifest_files {
+            if let Some(name) = manifest.file_name().and_then(|n| n.to_str()) {
+                feed_file(&format!("manifest/{name}"), manifest);
+            }
+        }
+    }
+
+    if opts.include_achievements {
+        if let Some(ach_json) = &collected.achievement_json {
+            feed_file("achievements/json", ach_json);
+        }
+        if let Some(ach_bin) = &collected.achievement_bin {
+            feed_file("achievements/bin", ach_bin);
+        }
+    }
+
+    if file_count == 0 {
+        return None;
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+/// Returns human-readable labels for the artifact categories present in `collected`.
+pub fn describe_collected_artifacts(
+    collected: &CollectedArtifacts,
+    opts: ArtifactSyncOptions,
+) -> Vec<&'static str> {
+    let mut parts = Vec::new();
+    if opts.include_lua_manifests
+        && (collected.lua_file.is_some() || !collected.manifest_files.is_empty())
+    {
+        parts.push("Lua/manifests");
+    }
+    if opts.include_achievements
+        && (collected.achievement_json.is_some() || collected.achievement_bin.is_some())
+    {
+        parts.push("achievements");
+    }
+    if opts.include_playtime && collected.playtime_json.is_some() {
+        parts.push("playtime");
+    }
+    parts
 }
 
 /// Copies collected artifacts into separate staging roots for immutable

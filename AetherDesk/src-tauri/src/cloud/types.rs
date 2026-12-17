@@ -87,6 +87,8 @@ pub struct SaveMachineMeta {
     pub game_name: Option<String>,
     #[serde(default)]
     pub has_aether_artifacts: bool,
+    #[serde(default)]
+    pub aether_sha256: Option<String>,
 }
 
 /// Local machine paths and active Steam account used to synthesize redirects
@@ -169,6 +171,8 @@ pub struct RemoteAppStatus {
     pub remote_game_name: Option<String>,
     #[serde(default)]
     pub has_remote_artifacts: bool,
+    #[serde(default)]
+    pub remote_aether_sha256: Option<String>,
 }
 
 /// Pure 3-way smart sync decision for a single game.

@@ -289,6 +289,7 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                     total_bytes: Some(local_total_bytes),
                     game_name: Some(game_name.clone()),
                     has_aether_artifacts: true,
+                    aether_sha256: None,
                 };
 
                 if !local_unchanged {

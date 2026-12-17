@@ -70,15 +70,21 @@ pub fn format_backup_message(
     saves_synced: bool,
     artifacts_synced: bool,
     save_source: SavePathSource,
+    artifact_labels: &[&str],
 ) -> String {
+    let artifact_desc = if artifact_labels.is_empty() {
+        "Aether data".to_string()
+    } else {
+        artifact_labels.join(", ")
+    };
     match (saves_synced, artifacts_synced) {
-        (true, true) => "Backed up game saves and Aether data.".to_string(),
+        (true, true) => format!("Backed up game saves and {artifact_desc}."),
         (true, false) => "Backed up game saves.".to_string(),
         (false, true) => match save_source {
             SavePathSource::None => {
-                "Backed up Aether data only (no save paths known for this game).".to_string()
+                format!("Backed up {artifact_desc} (no save paths known for this game).")
             }
-            _ => "Backed up Aether data only (no local save files found).".to_string(),
+            _ => format!("Backed up {artifact_desc} (no local saves found)."),
         },
         (false, false) => "Nothing to back up for this game.".to_string(),
     }
@@ -236,49 +242,114 @@ pub fn decide_smart_sync(
     }
 }
 
+/// Local context used by [`classify_remote_status`] to compute a scope-aware
+/// sync status without invoking Ludusavi.
+#[derive(Debug, Clone, Copy)]
+pub struct RemoteStatusContext<'a> {
+    pub scope: SyncScopeFlags,
+    pub has_local_save_backup: bool,
+    pub has_local_lua: bool,
+    pub local_aether_sha: Option<&'a str>,
+}
+
 /// Classifies an app's cloud sync status from remote metadata, local sync
-/// state, and whether local save/Lua files exist on disk, without running
-/// Ludusavi.
+/// state, active sync scope, and local save/artifact fingerprints without
+/// running Ludusavi.
 pub fn classify_remote_status(
     app_id: u32,
     local_state: Option<&AppCloudState>,
     remote_meta: Option<&SaveMachineMeta>,
-    has_local_save_backup: bool,
-    has_local_lua: bool,
+    ctx: RemoteStatusContext<'_>,
 ) -> RemoteAppStatus {
     let valid_remote_saves = remote_meta.filter(|m| !m.content_sha256.trim().is_empty());
-    let has_remote_artifacts = remote_meta.is_some_and(|m| m.has_aether_artifacts);
-    let active_remote =
-        remote_meta.filter(|m| !m.content_sha256.trim().is_empty() || m.has_aether_artifacts);
+    let remote_aether_sha = remote_meta
+        .and_then(|m| m.aether_sha256.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_remote_artifacts =
+        remote_aether_sha.is_some() || remote_meta.is_some_and(|m| m.has_aether_artifacts);
+    let active_remote = remote_meta.filter(|m| {
+        !m.content_sha256.trim().is_empty()
+            || m.has_aether_artifacts
+            || m.aether_sha256
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    });
+
     let has_conflict = local_state
         .and_then(|s| s.pending_conflict.as_ref())
         .is_some();
-    let last_synced = local_state.and_then(|s| s.last_synced_sha.as_deref());
+    let last_synced_save = local_state
+        .and_then(|s| s.last_synced_sha.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let last_synced_aether = local_state
+        .and_then(|s| s.last_synced_aether_sha.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let last_synced_at = local_state.and_then(|s| s.last_synced_at);
+    let local_aether_sha = ctx
+        .local_aether_sha
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut cloud_newer = false;
+    let mut local_newer = false;
+
+    if ctx.scope.include_saves {
+        if let Some(remote) = valid_remote_saves {
+            if last_synced_save != Some(remote.content_sha256.as_str()) {
+                cloud_newer = true;
+            }
+        } else if ctx.has_local_save_backup {
+            local_newer = true;
+        }
+    }
+
+    let artifacts_enabled = ctx.scope.include_lua_manifests || ctx.scope.include_achievements;
+    if artifacts_enabled {
+        match (remote_aether_sha, local_aether_sha) {
+            (Some(r), Some(l)) if r == l => {}
+            (Some(r), Some(_)) if last_synced_aether == Some(r) => {
+                local_newer = true;
+            }
+            (Some(_), Some(l)) if last_synced_aether == Some(l) => {
+                cloud_newer = true;
+            }
+            (Some(_), Some(_)) => {
+                let remote_ts = active_remote.map(|m| m.updated_at).unwrap_or(0);
+                if remote_ts > last_synced_at.unwrap_or(0) {
+                    cloud_newer = true;
+                } else {
+                    local_newer = true;
+                }
+            }
+            (Some(_), None) => {
+                cloud_newer = true;
+            }
+            (None, local_sha) => {
+                if has_remote_artifacts {
+                    let remote_ts = active_remote.map(|m| m.updated_at).unwrap_or(0);
+                    if !ctx.has_local_lua || last_synced_at.is_none_or(|ts| ts < remote_ts) {
+                        cloud_newer = true;
+                    }
+                } else if local_sha.is_some() && last_synced_at.is_none() {
+                    local_newer = true;
+                }
+            }
+        }
+    }
 
     let status = if has_conflict {
         CloudSyncStatus::Conflict
-    } else if let Some(remote) = valid_remote_saves {
-        if last_synced == Some(remote.content_sha256.as_str()) && has_local_lua {
-            CloudSyncStatus::UpToDate
-        } else {
-            CloudSyncStatus::CloudNewer
-        }
-    } else if let Some(remote) = active_remote {
-        // Remote has Aether artifacts (.lua/.manifest/achievements) without saves.zip.
-        if has_local_lua && last_synced_at.is_some_and(|ts| ts >= remote.updated_at) {
-            if has_local_save_backup {
-                CloudSyncStatus::LocalOnly
-            } else {
-                CloudSyncStatus::UpToDate
-            }
-        } else {
-            CloudSyncStatus::CloudNewer
-        }
-    } else if last_synced_at.is_some() && !has_local_save_backup {
-        // Games with no save files on disk (unplayed or tools without saves)
-        // have no remote saves.zip entry, but their Aether artifacts were
-        // already synced to the cloud.
+    } else if cloud_newer {
+        CloudSyncStatus::CloudNewer
+    } else if local_newer {
+        CloudSyncStatus::LocalOnly
+    } else if active_remote.is_some()
+        || last_synced_at.is_some()
+        || (!ctx.scope.include_saves && !artifacts_enabled)
+    {
         CloudSyncStatus::UpToDate
     } else {
         CloudSyncStatus::LocalOnly
@@ -307,6 +378,7 @@ pub fn classify_remote_status(
         remote_sha256: valid_remote_saves.map(|m| m.content_sha256.clone()),
         remote_game_name,
         has_remote_artifacts,
+        remote_aether_sha256: remote_aether_sha.map(str::to_string),
     }
 }
 
@@ -330,6 +402,22 @@ pub fn record_sync_checkpoint(
     entry.last_synced_at = Some(synced_at);
     entry.last_direction = Some(direction);
     entry.pending_conflict = None;
+}
+
+/// Persists the last synced Aether artifact hash for `app_id`.
+pub fn record_aether_sha_checkpoint(
+    state: &mut CloudSyncState,
+    app_id: u32,
+    aether_sha: Option<String>,
+) {
+    let Some(sha) = aether_sha.filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    let entry = state.apps.entry(app_id).or_insert_with(|| AppCloudState {
+        app_id,
+        ..Default::default()
+    });
+    entry.last_synced_aether_sha = Some(sha);
 }
 
 /// Records a sync checkpoint for Aether-only artifacts without overwriting
@@ -597,6 +685,7 @@ mod tests {
             total_bytes: Some(4096),
             game_name: Some("Portal 2".to_string()),
             has_aether_artifacts: true,
+            aether_sha256: None,
         };
 
         // PC A modifies locally (sha3) and tries to push -> Conflict!
@@ -697,23 +786,28 @@ mod tests {
     #[test]
     fn format_messages_cover_all_saves_and_artifacts_combinations() {
         assert_eq!(
-            format_backup_message(true, true, SavePathSource::SteamUfs),
+            format_backup_message(true, true, SavePathSource::SteamUfs, &[]),
             "Backed up game saves and Aether data."
         );
         assert_eq!(
-            format_backup_message(true, false, SavePathSource::Custom),
+            format_backup_message(true, false, SavePathSource::Custom, &[]),
             "Backed up game saves."
         );
         assert_eq!(
-            format_backup_message(false, true, SavePathSource::None),
-            "Backed up Aether data only (no save paths known for this game)."
+            format_backup_message(false, true, SavePathSource::None, &["Lua/manifests"]),
+            "Backed up Lua/manifests (no save paths known for this game)."
         );
         assert_eq!(
-            format_backup_message(false, true, SavePathSource::Ludusavi),
-            "Backed up Aether data only (no local save files found)."
+            format_backup_message(
+                false,
+                true,
+                SavePathSource::Ludusavi,
+                &["Lua/manifests", "achievements"]
+            ),
+            "Backed up Lua/manifests, achievements (no local saves found)."
         );
         assert_eq!(
-            format_backup_message(false, false, SavePathSource::None),
+            format_backup_message(false, false, SavePathSource::None, &[]),
             "Nothing to back up for this game."
         );
 
@@ -755,6 +849,7 @@ mod tests {
             total_bytes: None,
             game_name: None,
             has_aether_artifacts: false,
+            aether_sha256: None,
         };
 
         let custom_games = build_restore_custom_games(Some(&remote_meta));
@@ -859,10 +954,23 @@ mod tests {
             total_bytes: Some(9216),
             game_name: Some("Portal 2".to_string()),
             has_aether_artifacts: true,
+            aether_sha256: None,
         };
 
+        let all_scope = SyncScopeFlags::default();
+
         // No remote and never synced -> LocalOnly
-        let local_only = classify_remote_status(620, None, None, false, true);
+        let local_only = classify_remote_status(
+            620,
+            None,
+            None,
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: true,
+                local_aether_sha: Some("art-v1"),
+            },
+        );
         assert_eq!(local_only.status, CloudSyncStatus::LocalOnly);
         assert_eq!(local_only.remote_updated_at, None);
 
@@ -872,17 +980,45 @@ mod tests {
             last_synced_at: Some(1500),
             ..Default::default()
         };
-        let artifact_synced =
-            classify_remote_status(620, Some(&artifact_only_state), None, false, true);
+        let artifact_synced = classify_remote_status(
+            620,
+            Some(&artifact_only_state),
+            None,
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: true,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(artifact_synced.status, CloudSyncStatus::UpToDate);
 
         // No remote saves, but an un-uploaded local save backup exists -> LocalOnly
-        let pending_upload =
-            classify_remote_status(620, Some(&artifact_only_state), None, true, true);
+        let pending_upload = classify_remote_status(
+            620,
+            Some(&artifact_only_state),
+            None,
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: true,
+                has_local_lua: true,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(pending_upload.status, CloudSyncStatus::LocalOnly);
 
         // Remote exists, no local checkpoint -> CloudNewer
-        let newer = classify_remote_status(620, None, Some(&remote), false, false);
+        let newer = classify_remote_status(
+            620,
+            None,
+            Some(&remote),
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: false,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(newer.status, CloudSyncStatus::CloudNewer);
         assert_eq!(newer.remote_machine_name.as_deref(), Some("DESKTOP-A"));
         assert_eq!(newer.remote_game_name.as_deref(), Some("Portal 2"));
@@ -894,40 +1030,104 @@ mod tests {
         let synced_state = AppCloudState {
             app_id: 620,
             last_synced_sha: Some("sha-remote".to_string()),
+            last_synced_at: Some(2000),
             ..Default::default()
         };
-        let up_to_date =
-            classify_remote_status(620, Some(&synced_state), Some(&remote), true, true);
+        let up_to_date = classify_remote_status(
+            620,
+            Some(&synced_state),
+            Some(&remote),
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: true,
+                has_local_lua: true,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(up_to_date.status, CloudSyncStatus::UpToDate);
 
-        // Remote artifact-only entry (empty sha) on a clean second PC -> CloudNewer
+        // Remote artifact-only entry (with aether_sha256) on a clean second PC -> CloudNewer
         let remote_artifact_only = SaveMachineMeta {
             content_sha256: String::new(),
             file_count: None,
             total_bytes: None,
             has_aether_artifacts: true,
+            aether_sha256: Some("art-v1".to_string()),
             ..remote.clone()
         };
-        let cloud_only_lua =
-            classify_remote_status(620, None, Some(&remote_artifact_only), false, false);
+        let cloud_only_lua = classify_remote_status(
+            620,
+            None,
+            Some(&remote_artifact_only),
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: false,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(cloud_only_lua.status, CloudSyncStatus::CloudNewer);
         assert_eq!(cloud_only_lua.remote_game_name.as_deref(), Some("Portal 2"));
         assert!(cloud_only_lua.has_remote_artifacts);
 
-        // Same artifact-only entry on PC 1 after syncing -> UpToDate
+        // Same artifact-only entry on PC 1 with matching local hash -> UpToDate
         let synced_artifact_state = AppCloudState {
             app_id: 620,
             last_synced_at: Some(2000),
+            last_synced_aether_sha: Some("art-v1".to_string()),
             ..Default::default()
         };
         let synced_lua = classify_remote_status(
             620,
             Some(&synced_artifact_state),
             Some(&remote_artifact_only),
-            false,
-            true,
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: true,
+                local_aether_sha: Some("art-v1"),
+            },
         );
         assert_eq!(synced_lua.status, CloudSyncStatus::UpToDate);
+
+        // Over time, local .lua or achievements change (art-v2 != art-v1) -> LocalOnly (needs upload)
+        let drifted_local = classify_remote_status(
+            620,
+            Some(&synced_artifact_state),
+            Some(&remote_artifact_only),
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: false,
+                has_local_lua: true,
+                local_aether_sha: Some("art-v2"),
+            },
+        );
+        assert_eq!(drifted_local.status, CloudSyncStatus::LocalOnly);
+
+        // Scope-aware: if user disabled saves and only Lua/achievements are enabled,
+        // matching artifacts are UpToDate even when remote saves differ.
+        let artifacts_only_scope = SyncScopeFlags {
+            include_saves: false,
+            include_achievements: true,
+            include_playtime: false,
+            include_lua_manifests: true,
+        };
+        let remote_with_art = SaveMachineMeta {
+            aether_sha256: Some("art-v1".to_string()),
+            ..remote.clone()
+        };
+        let scoped_up_to_date = classify_remote_status(
+            620,
+            Some(&synced_artifact_state),
+            Some(&remote_with_art),
+            RemoteStatusContext {
+                scope: artifacts_only_scope,
+                has_local_save_backup: false,
+                has_local_lua: true,
+                local_aether_sha: Some("art-v1"),
+            },
+        );
+        assert_eq!(scoped_up_to_date.status, CloudSyncStatus::UpToDate);
 
         // Pending conflict takes precedence -> Conflict
         let conflict_state = AppCloudState {
@@ -950,8 +1150,17 @@ mod tests {
             }),
             ..Default::default()
         };
-        let conflict =
-            classify_remote_status(620, Some(&conflict_state), Some(&remote), true, true);
+        let conflict = classify_remote_status(
+            620,
+            Some(&conflict_state),
+            Some(&remote),
+            RemoteStatusContext {
+                scope: all_scope,
+                has_local_save_backup: true,
+                has_local_lua: true,
+                local_aether_sha: None,
+            },
+        );
         assert_eq!(conflict.status, CloudSyncStatus::Conflict);
     }
 }

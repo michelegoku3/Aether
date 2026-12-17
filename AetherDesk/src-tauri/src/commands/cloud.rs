@@ -12,16 +12,17 @@ use crate::cloud::archive::{
     LOCAL_SAVES_META_NAME,
 };
 use crate::cloud::artifacts::{
-    collect_app_artifacts, restore_achievements_monotone, restore_lua_and_manifests,
-    restore_playtime_monotone, stage_collected_artifacts, ArtifactSyncOptions,
+    collect_app_artifacts_with_steam, describe_collected_artifacts, hash_collected_artifacts,
+    restore_achievements_monotone, restore_lua_and_manifests, restore_playtime_monotone,
+    stage_collected_artifacts, ArtifactSyncOptions,
 };
 use crate::cloud::engine::{
     build_restore_custom_games, classify_remote_status, decide_smart_sync, detect_save_conflict,
     dir_has_files, evaluate_sync_guards, format_backup_message, format_restore_message,
-    hash_directory_contents, plan_conflict_resolution, record_artifact_sync_checkpoint,
-    record_pending_conflict, record_save_source, record_sync_checkpoint,
-    summarize_directory_contents, LocalSaveSnapshot, SyncRunResult, SyncScopeFlags,
-    CLOUD_CONFIG_LOCK, PLAYTIME_GLOBAL_LOCK,
+    hash_directory_contents, plan_conflict_resolution, record_aether_sha_checkpoint,
+    record_artifact_sync_checkpoint, record_pending_conflict, record_save_source,
+    record_sync_checkpoint, summarize_directory_contents, LocalSaveSnapshot, RemoteStatusContext,
+    SyncRunResult, SyncScopeFlags, CLOUD_CONFIG_LOCK, PLAYTIME_GLOBAL_LOCK,
 };
 use crate::cloud::lock::CloudProcessLock;
 use crate::cloud::ludusavi::{
@@ -811,15 +812,40 @@ fn run_fetch_remote_status_blocking(
         all_app_ids.insert(app_id);
     }
 
+    let scope = scope_from_settings(settings, None);
+    let account_id = resolve_active_account_id(steam_root);
+    let artifact_opts = ArtifactSyncOptions {
+        include_achievements: scope.include_achievements,
+        include_playtime: false,
+        include_lua_manifests: scope.include_lua_manifests,
+    };
+    let artifacts_enabled = scope.include_lua_manifests || scope.include_achievements;
+
     let statuses = all_app_ids
         .into_iter()
         .map(|app_id| {
+            let local_aether_sha = if artifacts_enabled {
+                let collected = collect_app_artifacts_with_steam(
+                    &data_root,
+                    Some(steam_root),
+                    app_id,
+                    account_id,
+                    artifact_opts,
+                );
+                hash_collected_artifacts(&collected, artifact_opts)
+            } else {
+                None
+            };
             classify_remote_status(
                 app_id,
                 sync_state.apps.get(&app_id),
                 remote_index.apps.get(&app_id),
-                apps_with_local_saves.contains(&app_id),
-                apps_with_local_lua.contains(&app_id),
+                RemoteStatusContext {
+                    scope,
+                    has_local_save_backup: apps_with_local_saves.contains(&app_id),
+                    has_local_lua: apps_with_local_lua.contains(&app_id),
+                    local_aether_sha: local_aether_sha.as_deref(),
+                },
             )
         })
         .collect();
@@ -997,6 +1023,36 @@ fn run_smart_sync_game_inner(
         .apps
         .get(&app_id)
         .and_then(|s| s.last_synced_sha.as_deref());
+    let last_synced_aether = sync_state
+        .apps
+        .get(&app_id)
+        .and_then(|s| s.last_synced_aether_sha.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let artifact_opts = ArtifactSyncOptions {
+        include_achievements: scope.include_achievements,
+        include_playtime: false,
+        include_lua_manifests: scope.include_lua_manifests,
+    };
+    let artifacts_enabled = scope.include_lua_manifests || scope.include_achievements;
+    let local_aether_sha = if artifacts_enabled {
+        let collected = collect_app_artifacts_with_steam(
+            &data_root,
+            Some(steam_root),
+            app_id,
+            account_id,
+            artifact_opts,
+        );
+        hash_collected_artifacts(&collected, artifact_opts)
+    } else {
+        None
+    };
+    let remote_aether_sha = remote_meta
+        .as_ref()
+        .and_then(|m| m.aether_sha256.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let mut decision = decide_smart_sync(
         remote_meta.as_ref().map(|m| m.content_sha256.as_str()),
         local_summary.as_ref().map(|(sha, _, _)| sha.as_str()),
@@ -1011,6 +1067,17 @@ fn run_smart_sync_game_inner(
             || (decision == SmartSyncDecision::UpToDate && scope.include_lua_manifests))
     {
         decision = SmartSyncDecision::Restore;
+    } else if decision == SmartSyncDecision::UpToDate && artifacts_enabled {
+        let local_art = local_aether_sha.as_deref();
+        if local_art != remote_aether_sha {
+            if remote_aether_sha.is_some()
+                && (local_art.is_none() || last_synced_aether == local_art)
+            {
+                decision = SmartSyncDecision::Restore;
+            } else if local_art.is_some() {
+                decision = SmartSyncDecision::Backup;
+            }
+        }
     }
 
     crate::desk_log_info!(
@@ -2036,6 +2103,20 @@ fn run_backup_game_inner(
     let mut resolved_save_source = SavePathSource::None;
     let mut display_game_name: Option<String> =
         resolve_display_game_name(steam_root, app_id, None, None);
+    let artifact_opts = ArtifactSyncOptions {
+        include_achievements: scope.include_achievements,
+        include_playtime: scope.include_playtime,
+        include_lua_manifests: scope.include_lua_manifests,
+    };
+    let collected_artifacts = collect_app_artifacts_with_steam(
+        &data_root,
+        Some(steam_root),
+        app_id,
+        account_id,
+        artifact_opts,
+    );
+    let local_aether_sha = hash_collected_artifacts(&collected_artifacts, artifact_opts);
+    let artifact_labels = describe_collected_artifacts(&collected_artifacts, artifact_opts);
     let has_local_lua = has_local_lua_for_app(steam_root, &data_root, app_id);
 
     if scope.include_saves {
@@ -2125,7 +2206,8 @@ fn run_backup_game_inner(
                     file_count: Some(local_file_count),
                     total_bytes: Some(local_total_bytes),
                     game_name: display_game_name.clone(),
-                    has_aether_artifacts: has_local_lua,
+                    has_aether_artifacts: has_local_lua || local_aether_sha.is_some(),
+                    aether_sha256: local_aether_sha.clone(),
                 };
 
                 // Local-First: always persist latest.zip + meta.json under AetherData/backup/<app_id>/saves/
@@ -2231,17 +2313,7 @@ fn run_backup_game_inner(
     }
 
     if let Some(ref rc) = rclone {
-        let collected = collect_app_artifacts(
-            &data_root,
-            app_id,
-            account_id,
-            ArtifactSyncOptions {
-                include_achievements: scope.include_achievements,
-                include_playtime: scope.include_playtime,
-                include_lua_manifests: scope.include_lua_manifests,
-            },
-        );
-        let staged = stage_collected_artifacts(&collected, &staging_aether, app_id)?;
+        let staged = stage_collected_artifacts(&collected_artifacts, &staging_aether, app_id)?;
         if staged > 0 {
             let app_stage_dir = staging_aether.join("apps").join(app_id.to_string());
             if dir_has_files(&app_stage_dir) {
@@ -2273,6 +2345,7 @@ fn run_backup_game_inner(
                 }
             }
             artifacts_synced = true;
+            record_aether_sha_checkpoint(&mut sync_state, app_id, local_aether_sha.clone());
             if !saves_synced {
                 let artifact_meta = SaveMachineMeta {
                     app_id,
@@ -2290,6 +2363,7 @@ fn run_backup_game_inner(
                     total_bytes: None,
                     game_name: display_game_name.clone(),
                     has_aether_artifacts: true,
+                    aether_sha256: local_aether_sha,
                 };
                 if let Some(idx) = shared_index {
                     commit_shared_remote_index_entry(
@@ -2309,13 +2383,18 @@ fn run_backup_game_inner(
                     now,
                     CloudSyncDirection::Backup,
                 );
-                save_state(&state_dir, &sync_state)?;
             }
+            save_state(&state_dir, &sync_state)?;
         }
     }
 
     let message = if has_cloud {
-        format_backup_message(saves_synced, artifacts_synced, resolved_save_source)
+        format_backup_message(
+            saves_synced,
+            artifacts_synced,
+            resolved_save_source,
+            &artifact_labels,
+        )
     } else if saves_synced {
         "Backed up game saves locally.".to_string()
     } else {
@@ -2729,14 +2808,31 @@ fn run_restore_game_inner(
         }
     }
 
-    if artifacts_synced && !saves_synced {
-        record_artifact_sync_checkpoint(
-            &mut sync_state,
+    if artifacts_synced {
+        let post_restore_opts = ArtifactSyncOptions {
+            include_achievements: scope.include_achievements,
+            include_playtime: false,
+            include_lua_manifests: scope.include_lua_manifests,
+        };
+        let post_restore_collected = collect_app_artifacts_with_steam(
+            &data_root,
+            Some(steam_root),
             app_id,
-            None,
-            now,
-            CloudSyncDirection::Restore,
+            account_id,
+            post_restore_opts,
         );
+        let restored_aether_sha =
+            hash_collected_artifacts(&post_restore_collected, post_restore_opts);
+        record_aether_sha_checkpoint(&mut sync_state, app_id, restored_aether_sha);
+        if !saves_synced {
+            record_artifact_sync_checkpoint(
+                &mut sync_state,
+                app_id,
+                None,
+                now,
+                CloudSyncDirection::Restore,
+            );
+        }
         save_state(&state_dir, &sync_state)?;
     }
 

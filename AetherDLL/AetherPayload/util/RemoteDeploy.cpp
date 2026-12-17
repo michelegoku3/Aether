@@ -43,8 +43,6 @@ LoadOutcome LoadDllDetailed(HANDLE process, LPCWSTR dllPath) {
     return outcome;
 }
 
-bool LoadDll(HANDLE process, LPCWSTR dllPath) {
-    return LoadDllDetailed(process, dllPath) == LoadOutcome::Loaded;
-}
+bool LoadDll(HANDLE process, LPCWSTR dllPath) { return LoadDllDetailed(process, dllPath) == LoadOutcome::Loaded; }
 
 } // namespace ac::remoteinject

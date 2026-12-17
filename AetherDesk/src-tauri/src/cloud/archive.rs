@@ -728,6 +728,7 @@ mod tests {
             total_bytes: Some(11),
             game_name: Some("Portal 2".to_string()),
             has_aether_artifacts: true,
+            aether_sha256: None,
         }
     }
 

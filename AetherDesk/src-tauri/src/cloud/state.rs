@@ -49,6 +49,8 @@ pub struct AppCloudState {
     #[serde(default)]
     pub last_synced_sha: Option<String>,
     #[serde(default)]
+    pub last_synced_aether_sha: Option<String>,
+    #[serde(default)]
     pub last_synced_at: Option<u64>,
     #[serde(default)]
     pub last_direction: Option<CloudSyncDirection>,

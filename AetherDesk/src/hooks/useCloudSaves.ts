@@ -205,7 +205,7 @@ export function useCloudSaves(
           setConflict(result.conflict);
           onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
         } else {
-          if (result.phase === 'synced' && result.savesSynced) {
+          if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
             markAppSyncedInRemoteCache(appId, result.syncedAt);
           }
           onStatus?.(result.message || 'Cloud backup completed.', 'success');
@@ -251,7 +251,7 @@ export function useCloudSaves(
           scopeOverride,
         });
         setConflict(null);
-        if (result.phase === 'synced' && result.savesSynced) {
+        if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
           markAppSyncedInRemoteCache(appId, result.syncedAt);
         }
         onStatus?.(result.message || 'Cloud restore completed.', 'success');
@@ -303,7 +303,7 @@ export function useCloudSaves(
           onStatus?.('Cloud save conflict detected. Choose which version to keep.', 'info');
         } else {
           setConflict(null);
-          if (result.phase === 'synced' && result.savesSynced) {
+          if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
             markAppSyncedInRemoteCache(appId, result.syncedAt);
           }
           onStatus?.(result.message || 'Cloud sync completed.', 'success');

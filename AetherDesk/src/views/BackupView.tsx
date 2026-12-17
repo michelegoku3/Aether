@@ -192,14 +192,20 @@ function formatRelativeTime(epochSecs: number | null): string {
   return new Date(epochSecs * 1000).toLocaleDateString();
 }
 
-function cloudStatusPillMeta(status: CloudSyncStatus): { label: string; className: string } | null {
+function cloudStatusPillMeta(
+  status: CloudSyncStatus,
+  hasRemoteRecord = false
+): { label: string; className: string } | null {
   switch (status) {
     case 'upToDate':
       return { label: 'Up to date', className: 'backup-status-pill backup-status-pill--upToDate' };
     case 'cloudNewer':
       return { label: 'Cloud newer ↓', className: 'backup-status-pill backup-status-pill--cloudNewer' };
     case 'localOnly':
-      return { label: 'Local only ↑', className: 'backup-status-pill backup-status-pill--localOnly' };
+      return {
+        label: hasRemoteRecord ? 'Local newer ↑' : 'Local only ↑',
+        className: 'backup-status-pill backup-status-pill--localOnly',
+      };
     case 'conflict':
       return { label: 'Conflict !', className: 'backup-status-pill backup-status-pill--conflict' };
     default:
@@ -420,6 +426,14 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           const saved = await invoke<AppSettings>('save_settings', { settings: next, base: current });
           setSettings((prev) => (prev ? { ...saved, ...patch } : saved));
           onSettingsUpdated?.(saved);
+          const scopeChanged =
+            'cloud_include_saves' in patch ||
+            'cloud_include_achievements' in patch ||
+            'cloud_include_playtime' in patch ||
+            'cloud_include_lua_manifests' in patch;
+          if (scopeChanged && (saved.cloud_provider ?? '').trim().length > 0) {
+            void cloud.refreshRemoteStatus();
+          }
         })
         .catch(async (err) => {
           showToast(toErrorMessage(err), 'error');
@@ -431,7 +445,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           }
         });
     },
-    [onSettingsUpdated, showToast]
+    [onSettingsUpdated, showToast, cloud.refreshRemoteStatus]
   );
 
   const handleToolInstalled = async () => {
@@ -1086,7 +1100,8 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
                     const effectiveStatus: CloudSyncStatus = entry.pendingConflict
                       ? 'conflict'
                       : (remoteStatus?.status ?? 'unknown');
-                    const statusPill = cloudStatusPillMeta(effectiveStatus);
+                    const hasRemoteRecord = Boolean(remoteStatus?.remoteUpdatedAt);
+                    const statusPill = cloudStatusPillMeta(effectiveStatus, hasRemoteRecord);
                     const remoteSubtitle = remoteStatus ? formatRemoteMetaSubtitle(remoteStatus) : null;
                     const isRowBusy = cloud.activeAppId === entry.appId;
                     const isMenuOpen = openMenuAppId === entry.appId;

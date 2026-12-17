@@ -343,8 +343,7 @@ void RecordProactiveFailure(const LookupKey& key) {
             }
         }
     }
-    AC_LOG_WARN(kModule,
-                "sm=proactive_manifest event=failed depot=%u gid=%llu attempt=%d/%d next_phase=%s",
+    AC_LOG_WARN(kModule, "sm=proactive_manifest event=failed depot=%u gid=%llu attempt=%d/%d next_phase=%s",
                 key.depotId, static_cast<unsigned long long>(key.gid), attempts, kMaxProactiveRetries,
                 exhausted ? "Exhausted" : "Backoff");
 }
@@ -374,8 +373,8 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             if (HasLocalManifest(key.gid, key.depotId)) {
                 std::lock_guard<std::mutex> lock(g_proactiveMutex);
                 g_proactiveStates.erase(key);
-                AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=local_hit_skip depot=%u gid=%llu",
-                             key.depotId, static_cast<unsigned long long>(key.gid));
+                AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=local_hit_skip depot=%u gid=%llu", key.depotId,
+                             static_cast<unsigned long long>(key.gid));
                 continue;
             }
             if (InstallHubcapManifest(key.gid, key.depotId)) {
@@ -422,8 +421,8 @@ bool EnqueueProactive(const LookupKey& key) {
         return false; // inside the backoff window
     state.phase = ProactivePhase::Queued;
     g_proactiveQueue.push_back(key);
-    AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=queued depot=%u gid=%llu attempts=%d",
-                 key.depotId, static_cast<unsigned long long>(key.gid), state.attempts);
+    AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=queued depot=%u gid=%llu attempts=%d", key.depotId,
+                 static_cast<unsigned long long>(key.gid), state.attempts);
     if (!g_proactiveWorkerStarted) {
         g_proactiveWorkerStarted = true;
         if (!workers::StartWorker("manifest_proactive", ProactiveWorkerLoop)) {

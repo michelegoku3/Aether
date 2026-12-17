@@ -17,6 +17,7 @@ export interface RemoteAppStatus {
   remoteSha256: string | null;
   remoteGameName?: string | null;
   hasRemoteArtifacts?: boolean;
+  remoteAetherSha256?: string | null;
 }
 
 export type CloudConflictResolution = 'keepLocal' | 'useRemote';
@@ -90,6 +91,7 @@ export interface AppCloudState {
   appId: number;
   ludusaviGameName: string | null;
   lastSyncedSha: string | null;
+  lastSyncedAetherSha?: string | null;
   lastSyncedAt: number | null;
   lastDirection: CloudSyncDirection | null;
   pendingConflict: CloudConflictInfo | null;
