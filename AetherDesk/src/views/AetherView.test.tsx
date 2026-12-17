@@ -415,70 +415,70 @@ const makeAdvisory = (overrides: Partial<SteamUpdateAdvisory> = {}): SteamUpdate
   isBlocked: true,
   minDll: '1.1.1',
   dllUpdateRecommended: false,
+  updateAvailable: false,
   downgradeAvailable: false,
   downgradeTargetBuild: null,
   ...overrides,
 });
 
 describe('AetherView Steam update advisory indicator', () => {
-  it('shows the pulsing green dot on Unlock Update when blocked and update-safe', async () => {
-    mockInvokeCommands({ get_settings: {} });
+  it('replaces Block/Unlock with Update + pulsing green dot when updateAvailable is true and invokes downgrade_steam_client', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: false,
+      downgrade_steam_client: 'Steam updated to build 1794536281.',
+    });
+    const onRefreshSteamAdvisory = vi.fn().mockResolvedValue(undefined);
     const { container } = render(
       <AetherView
         {...baseProps()}
         dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true })}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true, updateAvailable: true })}
+        onRefreshSteamAdvisory={onRefreshSteamAdvisory}
       />
     );
     await act(async () => {});
 
-    const unlockBtn = screen.getByRole('button', { name: 'Unlock Update' });
+    const steamPanel = screen.getByText('Steam', { selector: '.panel-title' }).closest('.aether-panel') as HTMLElement;
+    const buttons = within(steamPanel).getAllByRole('button');
+    expect(buttons).toHaveLength(2);
+    const updateBtn = within(steamPanel).getByRole('button', { name: 'Update' });
     const dot = container.querySelector('.btn-update-dot.steam-safe');
     expect(dot).not.toBeNull();
-    expect(unlockBtn.contains(dot)).toBe(true);
-    expect(dot?.getAttribute('title')).toMatch(/Unlock Update/i);
+    expect(updateBtn.contains(dot)).toBe(true);
+
+    fireEvent.click(updateBtn);
+    await act(async () => {});
+
+    expect(invokeMock).toHaveBeenCalledWith('downgrade_steam_client', { allowSteamKill: false });
+    expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(true);
   });
 
-  it('hides the green dot for non-safe states or when Steam updates are not blocked', async () => {
+  it('shows normal Block/Unlock Update with no dots when neither updateAvailable nor downgradeAvailable is true', async () => {
     mockInvokeCommands({ get_settings: {} });
 
-    for (const state of ['update-pending-review', 'up-to-date', 'unknown', 'local-ahead'] as const) {
+    for (const advisory of [
+      makeAdvisory({ state: 'up-to-date', updateAvailable: false, downgradeAvailable: false }),
+      makeAdvisory({ state: 'update-pending-review', updateAvailable: false, downgradeAvailable: false }),
+      makeAdvisory({ channel: 'beta', state: 'up-to-date', updateAvailable: false, downgradeAvailable: false }),
+    ]) {
       const { container, unmount } = render(
         <AetherView
           {...baseProps()}
           dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
-          steamUpdateAdvisory={makeAdvisory({ state })}
+          steamUpdateAdvisory={advisory}
         />
       );
       await act(async () => {});
+      const steamPanel = screen
+        .getByText('Steam', { selector: '.panel-title' })
+        .closest('.aether-panel') as HTMLElement;
+      expect(within(steamPanel).getAllByRole('button')).toHaveLength(2);
+      expect(within(steamPanel).getByRole('button', { name: 'Unlock Update' })).toBeTruthy();
       expect(container.querySelector('.btn-update-dot.steam-safe')).toBeNull();
+      expect(container.querySelector('.btn-update-dot.steam-downgrade')).toBeNull();
       unmount();
     }
-
-    const { container } = render(
-      <AetherView
-        {...baseProps()}
-        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: false }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: false })}
-      />
-    );
-    await act(async () => {});
-    expect(container.querySelector('.btn-update-dot.steam-safe')).toBeNull();
-  });
-
-  it('adds a reminder tooltip on Block Update when unblocked-waiting-for-update', async () => {
-    mockInvokeCommands({ get_settings: {} });
-    render(
-      <AetherView
-        {...baseProps()}
-        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: false }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'unblocked-waiting-for-update', isBlocked: false })}
-      />
-    );
-    await act(async () => {});
-
-    const blockBtn = screen.getByRole('button', { name: 'Block Update' });
-    expect(blockBtn.getAttribute('title')).toMatch(/launch Steam/i);
   });
 
   it('refreshes the steam advisory after toggling the update block', async () => {
@@ -492,7 +492,7 @@ describe('AetherView Steam update advisory indicator', () => {
       <AetherView
         {...baseProps()}
         dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe' })}
+        steamUpdateAdvisory={makeAdvisory({ state: 'up-to-date', updateAvailable: false })}
         onRefreshSteamAdvisory={onRefreshSteamAdvisory}
       />
     );
@@ -504,7 +504,7 @@ describe('AetherView Steam update advisory indicator', () => {
     expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(false);
   });
 
-  it('shows a reminder toast after install_aether_dll when Steam is behind and update-safe', async () => {
+  it('shows a reminder toast after install_aether_dll when a verified Steam update is ready', async () => {
     const showSpy = vi.spyOn(toast, 'show');
     mockInvokeCommands({
       get_settings: {},
@@ -516,7 +516,7 @@ describe('AetherView Steam update advisory indicator', () => {
         {...baseProps()}
         isUpdateAvailable
         dllStatus={{ isInstalled: true, installedVersion: '1.0.3', isSteamBlocked: true }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true })}
+        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true, updateAvailable: true })}
       />
     );
     await act(async () => {});
@@ -528,14 +528,14 @@ describe('AetherView Steam update advisory indicator', () => {
     await act(async () => {});
 
     expect(showSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/Unlock Update/i),
+      expect.stringMatching(/Update/i),
       'info',
       expect.objectContaining({ replaceKey: 'steam-update-reminder' })
     );
     showSpy.mockRestore();
   });
 
-  it('shows Downgrade button with pulsing red dot when downgradeAvailable is true and invokes downgrade_steam_client', async () => {
+  it('replaces Block/Unlock with Downgrade + pulsing red dot when downgradeAvailable is true and keeps 2 buttons', async () => {
     mockInvokeCommands({
       get_settings: {},
       probe_steam_running: false,
@@ -557,7 +557,9 @@ describe('AetherView Steam update advisory indicator', () => {
     );
     await act(async () => {});
 
-    const downgradeBtn = screen.getByRole('button', { name: 'Downgrade' });
+    const steamPanel = screen.getByText('Steam', { selector: '.panel-title' }).closest('.aether-panel') as HTMLElement;
+    expect(within(steamPanel).getAllByRole('button')).toHaveLength(2);
+    const downgradeBtn = within(steamPanel).getByRole('button', { name: 'Downgrade' });
     const redDot = container.querySelector('.btn-update-dot.steam-downgrade');
     expect(redDot).not.toBeNull();
     expect(downgradeBtn.contains(redDot)).toBe(true);
@@ -567,21 +569,6 @@ describe('AetherView Steam update advisory indicator', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('downgrade_steam_client', { allowSteamKill: false });
     expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(true);
-  });
-
-  it('hides the Downgrade button when downgradeAvailable is false', async () => {
-    mockInvokeCommands({ get_settings: {} });
-    const { container } = render(
-      <AetherView
-        {...baseProps()}
-        dllStatus={{ isInstalled: true, installedVersion: '1.1.1', isSteamBlocked: true }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'up-to-date', downgradeAvailable: false })}
-      />
-    );
-    await act(async () => {});
-
-    expect(screen.queryByRole('button', { name: 'Downgrade' })).toBeNull();
-    expect(container.querySelector('.btn-update-dot.steam-downgrade')).toBeNull();
   });
 });
 

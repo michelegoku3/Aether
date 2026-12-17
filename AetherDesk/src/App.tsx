@@ -148,7 +148,7 @@ export default function App() {
           steamBusy={steam.busy}
           dllUpdateAvailable={updates.dllUpdateAvailable || updates.deskUpdateAvailable}
           updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
-          steamSafeUpdateAvailable={dll.status.isSteamBlocked && updates.steamUpdateAdvisory?.state === 'update-safe'}
+          steamSafeUpdateAvailable={Boolean(updates.steamUpdateAdvisory?.updateAvailable)}
           steamDowngradeAvailable={Boolean(updates.steamUpdateAdvisory?.downgradeAvailable)}
         />
 

@@ -72,6 +72,7 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: '1.1.1',
       dllUpdateRecommended: false,
+      updateAvailable: false,
       downgradeAvailable: false,
       downgradeTargetBuild: null,
     };
@@ -123,6 +124,7 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: null,
       dllUpdateRecommended: false,
+      updateAvailable: false,
       downgradeAvailable: false,
       downgradeTargetBuild: null,
     };
@@ -135,6 +137,7 @@ describe('useUpdateCoordinator', () => {
       isBlocked: true,
       minDll: null,
       dllUpdateRecommended: false,
+      updateAvailable: false,
       downgradeAvailable: false,
       downgradeTargetBuild: null,
     };

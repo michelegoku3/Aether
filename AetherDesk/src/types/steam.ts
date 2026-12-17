@@ -34,6 +34,7 @@ export interface SteamUpdateAdvisory {
   isBlocked: boolean;
   minDll: string | null;
   dllUpdateRecommended: boolean;
+  updateAvailable: boolean;
   downgradeAvailable: boolean;
   downgradeTargetBuild: number | null;
 }

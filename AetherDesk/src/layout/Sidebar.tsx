@@ -90,10 +90,7 @@ export const Sidebar = memo(function Sidebar({
               title="Steam is on an unapproved build — downgrade to the approved version."
             ></span>
           ) : steamSafeUpdateAvailable ? (
-            <span
-              className="sidebar-update-dot steam-safe"
-              title="A verified Steam client update is ready to unlock!"
-            ></span>
+            <span className="sidebar-update-dot steam-safe" title="A verified Steam client update is ready!"></span>
           ) : null}
         </button>
 

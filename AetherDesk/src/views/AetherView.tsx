@@ -40,7 +40,7 @@ type SteamGatedAction =
   | { kind: 'resetPath' }
   | { kind: 'blockSteamUpdates' }
   | { kind: 'unblockSteamUpdates' }
-  | { kind: 'downgradeSteam' }
+  | { kind: 'syncSteam'; mode: 'update' | 'downgrade' }
   | { kind: 'uninstallDesk'; deleteUserData: boolean };
 
 /**
@@ -70,8 +70,8 @@ export const AetherView = memo(function AetherView({
    *  listener only lives for the duration of one update. */
   const [isDeskUpdating, setIsDeskUpdating] = useState(false);
   const deskUpdateProgress = useDeskUpdateProgress(isDeskUpdating);
-  const [isSteamDowngrading, setIsSteamDowngrading] = useState(false);
-  const steamDowngradeProgress = useSteamDowngradeProgress(isSteamDowngrading);
+  const [steamSyncMode, setSteamSyncMode] = useState<'update' | 'downgrade' | null>(null);
+  const steamDowngradeProgress = useSteamDowngradeProgress(steamSyncMode !== null);
   /** Reset Path gate: the irreversible-confirm popup. Only mounted while
    *  open so its 10-second countdown restarts on every open. */
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -157,8 +157,10 @@ export const AetherView = memo(function AetherView({
   })();
 
   const steamDowngradeLine = (() => {
-    if (!isSteamDowngrading) return null;
-    if (!steamDowngradeProgress) return 'Preparing Steam client downgrade...';
+    if (!steamSyncMode) return null;
+    const verb = steamSyncMode === 'update' ? 'Updating' : 'Downgrading';
+    const noun = steamSyncMode === 'update' ? 'update' : 'downgrade';
+    if (!steamDowngradeProgress) return `Preparing Steam client ${noun}...`;
     const { phase, completedPackages, totalPackages, targetBuild, elapsedSeconds } = steamDowngradeProgress;
     const seconds = `${elapsedSeconds}s`;
 
@@ -168,9 +170,9 @@ export const AetherView = memo(function AetherView({
       case 'downloading':
         return `Downloading & verifying Steam packages ${completedPackages}/${totalPackages} (${seconds})`;
       case 'closing-steam':
-        return `Closing Steam before applying downgrade (${seconds})`;
+        return `Closing Steam before applying ${noun} (${seconds})`;
       case 'applying':
-        return `Downgrading Steam to build ${targetBuild} (${seconds})`;
+        return `${verb} Steam to build ${targetBuild} (${seconds})`;
       case 'verifying':
         return `Verifying Steam build ${targetBuild} & locking updates (${seconds})`;
       case 'restarting':
@@ -298,9 +300,9 @@ export const AetherView = memo(function AetherView({
       const result = await invoke<string>('install_aether_dll', args);
       showStatus(result, 'success');
       await refreshAfterDllChange();
-      if (steamUpdateAdvisory?.state === 'update-safe') {
+      if (steamUpdateAdvisory?.updateAvailable) {
         toast.show(
-          'AetherDLL installed. Your Steam client is blocked on an older build — click Unlock Update, launch Steam to update, then Block Update again.',
+          'AetherDLL installed. A verified Steam client update is ready — click Update in the Steam section to apply it and re-lock updates automatically.',
           'info',
           { replaceKey: 'steam-update-reminder' }
         );
@@ -352,16 +354,17 @@ export const AetherView = memo(function AetherView({
     }
   };
 
-  const downgradeSteamClient = async (allowSteamKill: boolean) => {
+  const syncSteamClient = async (mode: 'update' | 'downgrade', allowSteamKill: boolean) => {
     const args: SteamKillConsentArgs = { allowSteamKill };
-    setIsSteamDowngrading(true);
+    setSteamSyncMode(mode);
     try {
       const msg = await invoke<string>('downgrade_steam_client', args);
       showStatus(msg, 'success');
     } catch (err: unknown) {
-      showStatus(`Steam downgrade failed: ${toErrorMessage(err)}`, 'error');
+      const label = mode === 'update' ? 'Steam update' : 'Steam downgrade';
+      showStatus(`${label} failed: ${toErrorMessage(err)}`, 'error');
     } finally {
-      setIsSteamDowngrading(false);
+      setSteamSyncMode(null);
       await onDllStatusChange().catch(() => {});
       await onRefreshSteamAdvisory?.(true).catch(() => {});
     }
@@ -379,8 +382,8 @@ export const AetherView = memo(function AetherView({
         return setSteamUpdateBlock(true, allowSteamKill);
       case 'unblockSteamUpdates':
         return setSteamUpdateBlock(false, allowSteamKill);
-      case 'downgradeSteam':
-        return downgradeSteamClient(allowSteamKill);
+      case 'syncSteam':
+        return syncSteamClient(action.mode, allowSteamKill);
       case 'uninstallDesk':
         return cleanSteamThenUninstall(action.deleteUserData, allowSteamKill);
     }
@@ -478,17 +481,14 @@ export const AetherView = memo(function AetherView({
     return 'N/A';
   };
 
-  const showSteamSafeDot = dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'update-safe';
   const showSteamDowngrade = Boolean(steamUpdateAdvisory?.downgradeAvailable);
-  const showUnblockedReminder =
-    !dllStatus.isSteamBlocked && steamUpdateAdvisory?.state === 'unblocked-waiting-for-update';
-  const steamSafeTooltip =
-    'A verified Steam client update is ready: Unlock Update, launch Steam to update, then Block Update again.';
+  const showSteamUpdate = !showSteamDowngrade && Boolean(steamUpdateAdvisory?.updateAvailable);
+  const steamUpdateTooltip = steamUpdateAdvisory?.approvedBuild
+    ? `Update Steam to the approved Stable build (s${steamUpdateAdvisory.approvedBuild}) and lock updates automatically.`
+    : 'Update Steam to the approved Stable build and lock updates automatically.';
   const steamDowngradeTooltip = steamUpdateAdvisory?.downgradeTargetBuild
-    ? `Downgrade Steam to the approved Stable build (s${steamUpdateAdvisory.downgradeTargetBuild}) and lock updates.`
-    : 'Downgrade Steam to the approved Stable build and lock updates.';
-  const unblockedReminderTooltip =
-    'Steam updates are unlocked: launch Steam to finish updating before blocking updates again.';
+    ? `Downgrade Steam to the approved Stable build (s${steamUpdateAdvisory.downgradeTargetBuild}) and lock updates automatically.`
+    : 'Downgrade Steam to the approved Stable build and lock updates automatically.';
 
   return (
     <div className="aether-view">
@@ -604,25 +604,29 @@ export const AetherView = memo(function AetherView({
           <span className="panel-meta">{formatSteamBuild(steamUpdateAdvisory)}</span>
         </div>
         <div className="panel-actions">
-          <button
-            onClick={() => void handleToggleSteamBlock()}
-            className="panel-btn"
-            disabled={isProcessing}
-            title={showSteamSafeDot ? steamSafeTooltip : showUnblockedReminder ? unblockedReminderTooltip : undefined}
-          >
-            {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
-            {showSteamSafeDot && <span className="btn-update-dot steam-safe" title={steamSafeTooltip}></span>}
-          </button>
-
-          {showSteamDowngrade && (
+          {showSteamDowngrade ? (
             <button
-              onClick={() => void requestSteamGatedAction({ kind: 'downgradeSteam' })}
+              onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'downgrade' })}
               className="panel-btn"
               disabled={isProcessing}
               title={steamDowngradeTooltip}
             >
               Downgrade
               <span className="btn-update-dot steam-downgrade" title={steamDowngradeTooltip}></span>
+            </button>
+          ) : showSteamUpdate ? (
+            <button
+              onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'update' })}
+              className="panel-btn"
+              disabled={isProcessing}
+              title={steamUpdateTooltip}
+            >
+              Update
+              <span className="btn-update-dot steam-safe" title={steamUpdateTooltip}></span>
+            </button>
+          ) : (
+            <button onClick={() => void handleToggleSteamBlock()} className="panel-btn" disabled={isProcessing}>
+              {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
             </button>
           )}
 
