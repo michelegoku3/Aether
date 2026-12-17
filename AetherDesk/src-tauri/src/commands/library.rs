@@ -519,7 +519,65 @@ pub async fn apply_specific_version_edits(
                 "The selected version could not be completed with the Hubcap key (generation failed or unsupported). Check the build/version.".to_string(),
             );
         }
-        let generated = resolution.generated;
+        let mut generated = resolution.generated;
+
+        // Best-effort preparation of currently mounted ACF manifests so Steam
+        // can read the delta source from `depotcache` before hot-reloading the
+        // new `.lua`. Local backup hits cost zero network/quota; missing source
+        // manifests never block the version switch.
+        let diff_pins =
+            crate::manifest::resolver::collect_mounted_diff_pins(&steam_path, app_id, &pins);
+        if !diff_pins.is_empty() {
+            let diff_generation = if settings.hubcap_api_key.trim().is_empty() {
+                crate::manifest::resolver::Generation::PublicMirrorOnly
+            } else {
+                crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
+            };
+            match crate::manifest::resolver::resolve_cancellable(
+                crate::manifest::resolver::ManifestRequest {
+                    steam_path: steam_path.clone(),
+                    app_id,
+                    pins: diff_pins.clone(),
+                    generation: diff_generation,
+                },
+                Some(&cancel),
+            )
+            .await
+            {
+                Ok(diff_res) => {
+                    crate::desk_log_info!(
+                        "manifest",
+                        "Mounted ACF diff manifest prep app_id={} checked={} restored={} generated={} missing={}",
+                        app_id,
+                        diff_pins.len(),
+                        diff_res.restored,
+                        diff_res.generated.len(),
+                        diff_res.missing.len()
+                    );
+                    if !diff_res.missing.is_empty() {
+                        crate::desk_log_warn!(
+                            "manifest",
+                            "Mounted ACF diff manifest(s) still missing for app_id={}: {:?}",
+                            app_id,
+                            diff_res
+                                .missing
+                                .iter()
+                                .map(|p| format!("{}_{}", p.depot_id, p.manifest_id))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    generated.extend(diff_res.generated);
+                }
+                Err(err) => {
+                    crate::desk_log_warn!(
+                        "manifest",
+                        "Mounted ACF diff manifest prep failed for app_id={} (continuing): {}",
+                        app_id,
+                        err
+                    );
+                }
+            }
+        }
 
         job.transition(
             AcquisitionPhase::PreparingCommit,

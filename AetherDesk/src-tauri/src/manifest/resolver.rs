@@ -639,6 +639,42 @@ pub struct CompletenessReport {
     pub missing: Vec<DepotManifestPin>,
 }
 
+/// Collects currently mounted ACF depot manifests that differ from `target_pins`.
+///
+/// Steam reads the currently mounted manifest from `depotcache` to compute the
+/// update/downgrade delta against the new pinned manifest. Pre-restoring these
+/// source manifests before writing the new `.lua` prevents Steam from hitting
+/// `GetManifestRequestCode` for an already-backed-up source manifest.
+pub fn collect_mounted_diff_pins(
+    steam_path: &str,
+    app_id: u32,
+    target_pins: &[DepotManifestPin],
+) -> Vec<DepotManifestPin> {
+    let mut seen: std::collections::HashSet<(u32, String)> = target_pins
+        .iter()
+        .map(|pin| (pin.depot_id, pin.manifest_id.clone()))
+        .collect();
+    let mut diff_pins = Vec::new();
+    for library in
+        crate::steam::library::SteamLibraryScanner::new(steam_path).discover_library_paths()
+    {
+        for (depot_id, manifest_id) in
+            crate::steam::acf::SteamAcfEditor::for_app(&library, app_id).installed_depot_manifests()
+        {
+            if depot_id == 0 || manifest_id.is_empty() {
+                continue;
+            }
+            if seen.insert((depot_id, manifest_id.clone())) {
+                diff_pins.push(DepotManifestPin {
+                    depot_id,
+                    manifest_id,
+                });
+            }
+        }
+    }
+    diff_pins
+}
+
 /// Completeness gate shared by every pipeline: each pin must be available in
 /// the primary depotcache, Steam's secondary cache, or the per-game backup —
 /// exactly the locations [`resolve`] restores from, so a manifest that counts
@@ -687,5 +723,38 @@ mod cancel_tests {
         .await
         .expect_err("cancelled request must fail immediately");
         assert!(is_cancelled_error(&err));
+    }
+
+    #[test]
+    fn collects_mounted_acf_diff_pins_excluding_target_pins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let steamapps = dir.path().join("steamapps");
+        std::fs::create_dir_all(&steamapps).expect("steamapps");
+        std::fs::write(
+            steamapps.join("appmanifest_3618390.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"3618390\"\n\t\"InstalledDepots\"\n\t{\n\t\t\"3618391\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"4291634265288467784\"\n\t\t\t\"size\"\t\t\"1234\"\n\t\t}\n\t\t\"3618392\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"7403215487620125937\"\n\t\t\t\"size\"\t\t\"5678\"\n\t\t}\n\t}\n}\n",
+        )
+        .expect("write acf");
+
+        let target_pins = vec![
+            DepotManifestPin {
+                depot_id: 3618391,
+                manifest_id: "1213153101249091636".to_string(),
+            },
+            DepotManifestPin {
+                depot_id: 3618392,
+                manifest_id: "7403215487620125937".to_string(),
+            },
+        ];
+
+        let diff_pins =
+            collect_mounted_diff_pins(&dir.path().to_string_lossy(), 3618390, &target_pins);
+        assert_eq!(
+            diff_pins,
+            vec![DepotManifestPin {
+                depot_id: 3618391,
+                manifest_id: "4291634265288467784".to_string(),
+            }]
+        );
     }
 }
