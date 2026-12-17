@@ -48,6 +48,7 @@ std::mutex s_sendMutex;
 HINTERNET s_wsHandle = nullptr;
 std::atomic<std::uint64_t> s_nextCdpId{1};
 std::atomic<bool> s_started{false};
+std::atomic<bool> s_enabled{false};
 
 bool HttpGetLoopback(std::uint16_t port, const wchar_t* path, std::string& outBody) {
     outBody.clear();
@@ -260,7 +261,7 @@ void HandleBindingCall(const std::string& sessionId, const std::string& payload,
 }
 
 void TryAttachIfStorePage(const std::string& targetId, std::string_view type, std::string_view url) {
-    if (targetId.empty()) {
+    if (targetId.empty() || !s_enabled.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -551,6 +552,7 @@ void BridgeWorkerLoop(std::atomic<bool>& stopFlag) {
 } // namespace
 
 void StartBridge() {
+    s_enabled.store(true, std::memory_order_release);
     if (s_started.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -558,6 +560,73 @@ void StartBridge() {
         s_started.store(false, std::memory_order_release);
         AC_LOG_WARN(kModule, "Could not start steamui_store worker.");
     }
+}
+
+void OnSettingChanged(bool enabled) {
+    s_enabled.store(enabled, std::memory_order_release);
+    if (enabled) {
+        StartBridge();
+        std::vector<std::string> sessions;
+        {
+            std::lock_guard<std::mutex> lock(s_sessionsMutex);
+            for (const auto& [sid, info] : s_sessions) {
+                if (info.appId != 0) {
+                    sessions.push_back(sid);
+                }
+            }
+        }
+        static const std::string kEscapedScript = json::Escape(kStoreButtonJs);
+        for (const auto& sid : sessions) {
+            SendCdpCommand("Runtime.evaluate", "{\"expression\":\"" + kEscapedScript + "\"}", sid);
+        }
+        return;
+    }
+
+    std::vector<std::string> sessions;
+    {
+        std::lock_guard<std::mutex> lock(s_sessionsMutex);
+        for (const auto& [sid, info] : s_sessions) {
+            sessions.push_back(sid);
+        }
+    }
+    constexpr std::string_view kRemoveExpr = "var b=document.getElementById('aether-store-add-btn');if(b)b.remove();";
+    const std::string params = "{\"expression\":\"" + json::Escape(kRemoveExpr) + "\"}";
+    for (const auto& sid : sessions) {
+        SendCdpCommand("Runtime.evaluate", params, sid);
+    }
+    AC_LOG_INFO(kModule, "Steam Store Add button disabled; removed button from %zu session(s).", sessions.size());
+}
+
+void OnLibraryChanged() {
+    {
+        std::lock_guard<std::mutex> lock(s_stateMutex);
+        s_stateMachine.ReconcileLibrary([](std::uint32_t id) { return luadata::HasDepot(id); });
+    }
+
+    std::vector<std::pair<std::string, std::uint32_t>> activeSessions;
+    {
+        std::lock_guard<std::mutex> lock(s_sessionsMutex);
+        activeSessions.reserve(s_sessions.size());
+        for (const auto& [sid, info] : s_sessions) {
+            if (info.appId != 0) {
+                activeSessions.emplace_back(sid, info.appId);
+            }
+        }
+    }
+    if (activeSessions.empty()) {
+        return;
+    }
+
+    for (const auto& [sid, appId] : activeSessions) {
+        const bool inLibrary = luadata::HasDepot(appId);
+        AppUiSnapshot snap;
+        {
+            std::lock_guard<std::mutex> lock(s_stateMutex);
+            snap = s_stateMachine.QueryStatus(appId, inLibrary);
+        }
+        PushSnapshotToSession(sid, snap);
+    }
+    AC_LOG_DEBUG(kModule, "Library changed; synced %zu open store session(s).", activeSessions.size());
 }
 
 } // namespace ac::steamui::store

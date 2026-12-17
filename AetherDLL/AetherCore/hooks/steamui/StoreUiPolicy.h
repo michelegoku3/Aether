@@ -120,12 +120,29 @@ class StoreAddStateMachine {
             return snap;
         }
         if (it != entries_.end()) {
+            if (it->second.state == ButtonState::Added) {
+                entries_.erase(it);
+                AppUiSnapshot snap;
+                snap.appId = appId;
+                snap.state = ButtonState::Idle;
+                return snap;
+            }
             return ToSnapshot(appId, it->second);
         }
         AppUiSnapshot snap;
         snap.appId = appId;
         snap.state = ButtonState::Idle;
         return snap;
+    }
+
+    template <typename Pred> void ReconcileLibrary(Pred&& isInLibrary) {
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (it->second.state == ButtonState::Added && !isInLibrary(it->first)) {
+                it = entries_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
 
     AddRequestDecision RequestAdd(std::uint32_t appId, bool inLibrary) {

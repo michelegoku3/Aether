@@ -75,6 +75,20 @@ void StoreUiPolicyTest() {
         // QueryStatus reports Added once in library
         auto after = sm.QueryStatus(730, true);
         CHECK_EQ(static_cast<int>(after.state), static_cast<int>(ButtonState::Added));
+
+        // Removing the game from the library flips Added back to Idle ("Add")
+        auto removed = sm.QueryStatus(730, false);
+        CHECK_EQ(static_cast<int>(removed.state), static_cast<int>(ButtonState::Idle));
+        CHECK_EQ(std::string(ButtonLabel(removed.state)), std::string("Add"));
+
+        // ReconcileLibrary drops stale Added entries while preserving in-flight Adding jobs
+        auto d3 = sm.RequestAdd(810, false);
+        CHECK_EQ(static_cast<int>(d3.action), static_cast<int>(AddAction::StartJob));
+        auto d4 = sm.RequestAdd(820, false);
+        CHECK(sm.OnJobFinished(820, d4.generation, true, "ryuu", "Done").has_value());
+        sm.ReconcileLibrary([](std::uint32_t) { return false; });
+        CHECK_EQ(static_cast<int>(sm.QueryStatus(810, false).state), static_cast<int>(ButtonState::Adding));
+        CHECK_EQ(static_cast<int>(sm.QueryStatus(820, false).state), static_cast<int>(ButtonState::Idle));
     }
 
     // Sidecar launch planning

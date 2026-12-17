@@ -262,10 +262,17 @@ Settings Settings::Load(const std::string& configPath, bool* valid) {
         }
     }
 
+    // [steam_store]
+    if (auto* steamStore = tbl["steam_store"].as_table()) {
+        if (auto v = (*steamStore)["add_button"].value<bool>()) {
+            s.steamStoreAddButton = *v;
+        }
+    }
+
     AC_LOG_INFO("Settings",
                 "Loaded %s (level=%s, keep_last_session=%d, lua extra paths: %zu, "
                 "mirror: %s, manifest_restore=%d, presence: default=%s show=%zu of=%zu excl=%zu, "
-                "library: banner=%d apps=%zu owner=%llu).",
+                "library: banner=%d apps=%zu owner=%llu, store_btn=%d).",
                 configPath.c_str(),
                 s.logLevel == LogLevel::Trace   ? "trace"
                 : s.logLevel == LogLevel::Debug ? "debug"
@@ -277,7 +284,7 @@ Settings Settings::Load(const std::string& configPath, bool* valid) {
                 s.manifestRestoreOnStartup ? 1 : 0, s.presenceDefaultShowOnline ? "showonline" : "none",
                 s.presenceShowOnlineApps.size(), s.presenceAetherOnlineApps.size(), s.presenceExcludeApps.size(),
                 s.libraryOwnerBanner ? 1 : 0, s.libraryOwnerBannerApps.size(),
-                static_cast<unsigned long long>(s.libraryOwnerBannerSteamId));
+                static_cast<unsigned long long>(s.libraryOwnerBannerSteamId), s.steamStoreAddButton ? 1 : 0);
     if (valid)
         *valid = true;
     return s;

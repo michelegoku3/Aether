@@ -391,8 +391,11 @@ void InitThreadLogic(HMODULE self) {
     ac::steamui::ApplyLegacySharingWarningPolicy(g_state.steamInstallPath,
                                                  ctx.settings && ctx.settings->libraryOwnerBanner);
     // 2d. Ensure the race-free `.cef-enable-remote-debugging` NTFS junction is
-    //     present before steamwebhelper initializes so Steam exposes CEF CDP.
-    ac::steamui::cdp::EnsureCdpMarkerJunction(g_state.steamInstallPath);
+    //     present before steamwebhelper initializes when the Steam Store "Add"
+    //     button toggle is enabled.
+    if (ctx.settings && ctx.settings->steamStoreAddButton) {
+        ac::steamui::cdp::EnsureCdpMarkerJunction(g_state.steamInstallPath);
+    }
     InitSteamclientStage();
     // Non-fatal: missing tables only degrade gracefully (some hooks are
     // skipped, the late-pattern retry covers them). Carried for a future
@@ -411,8 +414,10 @@ void InitThreadLogic(HMODULE self) {
     StartSafetyNetsStage();
     StartWatchersStage(ctx);
     // 10e. Start the event-driven CEF CDP bridge that injects the Steam Store
-    //      "Add" button and invokes AetherDesk as an on-demand sidecar.
-    ac::steamui::store::StartBridge();
+    //      "Add" button when enabled in Settings.
+    if (ctx.settings && ctx.settings->steamStoreAddButton) {
+        ac::steamui::store::StartBridge();
+    }
 
     // 11. Steam client channel: read <steam>\package\beta, the branch marker
     //     Steam writes (empty/absent on stable), and publish it for status.json.

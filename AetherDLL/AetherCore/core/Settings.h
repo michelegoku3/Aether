@@ -107,6 +107,11 @@ struct Settings {
     // managed game exits. Default OFF until AetherDesk enables Cloud Saves.
     bool cloudAutoSyncOnExit = false;
 
+    // [steam_store]
+    // Inject an "Add" / "Added" button on Steam Store game pages via CEF CDP.
+    // Default OFF until enabled in AetherDesk Settings.
+    bool steamStoreAddButton = false;
+
     // Parses the TOML at configPath.
     static Settings Load(const std::string& configPath, bool* valid = nullptr);
 

@@ -30,6 +30,8 @@
 #include "hooks/steamui/AppOverviewHooks.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
+#include "hooks/steamui/CdpDiscovery.h"
+#include "hooks/steamui/StoreUiBridge.h"
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/ProductInfoRequest.h"
@@ -408,6 +410,7 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
         log::ResetDedup();
         pipewatch::ResetSessionTracking();
         status::Write();
+        ac::steamui::store::OnLibraryChanged();
         AC_LOG_INFO(kModule, "Lua hot-reload refresh complete.");
     }
 
@@ -479,6 +482,16 @@ void Run() {
                             static_cast<unsigned long long>(currentSettings->libraryOwnerBannerSteamId));
                 ac::appmanifest::RequestOwnerApply();
                 ac::family::RequestRefresh();
+            }
+            const bool storeBtnChanged = !previousSettings || !currentSettings ||
+                                         previousSettings->steamStoreAddButton != currentSettings->steamStoreAddButton;
+            if (storeBtnChanged && currentSettings) {
+                AC_LOG_INFO(kModule, "Steam Store Add button setting reloaded (enabled=%d).",
+                            currentSettings->steamStoreAddButton ? 1 : 0);
+                if (currentSettings->steamStoreAddButton) {
+                    ac::steamui::cdp::EnsureCdpMarkerJunction(g_state.steamInstallPath);
+                }
+                ac::steamui::store::OnSettingChanged(currentSettings->steamStoreAddButton);
             }
         }
         if (count == 0) {
