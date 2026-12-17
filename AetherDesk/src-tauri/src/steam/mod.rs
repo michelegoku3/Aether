@@ -4,6 +4,7 @@ pub mod app_names;
 pub mod appinfo;
 pub mod appworkshop;
 pub mod compat;
+pub mod downgrade;
 pub mod library;
 pub mod loginusers;
 pub mod resolve;

@@ -1,0 +1,1105 @@
+//! Native Windows x64 Steam client downgrade engine.
+//!
+//! Downloads the pinned Valve client manifest and packages from Valve's CDN,
+//! verifies every package's SHA-256 before touching the Steam directory, backs
+//! up `steam.cfg` / `package/beta`, serves the verified files over an ephemeral
+//! `127.0.0.1:0` HTTP server to `steam.exe -forcesteamupdate`, freezes client
+//! updates via [`SteamUpdateGuard`], verifies the resulting build ID, and
+//! restarts Steam.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, Semaphore};
+use tokio::task::JoinSet;
+
+use crate::steam::resolve::resolve_steam_path;
+use crate::steam::update_advisory::{
+    detect_local_steam_build, detect_local_steam_channel, has_valid_manifest_url,
+    resolve_remote_policy,
+};
+use crate::steam::update_guard::SteamUpdateGuard;
+
+pub const STEAM_DOWNGRADE_PROGRESS_EVENT: &str = "steam-downgrade://progress";
+
+const VALVE_CDN_BASE: &str = "https://media.steampowered.com/client/";
+const MANIFEST_FILE_NAME: &str = "steam_client_win64";
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+const PACKAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const PACKAGE_READ_TIMEOUT: Duration = Duration::from_secs(180);
+const BOOTSTRAPPER_TIMEOUT: Duration = Duration::from_secs(300);
+const STEAM_RUNNING_REFUSE_ERROR: &str =
+    "Steam is currently running. Close Steam completely before downgrading the Steam client.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SteamDowngradePhase {
+    FetchingManifest,
+    Downloading,
+    ClosingSteam,
+    Applying,
+    Verifying,
+    Restarting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamDowngradeProgress {
+    pub phase: SteamDowngradePhase,
+    pub completed_packages: usize,
+    pub total_packages: usize,
+    pub target_build: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestPackage {
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedManifest {
+    pub version: u64,
+    pub packages: Vec<ManifestPackage>,
+}
+
+static DOWNGRADE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// Process-wide mutual exclusion guard preventing concurrent downgrade runs.
+#[derive(Debug)]
+pub struct DowngradeGuard;
+
+impl DowngradeGuard {
+    pub fn try_acquire() -> Result<Self, String> {
+        if DOWNGRADE_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("A Steam downgrade is already in progress.".to_string());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for DowngradeGuard {
+    fn drop(&mut self) {
+        DOWNGRADE_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DowngradeBackup {
+    pub dir: PathBuf,
+    pub had_steam_cfg: bool,
+    pub had_beta_marker: bool,
+}
+
+fn is_safe_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.contains('\0')
+        && !name.contains('?')
+        && !name.contains('#')
+}
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Parses a Valve `steam_client_win64` KV1 manifest and verifies its version
+/// matches `expected_build`.
+pub fn parse_client_manifest(raw: &str, expected_build: u64) -> Result<ParsedManifest, String> {
+    let version_re = Regex::new(r#""version"\s+"(\d+)""#)
+        .map_err(|e| format!("Failed to compile version regex: {e}"))?;
+    let version = version_re
+        .captures(raw)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<u64>().ok())
+        .ok_or_else(|| "Downloaded manifest does not contain a valid version field.".to_string())?;
+
+    if version != expected_build {
+        return Err(format!(
+            "Downloaded manifest version ({version}) does not match expected approved build ({expected_build})."
+        ));
+    }
+
+    let block_re = Regex::new(r#"(?ms)^\s+"[^"]+"\r?\n\s+\{(.*?)^\s+\}"#)
+        .map_err(|e| format!("Failed to compile block regex: {e}"))?;
+    let pair_re = Regex::new(r#""([^"]+)"\s+"([^"]+)""#)
+        .map_err(|e| format!("Failed to compile pair regex: {e}"))?;
+
+    let mut packages = Vec::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
+
+    for cap in block_re.captures_iter(raw) {
+        let body = &cap[1];
+        let mut fields: HashMap<&str, &str> = HashMap::new();
+        for pair in pair_re.captures_iter(body) {
+            if let (Some(k), Some(v)) = (pair.get(1), pair.get(2)) {
+                fields.insert(k.as_str(), v.as_str());
+            }
+        }
+
+        if !fields.contains_key("file") {
+            continue;
+        }
+
+        let (name, sha_raw) = if let Some(&zipvz) = fields.get("zipvz") {
+            let sha = fields
+                .get("sha2vz")
+                .copied()
+                .ok_or_else(|| format!("Manifest entry '{zipvz}' is missing sha2vz."))?;
+            (zipvz, sha)
+        } else {
+            let file = fields["file"];
+            let sha = fields
+                .get("sha2")
+                .copied()
+                .ok_or_else(|| format!("Manifest entry '{file}' is missing sha2."))?;
+            (file, sha)
+        };
+
+        if !is_safe_package_name(name) {
+            return Err(format!("Manifest contains unsafe package name: '{name}'"));
+        }
+
+        let sha_lower = sha_raw.trim().to_ascii_lowercase();
+        if !is_valid_sha256_hex(&sha_lower) {
+            return Err(format!(
+                "Manifest entry '{name}' has an invalid SHA-256 digest."
+            ));
+        }
+
+        if let Some(existing_sha) = seen.get(name) {
+            if existing_sha != &sha_lower {
+                return Err(format!(
+                    "Manifest entry '{name}' appears twice with conflicting SHA-256 digests."
+                ));
+            }
+            continue;
+        }
+
+        seen.insert(name.to_string(), sha_lower.clone());
+        packages.push(ManifestPackage {
+            name: name.to_string(),
+            sha256: sha_lower,
+        });
+    }
+
+    if packages.is_empty() {
+        return Err("Downloaded manifest contains no downloadable packages.".to_string());
+    }
+
+    Ok(ParsedManifest { version, packages })
+}
+
+/// Computes the lowercase hex SHA-256 digest of a file using streaming reads.
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Backs up `steam.cfg` and `package/beta` before mutating the Steam folder.
+pub fn backup_steam_config(steam_dir: &Path, stamp: &str) -> Result<DowngradeBackup, String> {
+    let backup_dir = steam_dir.join(format!("downgrade-backup-{stamp}"));
+    fs::create_dir_all(&backup_dir).map_err(|e| {
+        format!(
+            "Failed to create downgrade backup folder '{}': {e}",
+            backup_dir.display()
+        )
+    })?;
+
+    let cfg_src = steam_dir.join("steam.cfg");
+    let had_steam_cfg = cfg_src.is_file();
+    if had_steam_cfg {
+        fs::copy(&cfg_src, backup_dir.join("steam.cfg"))
+            .map_err(|e| format!("Failed to back up steam.cfg: {e}"))?;
+    }
+
+    let beta_src = steam_dir.join("package").join("beta");
+    let had_beta_marker = beta_src.is_file();
+    if had_beta_marker {
+        fs::copy(&beta_src, backup_dir.join("beta"))
+            .map_err(|e| format!("Failed to back up package/beta: {e}"))?;
+    }
+
+    Ok(DowngradeBackup {
+        dir: backup_dir,
+        had_steam_cfg,
+        had_beta_marker,
+    })
+}
+
+/// Restores `steam.cfg` from a downgrade backup when the bootstrapper fails so
+/// a previously blocked installation is never left silently unblocked.
+pub fn restore_steam_cfg_if_present(
+    steam_dir: &Path,
+    backup: &DowngradeBackup,
+) -> Result<(), String> {
+    if !backup.had_steam_cfg {
+        return Ok(());
+    }
+    let src = backup.dir.join("steam.cfg");
+    if !src.is_file() {
+        return Ok(());
+    }
+    fs::copy(&src, steam_dir.join("steam.cfg"))
+        .map_err(|e| format!("Failed to restore steam.cfg from backup: {e}"))?;
+    Ok(())
+}
+
+/// Ephemeral `127.0.0.1:0` HTTP/1.1 server serving only the verified manifest
+/// and package allowlist to Steam's bootstrapper.
+pub struct LocalPackageServer {
+    port: u16,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+impl LocalPackageServer {
+    pub async fn start(
+        manifest_path: PathBuf,
+        allowed_files: HashMap<String, PathBuf>,
+    ) -> Result<Self, String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Failed to bind local downgrade HTTP server: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read local server port: {e}"))?
+            .port();
+
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let manifest = Arc::new(manifest_path);
+        let allowed = Arc::new(allowed_files);
+
+        crate::desk_log_info!(
+            "steam_downgrade",
+            "Local package server listening on http://127.0.0.1:{} ({} verified packages)",
+            port,
+            allowed.len()
+        );
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        crate::desk_log_info!("steam_downgrade", "Local package server shutting down (port {})", port);
+                        break;
+                    }
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((stream, _peer)) => {
+                                let manifest = Arc::clone(&manifest);
+                                let allowed = Arc::clone(&allowed);
+                                tokio::spawn(async move {
+                                    if let Err(err) = handle_http_connection(stream, &manifest, &allowed).await {
+                                        crate::desk_log_warn!("steam_downgrade", "Local server connection error: {}", err);
+                                    }
+                                });
+                            }
+                            Err(err) => {
+                                crate::desk_log_warn!("steam_downgrade", "Local server accept error: {}", err);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            shutdown_tx: Some(shutdown_tx),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for LocalPackageServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn handle_http_connection(
+    mut stream: TcpStream,
+    manifest_path: &Path,
+    allowed_files: &HashMap<String, PathBuf>,
+) -> Result<(), String> {
+    let mut header_buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        header_buf.extend_from_slice(&chunk[..n]);
+        if header_buf.windows(4).any(|w| w == b"\r\n\r\n") || header_buf.len() >= 8192 {
+            break;
+        }
+    }
+
+    let request_text = String::from_utf8_lossy(&header_buf);
+    let request_line = request_text.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("");
+
+    let is_head = method.eq_ignore_ascii_case("HEAD");
+    if !method.eq_ignore_ascii_case("GET") && !is_head {
+        let _ = stream
+            .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return Ok(());
+    }
+
+    let path_only = raw_target.split('?').next().unwrap_or("");
+    let requested_name = path_only.trim_start_matches('/');
+
+    let resolved: Option<&Path> = if !is_safe_package_name(requested_name) {
+        None
+    } else if requested_name.starts_with(MANIFEST_FILE_NAME) {
+        Some(manifest_path)
+    } else {
+        allowed_files.get(requested_name).map(PathBuf::as_path)
+    };
+
+    let Some(file_path) = resolved else {
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "Local server: {} {} -> 404 Not Found",
+            method,
+            raw_target
+        );
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return Ok(());
+    };
+
+    let meta = tokio::fs::metadata(file_path)
+        .await
+        .map_err(|e| format!("metadata failed for '{}': {e}", file_path.display()))?;
+    let len = meta.len();
+
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(headers.as_bytes())
+        .await
+        .map_err(|e| format!("write headers failed: {e}"))?;
+
+    if !is_head {
+        let mut file = tokio::fs::File::open(file_path)
+            .await
+            .map_err(|e| format!("open failed for '{}': {e}", file_path.display()))?;
+        tokio::io::copy(&mut file, &mut stream)
+            .await
+            .map_err(|e| format!("stream body failed: {e}"))?;
+    }
+
+    let _ = stream.shutdown().await;
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Local server: {} {} -> 200 OK ({} bytes)",
+        method,
+        requested_name,
+        len
+    );
+    Ok(())
+}
+
+fn utc_backup_stamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let of_day = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096).div_euclid(365);
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2).div_euclid(153);
+    let day = doy - (153 * mp + 2).div_euclid(5) + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        of_day / 3_600,
+        (of_day % 3_600) / 60,
+        of_day % 60
+    )
+}
+
+async fn download_single_package(
+    client: reqwest::Client,
+    work_dir: PathBuf,
+    pkg: ManifestPackage,
+) -> Result<(String, PathBuf), String> {
+    let dest = work_dir.join(&pkg.name);
+    if dest.is_file() {
+        let check_path = dest.clone();
+        let existing_hash = tokio::task::spawn_blocking(move || sha256_file_hex(&check_path))
+            .await
+            .map_err(|e| format!("SHA-256 task failed: {e}"))??;
+        if existing_hash == pkg.sha256 {
+            crate::desk_log_info!(
+                "steam_downgrade",
+                "Package cache hit (SHA-256 verified): {}",
+                pkg.name
+            );
+            return Ok((pkg.name, dest));
+        }
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "Cached package '{}' failed SHA-256 check; re-downloading",
+            pkg.name
+        );
+        let _ = fs::remove_file(&dest);
+    }
+
+    let url = format!("{}{}", VALVE_CDN_BASE, pkg.name);
+    crate::desk_log_info!("steam_downgrade", "Downloading package: {}", pkg.name);
+
+    let mut response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download '{}': {e}", pkg.name))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Valve CDN returned HTTP {} for '{}'.",
+            response.status().as_u16(),
+            pkg.name
+        ));
+    }
+
+    let part_path = work_dir.join(format!("{}.part", pkg.name));
+    let mut file = File::create(&part_path)
+        .map_err(|e| format!("Failed to create '{}': {e}", part_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut total_bytes: u64 = 0;
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Download stream interrupted for '{}': {e}", pkg.name))?
+    {
+        file.write_all(&chunk)
+            .map_err(|e| format!("Failed writing '{}': {e}", part_path.display()))?;
+        hasher.update(&chunk);
+        total_bytes += chunk.len() as u64;
+    }
+
+    file.flush()
+        .map_err(|e| format!("Failed flushing '{}': {e}", part_path.display()))?;
+    drop(file);
+
+    let actual_sha = hex_encode(&hasher.finalize());
+    if actual_sha != pkg.sha256 {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "SHA-256 mismatch for '{}' (expected {}, got {}). Steam was not modified.",
+            pkg.name, pkg.sha256, actual_sha
+        ));
+    }
+
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+    fs::rename(&part_path, &dest)
+        .map_err(|e| format!("Failed finalizing package '{}': {e}", pkg.name))?;
+
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Verified package '{}' ({} bytes, SHA-256 OK)",
+        pkg.name,
+        total_bytes
+    );
+    Ok((pkg.name, dest))
+}
+
+async fn download_and_verify_packages<F>(
+    work_dir: &Path,
+    packages: Vec<ManifestPackage>,
+    target_build: u64,
+    on_progress: Arc<F>,
+) -> Result<HashMap<String, PathBuf>, String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
+    let total = packages.len();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+    let client =
+        crate::updater::http::update_client_with(PACKAGE_CONNECT_TIMEOUT, PACKAGE_READ_TIMEOUT);
+
+    on_progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::Downloading,
+        completed_packages: 0,
+        total_packages: total,
+        target_build,
+    });
+
+    let mut set = JoinSet::new();
+    for pkg in packages {
+        let sem = Arc::clone(&semaphore);
+        let client = client.clone();
+        let dir = work_dir.to_path_buf();
+        let done = Arc::clone(&completed);
+        let progress_cb = Arc::clone(&on_progress);
+
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| "Download scheduler closed.".to_string())?;
+            let result = download_single_package(client, dir, pkg).await?;
+            let finished = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress_cb(SteamDowngradeProgress {
+                phase: SteamDowngradePhase::Downloading,
+                completed_packages: finished,
+                total_packages: total,
+                target_build,
+            });
+            Ok::<(String, PathBuf), String>(result)
+        });
+    }
+
+    let mut verified_files = HashMap::with_capacity(total);
+    let mut expected_names = HashSet::with_capacity(total);
+    while let Some(joined) = set.join_next().await {
+        let (name, path) = joined.map_err(|e| format!("Package download task panicked: {e}"))??;
+        expected_names.insert(name.clone());
+        verified_files.insert(name, path);
+    }
+
+    if verified_files.len() != total {
+        return Err(format!(
+            "Incomplete package download ({}/{}). Steam was not modified.",
+            verified_files.len(),
+            total
+        ));
+    }
+
+    Ok(verified_files)
+}
+
+fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String> {
+    let steam_exe = steam_dir.join("steam.exe");
+    let override_url = format!("http://127.0.0.1:{port}");
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Launching Steam bootstrapper: '{}' -forcesteamupdate -forcepackagedownload -overridepackageurl {} -exitsteam",
+        steam_exe.display(),
+        override_url
+    );
+
+    let mut child = Command::new(&steam_exe)
+        .args([
+            "-forcesteamupdate",
+            "-forcepackagedownload",
+            "-overridepackageurl",
+            &override_url,
+            "-exitsteam",
+        ])
+        .current_dir(steam_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to start steam.exe for downgrade: {e}"))?;
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(-1);
+                crate::desk_log_info!(
+                    "steam_downgrade",
+                    "Steam bootstrapper exited after {:.1}s with exit code {}",
+                    started.elapsed().as_secs_f32(),
+                    code
+                );
+                return Ok(code);
+            }
+            Ok(None) => {
+                if started.elapsed() >= BOOTSTRAPPER_TIMEOUT {
+                    crate::desk_log_error!(
+                        "steam_downgrade",
+                        "Steam bootstrapper timed out after {}s; terminating process",
+                        BOOTSTRAPPER_TIMEOUT.as_secs()
+                    );
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Steam downgrade timed out after {} seconds.",
+                        BOOTSTRAPPER_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Failed while waiting for Steam bootstrapper: {err}"
+                ));
+            }
+        }
+    }
+}
+
+/// Runs the end-to-end native Steam client downgrade to the approved Stable
+/// build published in `MigoReleases/state/steam_update.json`.
+pub async fn run_steam_downgrade<F>(
+    steam_path: &str,
+    allow_steam_kill: bool,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
+    let _guard = DowngradeGuard::try_acquire()?;
+    let progress = Arc::new(on_progress);
+
+    let steam_dir = resolve_steam_path(steam_path).map_err(|e| e.message(steam_path))?;
+    let initial_channel = detect_local_steam_channel(&steam_dir);
+    let initial_build = detect_local_steam_build(&steam_dir);
+
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Starting Steam client downgrade (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={})",
+        steam_dir.display(),
+        initial_channel,
+        initial_build,
+        allow_steam_kill
+    );
+
+    let policy = resolve_remote_policy(true).await?;
+    let target_build = policy.stable.approved_build;
+    if target_build == 0 {
+        return Err("No approved Stable Steam build is currently published.".to_string());
+    }
+    let manifest_url = policy
+        .stable
+        .manifest_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| has_valid_manifest_url(Some(u)))
+        .ok_or_else(|| "Downgrade manifest URL is not available in the remote policy.".to_string())?
+        .to_string();
+
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Resolved downgrade target: build {} from {}",
+        target_build,
+        manifest_url
+    );
+
+    progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::FetchingManifest,
+        completed_packages: 0,
+        total_packages: 0,
+        target_build,
+    });
+
+    let work_dir = std::env::temp_dir().join(format!("aether-steam-downgrade-{target_build}"));
+    fs::create_dir_all(&work_dir).map_err(|e| {
+        format!(
+            "Failed to create temporary downgrade folder '{}': {e}",
+            work_dir.display()
+        )
+    })?;
+
+    let manifest_client =
+        crate::updater::http::update_client_with(MANIFEST_TIMEOUT, MANIFEST_TIMEOUT);
+    let manifest_response = manifest_client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch pinned Steam manifest: {e}"))?;
+    if !manifest_response.status().is_success() {
+        return Err(format!(
+            "Failed to fetch pinned Steam manifest: HTTP {}",
+            manifest_response.status().as_u16()
+        ));
+    }
+    let manifest_raw = manifest_response
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading pinned Steam manifest body: {e}"))?;
+
+    let parsed = parse_client_manifest(&manifest_raw, target_build)?;
+    let manifest_path = work_dir.join(MANIFEST_FILE_NAME);
+    fs::write(&manifest_path, manifest_raw.as_bytes())
+        .map_err(|e| format!("Failed saving pinned manifest to temp folder: {e}"))?;
+
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Pinned manifest verified (version={}, packages={})",
+        parsed.version,
+        parsed.packages.len()
+    );
+
+    let total_packages = parsed.packages.len();
+    let verified_files = download_and_verify_packages(
+        &work_dir,
+        parsed.packages,
+        target_build,
+        Arc::clone(&progress),
+    )
+    .await?;
+
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "All {} packages verified via SHA-256. Proceeding to close Steam.",
+        verified_files.len()
+    );
+
+    progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::ClosingSteam,
+        completed_packages: total_packages,
+        total_packages,
+        target_build,
+    });
+
+    let close_dir = steam_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::core::steam_process::ensure_steam_closed_with_message(
+            &close_dir,
+            allow_steam_kill,
+            STEAM_RUNNING_REFUSE_ERROR,
+            "a Steam client downgrade",
+        )
+    })
+    .await
+    .map_err(|e| format!("Steam shutdown task failed: {e}"))??;
+    crate::core::steam_monitor::mark(false);
+
+    let stamp = utc_backup_stamp();
+    let backup = backup_steam_config(&steam_dir, &stamp)?;
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Backed up Steam config to '{}' (had_steam_cfg={}, had_beta_marker={})",
+        backup.dir.display(),
+        backup.had_steam_cfg,
+        backup.had_beta_marker
+    );
+
+    // Remove `package/beta` and `steam.cfg` BEFORE running `-forcesteamupdate`:
+    // `package/beta` would otherwise ask the bootstrapper for the beta manifest,
+    // and `BootStrapperInhibitAll=Enable` can prevent the downgrade itself.
+    let beta_path = steam_dir.join("package").join("beta");
+    if beta_path.is_file() {
+        fs::remove_file(&beta_path)
+            .map_err(|e| format!("Failed to remove package/beta before downgrade: {e}"))?;
+        crate::desk_log_info!(
+            "steam_downgrade",
+            "Removed package/beta to switch to Stable"
+        );
+    }
+    let cfg_path = steam_dir.join("steam.cfg");
+    if cfg_path.is_file() {
+        fs::remove_file(&cfg_path)
+            .map_err(|e| format!("Failed to remove steam.cfg before downgrade: {e}"))?;
+        crate::desk_log_info!(
+            "steam_downgrade",
+            "Temporarily removed steam.cfg so bootstrapper can apply downgrade"
+        );
+    }
+
+    let server = LocalPackageServer::start(manifest_path, verified_files).await?;
+    let port = server.port();
+
+    progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::Applying,
+        completed_packages: total_packages,
+        total_packages,
+        target_build,
+    });
+
+    let run_dir = steam_dir.clone();
+    let bootstrapper_result =
+        tokio::task::spawn_blocking(move || run_bootstrapper_blocking(&run_dir, port))
+            .await
+            .map_err(|e| format!("Steam bootstrapper task failed: {e}"))
+            .and_then(|inner| inner);
+
+    server.shutdown();
+
+    if let Err(err) = bootstrapper_result {
+        crate::desk_log_error!("steam_downgrade", "Bootstrapper failed: {}", err);
+        let _ = restore_steam_cfg_if_present(&steam_dir, &backup);
+        return Err(err);
+    }
+
+    progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::Verifying,
+        completed_packages: total_packages,
+        total_packages,
+        target_build,
+    });
+
+    // Ensure no lingering bootstrapper/helper process holds Steam files before
+    // verifying and writing `steam.cfg`.
+    let settle_dir = steam_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::core::steam_process::shutdown_steam_for_restart(&settle_dir)
+    })
+    .await;
+
+    if beta_path.is_file() {
+        let _ = fs::remove_file(&beta_path);
+    }
+
+    let resulting_build = detect_local_steam_build(&steam_dir);
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Post-downgrade build check: expected={}, detected={:?}",
+        target_build,
+        resulting_build
+    );
+
+    if resulting_build != Some(target_build) {
+        let _ = restore_steam_cfg_if_present(&steam_dir, &backup);
+        return Err(format!(
+            "Steam downgrade did not land on build {target_build} (detected: {:?}). Check the Logs tab for details.",
+            resulting_build
+        ));
+    }
+
+    SteamUpdateGuard::new(&steam_dir).block_updates()?;
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Froze Steam updates via steam.cfg (BootStrapperInhibitAll=Enable + BootStrapperForceSelfUpdate=Disable)"
+    );
+
+    if let Err(err) = fs::remove_dir_all(&work_dir) {
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "Could not clean up temporary downgrade cache '{}': {}",
+            work_dir.display(),
+            err
+        );
+    }
+
+    progress(SteamDowngradeProgress {
+        phase: SteamDowngradePhase::Restarting,
+        completed_packages: total_packages,
+        total_packages,
+        target_build,
+    });
+
+    let spawn_dir = steam_dir.clone();
+    let spawned =
+        tokio::task::spawn_blocking(move || crate::core::steam_process::spawn_steam(&spawn_dir))
+            .await
+            .map_err(|e| format!("Steam restart task failed: {e}"))??;
+    crate::core::steam_monitor::mark(true);
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Steam downgrade complete (build {}); relaunched '{}'",
+        target_build,
+        spawned.display()
+    );
+
+    Ok(format!(
+        "Steam downgraded to build {target_build}, updates locked, and Steam is restarting."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    const SAMPLE_SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SAMPLE_SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn sample_manifest() -> String {
+        format!(
+            "\"win64\"\n{{\n\t\"version\"\t\t\"1794536281\"\n\t\"bins_win64\"\n\t{{\n\t\t\"file\"\t\t\"bins_win64.zip\"\n\t\t\"sha2\"\t\t\"0000000000000000000000000000000000000000000000000000000000000000\"\n\t\t\"zipvz\"\t\t\"bins_win64.zip.vz.abc\"\n\t\t\"sha2vz\"\t\t\"{SAMPLE_SHA_A}\"\n\t}}\n\t\"raw_pkg\"\n\t{{\n\t\t\"file\"\t\t\"raw_pkg.zip\"\n\t\t\"sha2\"\t\t\"{SAMPLE_SHA_B}\"\n\t}}\n}}\n"
+        )
+    }
+
+    #[test]
+    fn parse_client_manifest_extracts_zipvz_and_file_entries() {
+        let parsed = parse_client_manifest(&sample_manifest(), 1794536281).expect("parse manifest");
+        assert_eq!(parsed.version, 1794536281);
+        assert_eq!(parsed.packages.len(), 2);
+        assert_eq!(parsed.packages[0].name, "bins_win64.zip.vz.abc");
+        assert_eq!(parsed.packages[0].sha256, SAMPLE_SHA_A);
+        assert_eq!(parsed.packages[1].name, "raw_pkg.zip");
+        assert_eq!(parsed.packages[1].sha256, SAMPLE_SHA_B);
+    }
+
+    #[test]
+    fn parse_client_manifest_rejects_version_mismatch_and_unsafe_paths() {
+        let err = parse_client_manifest(&sample_manifest(), 1799999999).expect_err("wrong version");
+        assert!(err.contains("1799999999"));
+
+        let traversal = format!(
+            "\"win64\"\n{{\n\t\"version\"\t\t\"1794536281\"\n\t\"evil\"\n\t{{\n\t\t\"file\"\t\t\"../evil.zip\"\n\t\t\"sha2\"\t\t\"{SAMPLE_SHA_A}\"\n\t}}\n}}\n"
+        );
+        assert!(parse_client_manifest(&traversal, 1794536281).is_err());
+    }
+
+    #[test]
+    fn sha256_file_hex_computes_expected_digest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hello.bin");
+        fs::write(&file, b"hello").expect("write file");
+        let hash = sha256_file_hex(&file).expect("hash");
+        assert_eq!(
+            hash,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn backup_and_restore_preserves_steam_cfg_and_beta_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("package");
+        fs::create_dir_all(&pkg).expect("package");
+        fs::write(
+            dir.path().join("steam.cfg"),
+            "BootStrapperInhibitAll=Enable\n",
+        )
+        .expect("cfg");
+        fs::write(pkg.join("beta"), "publicbeta\n").expect("beta");
+
+        let backup = backup_steam_config(dir.path(), "20261217-120000").expect("backup");
+        assert!(backup.had_steam_cfg);
+        assert!(backup.had_beta_marker);
+        assert!(backup.dir.join("steam.cfg").is_file());
+        assert!(backup.dir.join("beta").is_file());
+
+        fs::remove_file(dir.path().join("steam.cfg")).expect("remove cfg");
+        restore_steam_cfg_if_present(dir.path(), &backup).expect("restore");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("steam.cfg")).expect("read restored"),
+            "BootStrapperInhibitAll=Enable\n"
+        );
+    }
+
+    #[test]
+    fn downgrade_guard_prevents_concurrent_runs_and_releases_on_drop() {
+        let first = DowngradeGuard::try_acquire().expect("first acquire");
+        assert!(DowngradeGuard::try_acquire().is_err());
+        drop(first);
+        let second = DowngradeGuard::try_acquire().expect("reacquire after drop");
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn local_package_server_serves_manifest_packages_and_rejects_unknown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest_path = dir.path().join("steam_client_win64");
+        let pkg_path = dir.path().join("bins_win64.zip.vz.abc");
+        fs::write(&manifest_path, b"manifest-body").expect("write manifest");
+        fs::write(&pkg_path, b"package-bytes").expect("write pkg");
+
+        let mut allowed = HashMap::new();
+        allowed.insert("bins_win64.zip.vz.abc".to_string(), pkg_path);
+
+        let server = LocalPackageServer::start(manifest_path, allowed)
+            .await
+            .expect("start server");
+        let addr = format!("127.0.0.1:{}", server.port());
+
+        async fn http_req(addr: &str, req: &str) -> String {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.expect("read");
+            String::from_utf8_lossy(&buf).to_string()
+        }
+
+        let res_manifest = http_req(
+            &addr,
+            "GET /steam_client_win64?t=123 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await;
+        assert!(res_manifest.starts_with("HTTP/1.1 200 OK"));
+        assert!(res_manifest.ends_with("manifest-body"));
+
+        let res_pkg = http_req(
+            &addr,
+            "GET /bins_win64.zip.vz.abc HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await;
+        assert!(res_pkg.starts_with("HTTP/1.1 200 OK"));
+        assert!(res_pkg.ends_with("package-bytes"));
+
+        let res_head = http_req(
+            &addr,
+            "HEAD /bins_win64.zip.vz.abc HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await;
+        assert!(res_head.starts_with("HTTP/1.1 200 OK"));
+        assert!(res_head.contains("Content-Length: 13"));
+        assert!(!res_head.ends_with("package-bytes"));
+
+        let res_missing = http_req(
+            &addr,
+            "GET /../secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await;
+        assert!(res_missing.starts_with("HTTP/1.1 404 Not Found"));
+
+        server.shutdown();
+    }
+}
