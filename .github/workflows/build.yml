@@ -153,12 +153,16 @@ jobs:
             throw "Portable ZIP not found: $zip"
           }
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          Copy-Item $zip "release/$([System.IO.Path]::GetFileName($zip))"
+          $releaseZip = "release/$([System.IO.Path]::GetFileName($zip))"
+          Copy-Item $zip $releaseZip
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseZip).Hash.ToLowerInvariant()
+          "$zipHash  $([System.IO.Path]::GetFileName($zip))" | Set-Content "$releaseZip.sha256" -Encoding Ascii
           @{
             component  = "AetherDesk"
             version    = $version
             tag        = "${{ github.ref_name }}"
             portable   = $true
+            sha256     = $zipHash
             published_at = (Get-Date).ToUniversalTime().ToString("o")
           } | ConvertTo-Json | Set-Content "release/latest-desk.json"
 
@@ -175,6 +179,7 @@ jobs:
           prerelease: false
           files: |
             release/AetherDesk-${{ steps.version.outputs.version }}.zip
+            release/AetherDesk-${{ steps.version.outputs.version }}.zip.sha256
             release/latest-desk.json
 
   publish-desk:
@@ -306,10 +311,13 @@ jobs:
           } finally {
             $archive.Dispose()
           }
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          "$zipHash  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content "$zipPath.sha256" -Encoding Ascii
           @{
             component = "AetherDLL"
             version = $version
             tag = "${{ github.ref_name }}"
+            sha256 = $zipHash
             published_at = (Get-Date).ToUniversalTime().ToString("o")
           } | ConvertTo-Json | Set-Content "release/latest-dll.json"
 
@@ -325,6 +333,7 @@ jobs:
           prerelease: false
           files: |
             release/AetherDLL-${{ steps.version.outputs.version }}.zip
+            release/AetherDLL-${{ steps.version.outputs.version }}.zip.sha256
             release/latest-dll.json
 
   publish-dll:

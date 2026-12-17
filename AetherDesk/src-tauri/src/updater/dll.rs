@@ -36,6 +36,18 @@ impl DllInstaller {
     /// Extracts exactly the three supported DLLs into the Steam root. Rejects
     /// release archives containing any other DLL before changing an installation.
     pub fn install_from_zip(&self, zip_file_path: &Path) -> Result<(), String> {
+        self.install_from_zip_for_tag(zip_file_path, None)
+    }
+
+    /// Extracts the three supported DLLs into the Steam root and, when
+    /// `expected_tag` is provided, verifies that the extracted `AetherCore.dll`
+    /// PE file version matches the release tag before touching the live Steam
+    /// directory.
+    pub fn install_from_zip_for_tag(
+        &self,
+        zip_file_path: &Path,
+        expected_tag: Option<&str>,
+    ) -> Result<(), String> {
         self.validated_root()?;
 
         let file = fs::File::open(zip_file_path)
@@ -105,6 +117,20 @@ impl DllInstaller {
                 let _ = fs::remove_file(temp);
             }
             return Err(error);
+        }
+
+        if let Some(tag) = expected_tag {
+            // `staged[0]` corresponds to `AETHER_DLL_FILES[0]` (`AetherCore.dll`).
+            if let Err(error) = crate::updater::github::verify_binary_pe_version_matches_tag(
+                &staged[0],
+                tag,
+                "AetherCore.dll",
+            ) {
+                for temp in &staged {
+                    let _ = fs::remove_file(temp);
+                }
+                return Err(error);
+            }
         }
 
         // Back up the whole old set before replacing any file. A locked proxy

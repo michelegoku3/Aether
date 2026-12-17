@@ -249,6 +249,12 @@ async fn prepare_from_release(
     )
     .await?;
 
+    crate::updater::github::verify_file_sha256(
+        &zip_path,
+        asset.digest.as_deref(),
+        &format!("AetherDesk {}", release.tag_name),
+    )?;
+
     let staging = workdir.join("staging");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)
@@ -256,6 +262,11 @@ async fn prepare_from_release(
 
     progress(UpdatePhase::Extracting, 0, None);
     let app_root = extract_zip(&zip_path, &staging)?;
+    crate::updater::github::verify_binary_pe_version_matches_tag(
+        &app_root.join("AetherDesk.exe"),
+        &release.tag_name,
+        "AetherDesk.exe",
+    )?;
 
     Ok(PreparedUpdate {
         app_root,

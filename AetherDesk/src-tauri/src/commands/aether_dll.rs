@@ -190,22 +190,25 @@ pub async fn install_aether_dll(
         steam_path
     );
 
+    let installed_version =
+        crate::updater::dll_version::read_installed_dll_version(std::path::Path::new(&steam_path));
     let manager = GithubReleaseManager::new();
 
-    // Testing releases take priority when enabled.
-    let (tag_name, download_url) = if load_settings(&app).enable_test_updates {
-        match manager.fetch_latest_dll_test_release("dll-install").await {
-            Ok(pair) => {
-                crate::desk_log_info!("updater", "Install will use TEST DLL tag {}", pair.0);
-                pair
-            }
+    // Testing releases take priority when enabled, but never silently downgrade
+    // a newer already-installed DLL or a newer stable release.
+    let (tag_name, asset) = if load_settings(&app).enable_test_updates {
+        let test_candidate = match manager
+            .fetch_latest_dll_test_release_asset("dll-install")
+            .await
+        {
+            Ok(pair) => Some(pair),
             Err(error) if crate::updater::github::channel_has_no_release(&error) => {
                 crate::desk_log_info!(
                     "updater",
                     "No tdll-* release published ({}). Installing from the stable dll-* channel.",
                     error
                 );
-                manager.fetch_latest_dll_release("dll-install").await?
+                None
             }
             Err(error) => {
                 crate::desk_log_warn!(
@@ -213,12 +216,43 @@ pub async fn install_aether_dll(
                     "TEST DLL release unavailable ({}). Using stable dll-*",
                     error
                 );
-                manager.fetch_latest_dll_release("dll-install").await?
+                None
             }
+        };
+        if let Some((test_tag, test_asset)) = test_candidate {
+            let test_is_older_than_installed = installed_version
+                .as_deref()
+                .is_some_and(|inst| !GithubReleaseManager::latest_is_newer_than(inst, &test_tag));
+            if test_is_older_than_installed {
+                crate::desk_log_warn!(
+                    "updater",
+                    "sm=dll_updater event=test_downgrade_blocked installed={} test_tag={} action=fallback_stable",
+                    installed_version.as_deref().unwrap_or("none"),
+                    test_tag
+                );
+                let (stable_tag, stable_asset) = manager
+                    .fetch_latest_dll_release_asset("dll-install")
+                    .await?;
+                select_dll_install_release(
+                    installed_version.as_deref(),
+                    Some((test_tag, test_asset)),
+                    (stable_tag, stable_asset),
+                )
+            } else {
+                crate::desk_log_info!("updater", "Install will use TEST DLL tag {}", test_tag);
+                (test_tag, test_asset)
+            }
+        } else {
+            manager
+                .fetch_latest_dll_release_asset("dll-install")
+                .await?
         }
     } else {
-        manager.fetch_latest_dll_release("dll-install").await?
+        manager
+            .fetch_latest_dll_release_asset("dll-install")
+            .await?
     };
+    let download_url = asset.browser_download_url.clone();
 
     crate::desk_log_info!(
         "updater",
@@ -261,6 +295,15 @@ pub async fn install_aether_dll(
     std::fs::write(&temp_zip_path, &bytes)
         .map_err(|e| format!("Failed to write temporary ZIP: {}", e))?;
 
+    if let Err(error) = crate::updater::github::verify_file_sha256(
+        &temp_zip_path,
+        asset.digest.as_deref(),
+        &format!("AetherDLL {tag_name}"),
+    ) {
+        let _ = std::fs::remove_file(&temp_zip_path);
+        return Err(error);
+    }
+
     let installer = DllInstaller::new(&steam_path);
     // The download can take a while: Steam may have been reopened since the
     // consent. Refuse with the readable message instead of surfacing a raw
@@ -270,7 +313,7 @@ pub async fn install_aether_dll(
         let _ = std::fs::remove_file(&temp_zip_path);
         return Err(error);
     }
-    let install_result = installer.install_from_zip(&temp_zip_path);
+    let install_result = installer.install_from_zip_for_tag(&temp_zip_path, Some(&tag_name));
     let _ = std::fs::remove_file(temp_zip_path);
 
     match install_result {
@@ -389,6 +432,29 @@ fn ensure_steam_closed(steam_root: &std::path::Path, allow_steam_kill: bool) -> 
     )
 }
 
+/// Selects the DLL release to install when test updates are enabled.
+/// Prevents silently downgrading a newer installed or stable release to an
+/// older `tdll-*` tag.
+fn select_dll_install_release<T>(
+    installed: Option<&str>,
+    test_release: Option<(String, T)>,
+    stable_release: (String, T),
+) -> (String, T) {
+    let Some((test_tag, test_val)) = test_release else {
+        return stable_release;
+    };
+    let stable_tag = &stable_release.0;
+    let test_newer_than_stable = GithubReleaseManager::latest_is_newer_than(stable_tag, &test_tag);
+    let test_newer_than_installed = installed
+        .map(|inst| GithubReleaseManager::latest_is_newer_than(inst, &test_tag))
+        .unwrap_or(true);
+    if test_newer_than_stable && test_newer_than_installed {
+        (test_tag, test_val)
+    } else {
+        stable_release
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +480,24 @@ mod tests {
         // the popup existed: users must still be told to close Steam.
         assert!(STEAM_RUNNING_ERROR.starts_with("Steam is currently running."));
         assert!(STEAM_RUNNING_ERROR.contains("Close Steam completely"));
+    }
+
+    #[test]
+    fn select_dll_install_release_blocks_test_channel_downgrade() {
+        // Older tdll-1.2.0 must NOT downgrade installed 1.5.0 / stable dll-1.5.0.
+        let (chosen, _) = select_dll_install_release(
+            Some("1.5.0"),
+            Some(("tdll-1.2.0".to_string(), "test-url")),
+            ("dll-1.5.0".to_string(), "stable-url"),
+        );
+        assert_eq!(chosen, "dll-1.5.0");
+
+        // Newer tdll-1.6.0-rc1 is selected over stable dll-1.5.0.
+        let (chosen, _) = select_dll_install_release(
+            Some("1.5.0"),
+            Some(("tdll-1.6.0".to_string(), "test-url")),
+            ("dll-1.5.0".to_string(), "stable-url"),
+        );
+        assert_eq!(chosen, "tdll-1.6.0");
     }
 }
