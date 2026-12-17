@@ -412,11 +412,16 @@ void LogDependencyCall(AppId app, const void* mgr, const void* cfg, const void* 
     if (!log::Enabled(LogLevel::Debug))
         return;
 
+    const bool package0Settled = g_state.package0Published.load(std::memory_order_acquire) &&
+                                 !g_state.licenseWorkPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRefreshPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRebuildPending.load(std::memory_order_acquire);
+
     std::ostringstream os;
     os << "Dependency build app=" << app << " ctx=" << mgr << " cfg=" << cfg << " steam_app=" << steamApp
        << " own=" << (depots ? depots->size : 0) << " shared=" << (shared ? shared->size : 0)
        << " recorded=" << recorded.size() << " owned=" << (luadata::IsOwned(app) ? 1 : 0)
-       << " real_share=" << (luadata::IsRealFamilyShare(app) ? 1 : 0)
+       << " real_share=" << (luadata::IsRealFamilyShare(app) ? 1 : 0) << " pkg0_settled=" << (package0Settled ? 1 : 0)
        << " appinfo_ready=" << (gamename::Ready() ? 1 : 0)
        << " build_id=" << (buildId ? std::to_string(*buildId) : std::string("null"))
        << " beta_fallback=" << (betaFallback ? (*betaFallback ? "1" : "0") : "null") << " rows=";
@@ -597,6 +602,11 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     const std::string steamLang = !recordedSource && steamOwnCount == 0 ? HostSteamLanguage() : std::string{};
     const std::string windowsLang = !recordedSource && steamOwnCount == 0 ? HostWindowsLanguage() : std::string{};
 
+    const bool package0Settled = g_state.package0Published.load(std::memory_order_acquire) &&
+                                 !g_state.licenseWorkPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRefreshPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRebuildPending.load(std::memory_order_acquire);
+
     policy::HostFilterContext filterCtx;
     filterCtx.hostOs = "windows";
     filterCtx.hostRealm = HostRealm();
@@ -615,6 +625,10 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     filterCtx.hostIsSteamDeck = HostIsSteamDeck();
     filterCtx.hostAllowLowViolence = HostAllowLowViolence();
     filterCtx.has64BitDepot = has64BitDepot;
+    // Whenever Steam already returned >= 1 own row, it evaluated DLC toggles
+    // for every DLC it licenses: do not force disabled DLCs back into either a
+    // fresh install plan (pins) or an installed app plan (ACF uninstall path).
+    filterCtx.dropUnplannedDlcDepots = steamOwnCount > 0;
     // Only drop unrequested language depots when Steam already planned >= 1 own
     // row for a not-installed app (never drop an installed language pack in ACF).
     filterCtx.dropUnplannedLanguageDepots = !recordedSource && steamOwnCount > 0;
@@ -623,8 +637,14 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     std::vector<policy::DepotHostConfig> rowConfigs;
     rowConfigs.reserve(rowFields.size());
     for (const auto& fields : rowFields) {
+        const bool hasDlc = fields.dlcAppId != 0 && fields.dlcAppId != app;
+        const bool dlcLicensed =
+            policy::IsDlcLicensedBySteam(app, fields.dlcAppId, hasDlc && luadata::IsOwned(fields.dlcAppId),
+                                         hasDlc && luadata::IsRealFamilyShare(fields.dlcAppId),
+                                         hasDlc && luadata::IsConfigured(fields.dlcAppId), package0Settled);
         rowConfigs.push_back(policy::DepotHostConfig{fields.osList, fields.osArch, fields.osCpu, fields.steamDeck,
-                                                     fields.realm, fields.lowViolence, fields.language});
+                                                     fields.realm, fields.lowViolence, fields.language, fields.dlcAppId,
+                                                     dlcLicensed});
     }
     if (filterCtx.filterLanguageByHost)
         filterCtx.useEnglishLanguageFallback = !policy::HasPreferredLanguageDepot(rowConfigs, filterCtx);
@@ -633,16 +653,24 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         AppId depotId = 0;
         policy::DepotRejectReason reason = policy::DepotRejectReason::Keep;
         gamename::DepotHostFields fields;
+        bool dlcLicensed = false;
+    };
+    struct KeptRowMeta {
+        AppId dlcAppId = 0;
+        bool dlcLicensed = false;
     };
     std::vector<policy::PinnedDepot> keptRows;
+    std::vector<KeptRowMeta> keptMeta;
     std::vector<ExcludedDepotLog> excluded;
     keptRows.reserve(rows.size());
+    keptMeta.reserve(rows.size());
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const policy::DepotRejectReason reason = policy::CheckDepotEligibility(rowConfigs[i], filterCtx);
         if (reason == policy::DepotRejectReason::Keep) {
             keptRows.push_back(rows[i]);
+            keptMeta.push_back({rowConfigs[i].dlcAppId, rowConfigs[i].dlcLicensedBySteam});
         } else {
-            excluded.push_back({rows[i].depotId, reason, rowFields[i]});
+            excluded.push_back({rows[i].depotId, reason, rowFields[i], rowConfigs[i].dlcLicensedBySteam});
         }
     }
     rows.swap(keptRows);
@@ -656,24 +684,27 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
                << excluded[i].fields.osList << "',arch='" << excluded[i].fields.osArch << "',cpu='"
                << excluded[i].fields.osCpu << "',deck='" << excluded[i].fields.steamDeck << "',realm='"
                << excluded[i].fields.realm << "',lv='" << excluded[i].fields.lowViolence << "',lang='"
-               << excluded[i].fields.language << "')";
+               << excluded[i].fields.language << "',dlc=" << excluded[i].fields.dlcAppId
+               << ",lic=" << (excluded[i].dlcLicensed ? 1 : 0) << ')';
         }
         os << ']';
         AC_LOG_INFO_ONCE(
             kModule,
-            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u has64=%d arm_host=%d deck_host=%d "
-            "realm_host=%.*s lv_host=%d steam_lang='%s' win_lang='%s' lang_fallback_en=%d): %s.",
-            app, excluded.size(), sourceLabel, steamOwnCount, filterCtx.has64BitDepot ? 1 : 0,
-            filterCtx.hostIsArm ? 1 : 0, filterCtx.hostIsSteamDeck ? 1 : 0,
-            static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
+            "Depot plan for app %u excluded %zu candidate(s) (source=%s steam_own=%u pkg0_settled=%d drop_dlc=%d "
+            "has64=%d arm_host=%d deck_host=%d realm_host=%.*s lv_host=%d steam_lang='%s' win_lang='%s' "
+            "lang_fallback_en=%d): %s.",
+            app, excluded.size(), sourceLabel, steamOwnCount, package0Settled ? 1 : 0,
+            filterCtx.dropUnplannedDlcDepots ? 1 : 0, filterCtx.has64BitDepot ? 1 : 0, filterCtx.hostIsArm ? 1 : 0,
+            filterCtx.hostIsSteamDeck ? 1 : 0, static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
             filterCtx.hostAllowLowViolence ? 1 : 0, steamLang.c_str(), windowsLang.c_str(),
             filterCtx.useEnglishLanguageFallback ? 1 : 0, os.str().c_str());
     }
     if (rows.empty()) {
         if (!excluded.empty()) {
-            AC_LOG_DEBUG_ONCE(kModule,
-                              "Depot plan for app %u has no remaining rows to append (source=%s steam_own=%u).", app,
-                              sourceLabel, steamOwnCount);
+            AC_LOG_DEBUG_ONCE(
+                kModule,
+                "Depot plan for app %u has no remaining rows to append (source=%s steam_own=%u pkg0_settled=%d).", app,
+                sourceLabel, steamOwnCount, package0Settled ? 1 : 0);
         }
         return true;
     }
@@ -740,16 +771,20 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         if (i)
             appendedOs << ", ";
         appendedOs << rows[i].depotId << ':' << rows[i].gid;
+        if (keptMeta[i].dlcAppId != 0)
+            appendedOs << "(dlc=" << keptMeta[i].dlcAppId << ",lic=" << (keptMeta[i].dlcLicensed ? 1 : 0) << ')';
     }
     appendedOs << ']';
     if (recordedSource) {
         AC_LOG_INFO_ONCE(kModule,
-                         "Depot plan for app %u carried %u of its own depots; restored %u the appmanifest records: %s.",
-                         app, oldSize, wanted, appendedOs.str().c_str());
+                         "Depot plan for app %u carried %u of its own depots; restored %u the appmanifest records "
+                         "(pkg0_settled=%d): %s.",
+                         app, oldSize, wanted, package0Settled ? 1 : 0, appendedOs.str().c_str());
     } else {
         AC_LOG_INFO_ONCE(kModule,
-                         "Depot plan for app %u carried %u of its own depots; planned %u from the .lua pins: %s.", app,
-                         oldSize, wanted, appendedOs.str().c_str());
+                         "Depot plan for app %u carried %u of its own depots; planned %u from the .lua pins "
+                         "(pkg0_settled=%d): %s.",
+                         app, oldSize, wanted, package0Settled ? 1 : 0, appendedOs.str().c_str());
     }
     return true;
 }
