@@ -175,4 +175,79 @@ describe('OnlinePanel journal-less disable', () => {
     expect(disableCalls).toEqual([{ confirmCleanup: false }]);
     expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled();
   });
+
+  it('keeps the Disable button visually active when broken even if UCOnline2 bundle is not installed', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'plan_online':
+          return {
+            ...plan,
+            prerequisites: {
+              bundleOk: false,
+              bundleVersion: null,
+              steamApiDirWritable: true,
+              errors: ['UCOnline2 (v1.19.8) is not installed.'],
+            },
+          };
+        case 'get_online_status':
+          return { state: 'broken' as const, record: null };
+        case 'get_online_preferences':
+          return null;
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    });
+
+    render(<OnlinePanel game={game} onClose={vi.fn()} />);
+
+    const disable = await screen.findByRole('button', { name: 'Disable' });
+    expect(disable).toBeEnabled();
+    expect(disable).not.toHaveClass('op-btn--disabled');
+  });
+
+  it('suppresses the Plan unavailable error toast when post-cleanup refresh cannot detect steam_api', async () => {
+    const user = userEvent.setup();
+    let cleaned = false;
+    invokeMock.mockImplementation(async (cmd: string, args?: { confirmCleanup?: boolean }) => {
+      switch (cmd) {
+        case 'plan_online':
+          if (cleaned) {
+            throw 'Could not identify the game: found none of steam_api(64).dll';
+          }
+          return plan;
+        case 'get_online_status':
+          return cleaned ? disabledStatus : { state: 'broken' as const, record: null };
+        case 'get_online_preferences':
+          return null;
+        case 'disable_online':
+          if (args?.confirmCleanup) {
+            cleaned = true;
+            return {
+              success: true,
+              message: 'Online disabled: UCOnline2 files removed without a recovery journal.',
+              record: null,
+              confirmationRequired: false,
+              warning: WARNING_TEXT,
+            };
+          }
+          return { success: false, message: CONFIRM_TEXT, record: null, confirmationRequired: true, warning: null };
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    });
+
+    render(
+      <>
+        <OnlinePanel game={game} onClose={vi.fn()} />
+        <ToastViewport />
+      </>
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Disable' }));
+    await screen.findByText(/No recovery journal found/);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await screen.findByText(WARNING_TEXT);
+    expect(screen.queryByText(/Plan unavailable/)).not.toBeInTheDocument();
+  });
 });

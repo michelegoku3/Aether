@@ -33,32 +33,46 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [uco2InstallStatus, setUco2InstallStatus] = useState<ExternalToolStatus | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const appId = Number(game.appId);
-      const [planResult, statusResult, savedRequest] = await Promise.all([
-        invoke<OnlinePlan>('plan_online', { appId }),
-        invoke<OnlineStatus>('get_online_status', { appId }),
-        invoke<OnlineEnableRequest | null>('get_online_preferences', { appId }),
-      ]);
-      setPlan(planResult);
-      setStatus(statusResult);
-      setRequest((previous) => {
-        const next = savedRequest ?? {
-          ...previous,
-          ogAppId: previous.ogAppId || appId || 0,
-        };
-        if (!savedRequest && planResult.detection.steamstubDetected && !planResult.detection.steamlessApplied) {
-          return { ...next, getStubbedLol: true };
+  const refresh = useCallback(
+    async (options?: { suppressPlanError?: boolean }) => {
+      try {
+        const appId = Number(game.appId);
+        const [planOutcome, statusResult, savedRequest] = await Promise.all([
+          invoke<OnlinePlan>('plan_online', { appId }).then(
+            (value) => ({ ok: true as const, value }),
+            (error) => ({ ok: false as const, error })
+          ),
+          invoke<OnlineStatus>('get_online_status', { appId }),
+          invoke<OnlineEnableRequest | null>('get_online_preferences', { appId }),
+        ]);
+        setStatus(statusResult);
+        if (!planOutcome.ok) {
+          setPlan(null);
+          if (!options?.suppressPlanError) {
+            toast.error(`Plan unavailable: ${planOutcome.error}`);
+          }
+          return;
         }
-        return next;
-      });
-    } catch (err) {
-      toast.error(`Plan unavailable: ${err}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [game.appId]);
+        const planResult = planOutcome.value;
+        setPlan(planResult);
+        setRequest((previous) => {
+          const next = savedRequest ?? {
+            ...previous,
+            ogAppId: previous.ogAppId || appId || 0,
+          };
+          if (!savedRequest && planResult.detection.steamstubDetected && !planResult.detection.steamlessApplied) {
+            return { ...next, getStubbedLol: true };
+          }
+          return next;
+        });
+      } catch (err) {
+        toast.error(`Plan unavailable: ${err}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [game.appId]
+  );
 
   useEffect(() => {
     refresh();
@@ -119,7 +133,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       }
       if (result.warning) setCleanupWarning(result.warning);
       toast.show(result.message, result.success ? 'success' : 'error');
-      await refresh();
+      await refresh({ suppressPlanError: Boolean(result.warning) });
     } catch (err) {
       toast.error(`Disable failed: ${toErrorMessage(err)}`);
     } finally {
@@ -158,6 +172,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
   const enabled = status?.state === 'enabled';
   const broken = status?.state === 'broken';
   const blocked = !plan?.prerequisites.bundleOk || (plan?.prerequisites.errors.length ?? 0) > 0;
+  const primaryDisabled = enabled || broken ? busy : blocked || busy;
   const bundleUpdate =
     enabled &&
     !!plan?.prerequisites.bundleVersion &&
@@ -206,10 +221,10 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
             <button
               type="button"
               className={`modal-btn op-footer-btn ${enabled || broken ? 'op-btn--ghost' : 'op-btn'}${
-                blocked || busy ? ' op-btn--disabled' : ''
+                primaryDisabled ? ' op-btn--disabled' : ''
               }`}
               onClick={enabled || broken ? () => runDisable(false) : handleEnable}
-              disabled={enabled || broken ? busy : blocked || busy}
+              disabled={primaryDisabled}
               title={!enabled && !broken && blocked ? 'Resolve the missing prerequisites first' : undefined}
             >
               {busy ? (enabled || broken ? 'Disabling...' : 'Enabling...') : enabled || broken ? 'Disable' : 'Enable'}
