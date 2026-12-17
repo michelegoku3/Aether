@@ -48,8 +48,11 @@ impl Default for RemoteCloudIndex {
     }
 }
 
-/// Fetches `<remote_base>/index.json` in a single `rclone copyto` call, returning
-/// an empty index when the remote does not have one yet.
+/// Fetches `<remote_base>/index.json` in a single `rclone copyto` call.
+///
+/// Fails closed on network errors, unreadable payloads, corrupt JSON, or
+/// unsupported index schema versions so callers never mistake a transient error
+/// or corrupted remote index for an empty cloud and overwrite existing entries.
 pub fn fetch_remote_index<R: ProcessRunner>(
     rclone: &RcloneAdapter<R>,
     remote_base: &str,
@@ -63,13 +66,47 @@ pub fn fetch_remote_index<R: ProcessRunner>(
     let copied = rclone.copy_file_optional(&remote_spec, &temp_path.to_string_lossy())?;
     if !copied {
         let _ = fs::remove_file(&temp_path);
+        crate::desk_log_info!(
+            "cloud",
+            "sm=cloud_index event=fetch state=absent action=init_empty"
+        );
         return Ok(RemoteCloudIndex::default());
     }
-    let parsed = fs::read(&temp_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<RemoteCloudIndex>(&bytes).ok())
-        .unwrap_or_default();
+    let read_res = fs::read(&temp_path);
     let _ = fs::remove_file(&temp_path);
+    let bytes = read_res.map_err(|e| {
+        crate::desk_log_error!(
+            "cloud",
+            "sm=cloud_index event=fetch state=read_error err={e}"
+        );
+        CloudError::Io(format!("read remote index temp file: {e}"))
+    })?;
+    let parsed: RemoteCloudIndex = serde_json::from_slice(&bytes).map_err(|e| {
+        crate::desk_log_error!(
+            "cloud",
+            "sm=cloud_index event=fetch state=corrupt_refused err={e}"
+        );
+        CloudError::InvalidData(format!(
+            "Remote cloud index.json is corrupt; refusing overwrite: {e}"
+        ))
+    })?;
+    if parsed.version == 0 || parsed.version > 1 {
+        crate::desk_log_error!(
+            "cloud",
+            "sm=cloud_index event=fetch state=unsupported_version version={}",
+            parsed.version
+        );
+        return Err(CloudError::InvalidData(format!(
+            "Unsupported remote cloud index version {}; refusing overwrite",
+            parsed.version
+        )));
+    }
+    crate::desk_log_debug!(
+        "cloud",
+        "sm=cloud_index event=fetch state=present version={} apps={}",
+        parsed.version,
+        parsed.apps.len()
+    );
     Ok(parsed)
 }
 
@@ -90,7 +127,48 @@ pub fn upload_remote_index<R: ProcessRunner>(
     let remote_spec = format!("{remote_base}/{REMOTE_INDEX_NAME}");
     let res = rclone.copy_file(&temp_path.to_string_lossy(), &remote_spec);
     let _ = fs::remove_file(&temp_path);
+    match &res {
+        Ok(()) => crate::desk_log_info!(
+            "cloud",
+            "sm=cloud_index event=upload state=committed apps={}",
+            index.apps.len()
+        ),
+        Err(e) => {
+            crate::desk_log_warn!("cloud", "sm=cloud_index event=upload state=failed err={e}")
+        }
+    }
     res
+}
+
+/// Commits one game's metadata into a shared in-memory `RemoteCloudIndex` and
+/// uploads `<remote_base>/index.json` immediately. If the upload fails, the
+/// in-memory entry is rolled back so subsequent batch items and local
+/// checkpoints stay consistent with the remote state.
+pub fn commit_shared_remote_index_entry<R: ProcessRunner>(
+    rclone: &RcloneAdapter<R>,
+    remote_base: &str,
+    staging_dir: &Path,
+    shared_index: &mut RemoteCloudIndex,
+    meta: SaveMachineMeta,
+) -> Result<(), CloudError> {
+    let app_id = meta.app_id;
+    let previous = shared_index.apps.insert(app_id, meta);
+    if let Err(err) = upload_remote_index(rclone, remote_base, staging_dir, shared_index) {
+        match previous {
+            Some(prev) => {
+                shared_index.apps.insert(app_id, prev);
+            }
+            None => {
+                shared_index.apps.remove(&app_id);
+            }
+        }
+        crate::desk_log_warn!(
+            "cloud",
+            "sm=cloud_index event=batch_commit_rollback app_id={app_id} err={err}"
+        );
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Performs a read-merge-write upsert of a single game's metadata into
@@ -788,5 +866,110 @@ mod tests {
         let dst = tmp.path().join("dst");
         let err = import_backup_archive_into_root(&bad_zip, &dst, 5).unwrap_err();
         assert!(matches!(err, CloudError::InvalidData(_)));
+    }
+
+    #[test]
+    fn fetch_remote_index_fails_closed_on_corrupt_json_and_unsupported_version() {
+        use crate::cloud::runner::ProcessOutput;
+
+        struct WritingRunner {
+            payload: Vec<u8>,
+        }
+        impl ProcessRunner for WritingRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                // `copyto <src> <dst>` — destination is args[4] after `--config <cfg> copyto <src>`.
+                if let Some(pos) = args.iter().position(|a| a == "copyto") {
+                    if let Some(dst) = args.get(pos + 2) {
+                        fs::write(dst, &self.payload).unwrap();
+                    }
+                }
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let cfg = tmp.path().join("rclone.conf");
+        let staging = tmp.path().join("staging");
+
+        let corrupt_adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            cfg.clone(),
+            WritingRunner {
+                payload: b"{not-valid-json".to_vec(),
+            },
+        );
+        let err = fetch_remote_index(&corrupt_adapter, "remote:AetherCloud", &staging).unwrap_err();
+        assert!(matches!(err, CloudError::InvalidData(_)));
+
+        let future_ver_adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            cfg,
+            WritingRunner {
+                payload: br#"{"version":99,"apps":{}}"#.to_vec(),
+            },
+        );
+        let err =
+            fetch_remote_index(&future_ver_adapter, "remote:AetherCloud", &staging).unwrap_err();
+        assert!(matches!(err, CloudError::InvalidData(_)));
+    }
+
+    #[test]
+    fn commit_shared_remote_index_entry_rolls_back_on_upload_failure() {
+        use crate::cloud::runner::ProcessOutput;
+
+        struct FailingRunner;
+        impl ProcessRunner for FailingRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                _args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                Ok(ProcessOutput {
+                    status_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "network timeout".to_string(),
+                })
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            tmp.path().join("rclone.conf"),
+            FailingRunner,
+        );
+        let mut old_meta = sample_meta();
+        old_meta.app_id = 620;
+        old_meta.updated_at = 100;
+        old_meta.content_sha256 = "old-sha".into();
+        let new_meta = SaveMachineMeta {
+            updated_at: 200,
+            content_sha256: "new-sha".into(),
+            ..old_meta.clone()
+        };
+        let mut shared = RemoteCloudIndex::default();
+        shared.apps.insert(620, old_meta.clone());
+
+        let err = commit_shared_remote_index_entry(
+            &adapter,
+            "remote:AetherCloud",
+            tmp.path(),
+            &mut shared,
+            new_meta,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CloudError::ProcessFailed { .. }));
+        // In-memory index must roll back to the previous committed entry.
+        assert_eq!(shared.apps.get(&620), Some(&old_meta));
     }
 }

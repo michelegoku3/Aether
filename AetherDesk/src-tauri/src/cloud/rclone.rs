@@ -180,7 +180,28 @@ pub fn sanitize_rclone_output(input: &str) -> String {
 }
 
 /// Returns true when rclone's output indicates expired or revoked OAuth credentials.
-pub fn is_auth_expired_message(text: &str) -> bool {
+pub fn is_rclone_not_found(status_code: Option<i32>, combined_output: &str) -> bool {
+    // rclone exit codes 3 (directory not found) and 4 (file not found) are
+    // documented stable contracts across backends.
+    if matches!(status_code, Some(3) | Some(4)) {
+        return true;
+    }
+    let lower = combined_output.to_ascii_lowercase();
+    [
+        "object not found",
+        "directory not found",
+        "file not found",
+        "doesn't exist",
+        "no such file",
+        "not_found",
+        "nosuchkey",
+        "itemnotfound",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_auth_expired_message(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("invalid_grant")
         || lower.contains("token expired")
@@ -1101,22 +1122,60 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
 
     /// Probes and copies a single optional remote file with `--retries 1` and `--no-traverse`.
     ///
-    /// Returns `Ok(true)` if the file was copied, `Ok(false)` if it was not
-    /// available, or `Err(CloudError::AuthExpired(..))` when credentials expire.
+    /// Returns `Ok(true)` if the file was copied, `Ok(false)` ONLY when rclone
+    /// reports that the remote file/directory does not exist, or `Err(..)` on
+    /// expired auth, network, permission, or other failures so callers never
+    /// mistake transient outages for an absent remote file.
     pub fn copy_file_optional(&self, source: &str, destination: &str) -> Result<bool, CloudError> {
-        let args = vec![
+        self.ensure_config_parent()?;
+        let mut args = self.base_args();
+        args.extend([
             "copyto".to_string(),
             source.to_string(),
             destination.to_string(),
             "--no-traverse".to_string(),
             "--retries".to_string(),
             "1".to_string(),
-        ];
-        match self.run_checked(&args) {
-            Ok(_) => Ok(true),
-            Err(CloudError::AuthExpired(msg)) => Err(CloudError::AuthExpired(msg)),
-            Err(_) => Ok(false),
+        ]);
+        let output = self
+            .runner
+            .run(&self.exe_path, &args, None)
+            .map_err(|detail| CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: sanitize_rclone_output(&detail),
+            })?;
+        if output.success() {
+            return Ok(true);
         }
+        let combined = format!("{}\n{}", output.stderr, output.stdout);
+        if is_auth_expired_message(&combined) {
+            return Err(CloudError::AuthExpired(sanitize_rclone_output(
+                output.stderr.trim(),
+            )));
+        }
+        if is_rclone_not_found(output.status_code, &combined) {
+            crate::desk_log_debug!(
+                "cloud",
+                "sm=rclone_probe op=copy_file_optional state=absent status={:?}",
+                output.status_code
+            );
+            return Ok(false);
+        }
+        let detail = if output.stderr.trim().is_empty() {
+            format!("rclone exited with status {:?}", output.status_code)
+        } else {
+            sanitize_rclone_output(output.stderr.trim())
+        };
+        crate::desk_log_warn!(
+            "cloud",
+            "sm=rclone_probe op=copy_file_optional state=error status={:?} detail={}",
+            output.status_code,
+            detail
+        );
+        Err(CloudError::ProcessFailed {
+            tool: "rclone".to_string(),
+            detail,
+        })
     }
 
     /// Deletes a single optional remote file with `--retries 1`, ignoring missing files.
@@ -1698,6 +1757,23 @@ mod tests {
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].windows(2).any(|w| w == ["--retries", "1"]));
+    }
+
+    #[test]
+    fn copy_file_optional_returns_error_on_network_failure() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(1),
+            stdout: String::new(),
+            stderr: "Failed to copyto: dial tcp: connection reset by peer".to_string(),
+        });
+        let adapter = RcloneAdapter::new(PathBuf::from("rclone.exe"), cfg_path, runner);
+
+        let err = adapter
+            .copy_file_optional("remote:AetherCloud/index.json", "index.json")
+            .unwrap_err();
+        assert!(matches!(err, CloudError::ProcessFailed { .. }));
     }
 
     #[test]

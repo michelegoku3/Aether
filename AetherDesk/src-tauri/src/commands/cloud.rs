@@ -5,10 +5,11 @@
 
 use crate::achievements::store::default_steam_gate;
 use crate::cloud::archive::{
-    export_backup_root_to_zip, fetch_remote_index, import_backup_archive_into_root,
-    pack_dir_to_zip, read_local_save_info, remove_remote_index_entry, unpack_zip_to_dir,
-    upload_remote_index, upsert_remote_index_entry, write_local_save_backup, BackupArchiveReport,
-    RemoteCloudIndex, LOCAL_SAVES_ARCHIVE_NAME, LOCAL_SAVES_META_NAME,
+    commit_shared_remote_index_entry, export_backup_root_to_zip, fetch_remote_index,
+    import_backup_archive_into_root, pack_dir_to_zip, read_local_save_info,
+    remove_remote_index_entry, unpack_zip_to_dir, upsert_remote_index_entry,
+    write_local_save_backup, BackupArchiveReport, RemoteCloudIndex, LOCAL_SAVES_ARCHIVE_NAME,
+    LOCAL_SAVES_META_NAME,
 };
 use crate::cloud::artifacts::{
     collect_app_artifacts, restore_achievements_monotone, restore_lua_and_manifests,
@@ -837,7 +838,6 @@ fn run_smart_sync_game_blocking(
         allow_steam_kill,
         scope_override,
         None,
-        None,
     )
 }
 
@@ -850,7 +850,6 @@ fn run_smart_sync_game_inner(
     allow_steam_kill: bool,
     scope_override: Option<SyncScopeFlags>,
     shared_index: Option<&mut RemoteCloudIndex>,
-    index_dirty: Option<&mut bool>,
 ) -> Result<SyncRunResult, CloudError> {
     let has_cloud = !settings.cloud_provider.trim().is_empty();
     let scope = scope_from_settings(settings, scope_override);
@@ -865,7 +864,6 @@ fn run_smart_sync_game_inner(
                 ..Default::default()
             },
             shared_index,
-            index_dirty,
         );
     }
 
@@ -1035,7 +1033,6 @@ fn run_smart_sync_game_inner(
                 ..Default::default()
             },
             shared_index,
-            index_dirty,
         ),
         SmartSyncDecision::Restore => run_restore_game_inner(
             app,
@@ -1101,7 +1098,6 @@ fn run_sync_all_blocking(
     } else {
         RemoteCloudIndex::default()
     };
-    let mut index_dirty = false;
 
     let mut results = Vec::with_capacity(total);
     let mut synced_count = 0usize;
@@ -1154,7 +1150,6 @@ fn run_sync_all_blocking(
                 false,
                 Some(step_scope),
                 Some(&mut remote_index),
-                Some(&mut index_dirty),
             )
         } else {
             run_backup_game_inner(
@@ -1167,7 +1162,6 @@ fn run_sync_all_blocking(
                     skip_manifest_update: idx > 0,
                     ..Default::default()
                 },
-                None,
                 None,
             )
         };
@@ -1257,32 +1251,11 @@ fn run_sync_all_blocking(
         completed = idx + 1;
     }
 
-    if index_dirty && !is_sync_cancelled() {
-        if let Some(ref rc) = rclone {
-            emit_batch_progress(
-                app,
-                CloudSyncBatchProgress {
-                    active: true,
-                    completed,
-                    total,
-                    current_app_id: None,
-                    current_stage: "Updating cloud index...".to_string(),
-                    synced: synced_count,
-                    conflicts: conflict_count,
-                    failed: failed_count,
-                    cancelled: false,
-                },
-            );
-            upload_remote_index(
-                rc,
-                &remote_base,
-                &LocalAppPaths::cloud_staging_dir(),
-                &remote_index,
-            )?;
-        }
-    }
-
     let cancelled = is_sync_cancelled();
+    crate::desk_log_info!(
+        "cloud",
+        "sm=cloud_batch event=finish completed={completed}/{total} synced={synced_count} conflicts={conflict_count} failed={failed_count} cancelled={cancelled}"
+    );
     emit_batch_progress(
         app,
         CloudSyncBatchProgress {
@@ -1888,7 +1861,7 @@ fn run_backup_game_blocking(
 ) -> Result<SyncRunResult, CloudError> {
     let _proc_lock =
         CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)?;
-    run_backup_game_inner(app, steam_root, settings, app_id, opts, None, None)
+    run_backup_game_inner(app, steam_root, settings, app_id, opts, None)
 }
 
 fn run_backup_game_inner(
@@ -1898,7 +1871,6 @@ fn run_backup_game_inner(
     app_id: u32,
     opts: BackupRunOptions,
     shared_index: Option<&mut RemoteCloudIndex>,
-    index_dirty: Option<&mut bool>,
 ) -> Result<SyncRunResult, CloudError> {
     let mut scope = scope_from_settings(settings, opts.scope_override);
     if let Some(playtime_override) = opts.include_playtime_override {
@@ -2090,11 +2062,17 @@ fn run_backup_game_inner(
                             Some(&mut progress_cb),
                         )?;
 
+                        // Always commit remote index.json BEFORE advancing the local
+                        // sync checkpoint so mid-batch cancellation or crash never
+                        // leaves local `base == local` against a stale remote index.
                         if let Some(idx) = shared_index {
-                            idx.apps.insert(app_id, meta);
-                            if let Some(dirty) = index_dirty {
-                                *dirty = true;
-                            }
+                            commit_shared_remote_index_entry(
+                                rc,
+                                &remote_base,
+                                &staging_root,
+                                idx,
+                                meta,
+                            )?;
                         } else {
                             upsert_remote_index_entry(rc, &remote_base, &staging_root, meta)?;
                         }
