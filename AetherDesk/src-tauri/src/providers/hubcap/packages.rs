@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::manifest::package::{ManifestPackage, ManifestPackageExtractor};
-use crate::providers::hubcap_generation::{deduplicated_generation, GenerationKey, QuotaPolicy};
+use crate::providers::hubcap_generation::{
+    api_key_fingerprint, deduplicated_generation, GenerationKey, QuotaPolicy,
+};
 
 use super::client::HubcapClient;
 use super::network;
@@ -19,6 +21,7 @@ impl HubcapClient {
             GenerationKey::AppBundle {
                 app_id,
                 branch: "manifest".to_string(),
+                api_key_fp: api_key_fingerprint(&self.api_key),
             },
             QuotaPolicy::ManifestDownload,
             || self.download_manifest_zip(app_id),

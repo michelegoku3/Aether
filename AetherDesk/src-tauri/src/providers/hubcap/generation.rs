@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::providers::hubcap_generation::{
-    deduplicated_generation, GenerationKey, GenerationKind, QuotaPolicy,
+    api_key_fingerprint, deduplicated_generation, GenerationKey, GenerationKind, QuotaPolicy,
 };
 
 use super::client::HubcapClient;
@@ -212,6 +212,7 @@ impl HubcapClient {
         let key = GenerationKey::Single {
             depot_id,
             manifest_id,
+            api_key_fp: api_key_fingerprint(&self.api_key),
         };
         deduplicated_generation(
             key,
@@ -239,7 +240,10 @@ impl HubcapClient {
         if workshop_id == 0 {
             return Err("Hubcap Workshop generation requires a valid Workshop ID.".to_string());
         }
-        let key = GenerationKey::Workshop { workshop_id };
+        let key = GenerationKey::Workshop {
+            workshop_id,
+            api_key_fp: api_key_fingerprint(&self.api_key),
+        };
         deduplicated_generation(
             key,
             QuotaPolicy::Generate(GenerationKind::Workshop),

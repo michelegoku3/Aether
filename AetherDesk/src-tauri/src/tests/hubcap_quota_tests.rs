@@ -67,12 +67,22 @@ fn release_returns_the_reserved_unit() {
     let lock = path.with_extension("lock");
     let _ = std::fs::remove_file(&lock);
 
-    reserve_quota_at(&path, GenerationKind::Game).expect("reserve");
-    release_quota_at(&path, GenerationKind::Game);
+    let day = reserve_quota_at(&path, GenerationKind::Game).expect("reserve");
+    release_quota_at(&path, GenerationKind::Game, &day);
     assert_eq!(read_game_used(&path), 0, "release must give the unit back");
     // Releasing with nothing reserved must not underflow.
-    release_quota_at(&path, GenerationKind::Game);
+    release_quota_at(&path, GenerationKind::Game, &day);
     assert_eq!(read_game_used(&path), 0, "release is saturating");
+
+    // Releasing a reservation from a previous EST day must NOT decrement today's usage.
+    reserve_quota_at(&path, GenerationKind::Game).expect("reserve today");
+    assert_eq!(read_game_used(&path), 1);
+    release_quota_at(&path, GenerationKind::Game, "2000-01-01");
+    assert_eq!(
+        read_game_used(&path),
+        1,
+        "stale previous-day release must not decrement today's counter"
+    );
 
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&lock);
@@ -137,7 +147,7 @@ fn corrupt_quota_file_fails_closed_and_quarantines() {
     );
 
     // Release must also refuse to overwrite a corrupt file.
-    release_quota_at(&path, GenerationKind::Game);
+    release_quota_at(&path, GenerationKind::Game, &current_est_day());
     assert_eq!(
         std::fs::read_to_string(&path).expect("original corrupt file still intact"),
         "not json at all"

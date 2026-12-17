@@ -94,11 +94,34 @@ pub enum QuotaPolicy {
     ManifestDownload,
 }
 
+/// Stable 64-bit FNV-1a fingerprint of a Hubcap API key so in-flight
+/// deduplication keys never coalesce requests authenticated with different
+/// keys, while never logging or storing the raw key in `GenerationKey`.
+pub fn api_key_fingerprint(api_key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in api_key.trim().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GenerationKey {
-    Single { depot_id: u32, manifest_id: u64 },
-    AppBundle { app_id: u32, branch: String },
-    Workshop { workshop_id: u64 },
+    Single {
+        depot_id: u32,
+        manifest_id: u64,
+        api_key_fp: u64,
+    },
+    AppBundle {
+        app_id: u32,
+        branch: String,
+        api_key_fp: u64,
+    },
+    Workshop {
+        workshop_id: u64,
+        api_key_fp: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -112,14 +135,19 @@ struct PersistedQuota {
 struct QuotaReservation {
     kind: GenerationKind,
     quota_path: PathBuf,
+    /// Fixed EST calendar day (`YYYY-MM-DD`) on which this unit was reserved.
+    /// Release is skipped if the shared quota file has already rolled over to a
+    /// newer day so yesterday's failure never under-counts today's budget.
+    reserved_day: String,
     armed: bool,
 }
 
 impl QuotaReservation {
-    fn new(kind: GenerationKind, quota_path: PathBuf) -> Self {
+    fn new(kind: GenerationKind, quota_path: PathBuf, reserved_day: String) -> Self {
         Self {
             kind,
             quota_path,
+            reserved_day,
             armed: true,
         }
     }
@@ -132,8 +160,9 @@ impl QuotaReservation {
         self.armed = false;
         let path = self.quota_path.clone();
         let kind = self.kind;
+        let day = self.reserved_day.clone();
         if let Err(error) =
-            tauri::async_runtime::spawn_blocking(move || release_quota_at(&path, kind)).await
+            tauri::async_runtime::spawn_blocking(move || release_quota_at(&path, kind, &day)).await
         {
             crate::desk_log_error!(
                 "hubcap",
@@ -153,16 +182,18 @@ impl Drop for QuotaReservation {
         self.armed = false;
         let path = self.quota_path.clone();
         let kind = self.kind;
+        let day = self.reserved_day.clone();
         crate::desk_log_warn!(
             "hubcap",
-            "Quota reservation dropped before completion; releasing reserved unit kind={:?} path={}",
+            "Quota reservation dropped before completion; releasing reserved unit kind={:?} day={} path={}",
             kind,
+            day,
             path.display()
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || release_quota_at(&path, kind));
+            handle.spawn_blocking(move || release_quota_at(&path, kind, &day));
         } else {
-            release_quota_at(&path, kind);
+            release_quota_at(&path, kind, &day);
         }
     }
 }
@@ -382,7 +413,7 @@ fn write_quota(quota_path: &Path, quota: &PersistedQuota) -> Result<(), String> 
 /// Blocking reserve: one read-modify-write cycle under the cross-process
 /// lock. `Err` means the budget is exhausted OR the shared state is
 /// unavailable/corrupt — both block generation.
-pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Result<(), String> {
+pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Result<String, String> {
     let _guard = acquire_quota_lock(quota_path)?;
     let mut quota = read_quota(quota_path)?;
     let used = *quota_slot(&mut quota, kind);
@@ -414,18 +445,19 @@ pub(crate) fn reserve_quota_at(quota_path: &Path, kind: GenerationKind) -> Resul
     write_quota(quota_path, &quota)?;
     crate::desk_log_info!(
         "hubcap",
-        "Quota reserved kind={:?} day={} used={} remaining={}",
+        "sm=hubcap_quota event=reserved kind={:?} day={} used={} remaining={}",
         kind,
         quota.day,
         used + 1,
         limit.saturating_sub(used + 1)
     );
-    Ok(())
+    Ok(quota.day)
 }
 
 /// Blocking release: returns one reserved unit (best effort, never fails the
-/// caller — a lost unit only under-counts).
-pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
+/// caller — a lost unit only under-counts). Skips the decrement when the quota
+/// file has rolled over past `reserved_day`.
+pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind, reserved_day: &str) {
     let guard = match acquire_quota_lock(quota_path) {
         Ok(guard) => guard,
         Err(error) => {
@@ -450,6 +482,17 @@ pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
             return;
         }
     };
+    if !reserved_day.is_empty() && quota.day != reserved_day {
+        crate::desk_log_info!(
+            "hubcap",
+            "sm=hubcap_quota event=release_skipped_rollover kind={:?} reserved_day={} current_day={}",
+            kind,
+            reserved_day,
+            quota.day
+        );
+        drop(guard);
+        return;
+    }
     let used = *quota_slot(&mut quota, kind);
     *quota_slot(&mut quota, kind) = used.saturating_sub(1);
     if let Err(error) = write_quota(quota_path, &quota) {
@@ -462,7 +505,7 @@ pub(crate) fn release_quota_at(quota_path: &Path, kind: GenerationKind) {
     } else {
         crate::desk_log_info!(
             "hubcap",
-            "Quota released kind={:?} day={} game_used={} workshop_used={}",
+            "sm=hubcap_quota event=released kind={:?} day={} game_used={} workshop_used={}",
             kind,
             quota.day,
             quota.game_used,
@@ -482,7 +525,7 @@ async fn reserve(kind: GenerationKind) -> Result<QuotaReservation, String> {
         tauri::async_runtime::spawn_blocking(move || reserve_quota_at(&reserve_path, kind))
             .await
             .map_err(|error| format!("Hubcap quota reservation task failed: {error}"))?;
-    reserved.map(|_| QuotaReservation::new(kind, path))
+    reserved.map(|day| QuotaReservation::new(kind, path, day))
 }
 
 async fn wait_for_generation_cadence() {
@@ -649,13 +692,29 @@ mod tests {
     }
 
     #[test]
-    fn key_shapes_are_distinct() {
+    fn key_shapes_and_api_key_fingerprints_are_distinct() {
         assert_ne!(
             GenerationKey::Single {
                 depot_id: 1,
-                manifest_id: 2
+                manifest_id: 2,
+                api_key_fp: api_key_fingerprint("key-a"),
             },
-            GenerationKey::Workshop { workshop_id: 2 }
+            GenerationKey::Workshop {
+                workshop_id: 2,
+                api_key_fp: api_key_fingerprint("key-a"),
+            }
+        );
+        assert_ne!(
+            GenerationKey::Single {
+                depot_id: 1,
+                manifest_id: 2,
+                api_key_fp: api_key_fingerprint("key-a"),
+            },
+            GenerationKey::Single {
+                depot_id: 1,
+                manifest_id: 2,
+                api_key_fp: api_key_fingerprint("key-b"),
+            }
         );
     }
 
@@ -689,6 +748,7 @@ mod tests {
             let key = GenerationKey::Single {
                 depot_id: 999_101,
                 manifest_id: 42,
+                api_key_fp: api_key_fingerprint("test-key"),
             };
             let leader_entered = Arc::new(Notify::new());
             let leader_entered_clone = Arc::clone(&leader_entered);
@@ -753,9 +813,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&lock);
 
-        reserve_quota_at(&path, GenerationKind::Game).expect("reserve succeeds");
+        let reserved_day = reserve_quota_at(&path, GenerationKind::Game).expect("reserve succeeds");
         {
-            let _reservation = QuotaReservation::new(GenerationKind::Game, path.clone());
+            let _reservation =
+                QuotaReservation::new(GenerationKind::Game, path.clone(), reserved_day);
             // Dropped without `commit()` -> must release the reserved unit.
         }
 
