@@ -70,17 +70,34 @@ BOOL Spawn(bool asUser, HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIB
             if (reason) {
                 LogDecision(pi->dwProcessId, image, "skipped", reason, 0);
             } else {
-                const bool injected = remoteinject::LoadDll(pi->hProcess, s_selfPath);
-                const DWORD error = injected ? ERROR_SUCCESS : GetLastError();
-                LogDecision(pi->dwProcessId, image, injected ? "helper_ok" : "helper_failed", "eligible_child", error);
+                const auto outcome = remoteinject::LoadDllDetailed(pi->hProcess, s_selfPath);
+                const DWORD error = (outcome == remoteinject::LoadOutcome::Loaded) ? ERROR_SUCCESS : GetLastError();
+                const char* label = "helper_failed";
+                if (outcome == remoteinject::LoadOutcome::Loaded)
+                    label = "helper_ok";
+                else if (outcome == remoteinject::LoadOutcome::TimeoutUnknown)
+                    label = "helper_timeout_unknown";
+                LogDecision(pi->dwProcessId, image, label, "eligible_child", error);
             }
         }
     } catch (...) {
         LogDecision(pi->dwProcessId, image, "skipped", "policy_exception", 0);
     }
-    // Preserve caller-owned suspension even on policy/query/injection failures.
+    // Preserve caller-owned suspension. If we added CREATE_SUSPENDED and
+    // ResumeThread fails, never return TRUE with a permanently frozen child:
+    // terminate the child, close handles, and propagate the resume error.
     if (!(flags & CREATE_SUSPENDED) && ResumeThread(pi->hThread) == static_cast<DWORD>(-1)) {
-        LogDecision(pi->dwProcessId, image, "resume_failed", "resume_thread", GetLastError());
+        const DWORD resumeError = GetLastError();
+        LogDecision(pi->dwProcessId, image, "resume_failed_terminating", "resume_thread", resumeError);
+        TerminateProcess(pi->hProcess, ERROR_GEN_FAILURE);
+        CloseHandle(pi->hThread);
+        CloseHandle(pi->hProcess);
+        pi->hProcess = nullptr;
+        pi->hThread = nullptr;
+        pi->dwProcessId = 0;
+        pi->dwThreadId = 0;
+        SetLastError(resumeError);
+        return FALSE;
     }
     SetLastError(originalError);
     return ok;

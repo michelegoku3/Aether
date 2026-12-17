@@ -4,12 +4,22 @@
 
 namespace ac::remoteinject {
 
+enum class LoadOutcome {
+    Loaded,
+    Refused,
+    LoadFailed,
+    TimeoutUnknown,
+};
+
 /**
  * Loads a DLL into a remote process using CreateRemoteThread + LoadLibraryW.
- *
- * @param process   Handle to the target process (must have appropriate rights)
- * @param dllPath   Full path to the DLL to inject (must be accessible by target)
- * @return          true on success, false on failure
+ * Never frees the remote path buffer if the remote thread times out, avoiding
+ * a use-after-free in the target process.
+ */
+LoadOutcome LoadDllDetailed(HANDLE process, LPCWSTR dllPath);
+
+/**
+ * Convenience wrapper returning true only when LoadDllDetailed reports Loaded.
  */
 bool LoadDll(HANDLE process, LPCWSTR dllPath);
 

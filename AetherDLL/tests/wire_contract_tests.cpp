@@ -539,8 +539,15 @@ void LoggerLineCarriesTheDate() {
 // (harmless: only bumps kernel32's refcount); the empty path is refused.
 void RemoteInject() {
     HANDLE self = GetCurrentProcess();
+    CHECK(ac::inject::RemoteLoadDllDetailed(self, L"kernel32.dll") == ac::inject::RemoteInjectOutcome::Loaded);
+    CHECK(ac::inject::RemoteLoadDllDetailed(self, L"") == ac::inject::RemoteInjectOutcome::Refused);
     CHECK(ac::inject::RemoteLoadDll(self, L"kernel32.dll"));
     CHECK(!ac::inject::RemoteLoadDll(self, L""));
+    // Buffer release policy: safe only when no thread was created or the thread exited.
+    CHECK(ac::inject::ShouldFreeRemoteBuffer(false, WAIT_FAILED));
+    CHECK(ac::inject::ShouldFreeRemoteBuffer(true, WAIT_OBJECT_0));
+    CHECK(!ac::inject::ShouldFreeRemoteBuffer(true, WAIT_TIMEOUT));
+    CHECK(!ac::inject::ShouldFreeRemoteBuffer(true, WAIT_FAILED));
 }
 
 // B1: the async worker preserves every line under concurrent producers.

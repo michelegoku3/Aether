@@ -34,42 +34,69 @@ inline bool IsWow64Target(HANDLE process) {
     return wow64 == TRUE;
 }
 
+// Explicit outcome of a remote LoadLibraryW injection attempt.
+enum class RemoteInjectOutcome {
+    Loaded,
+    Refused,
+    LoadFailed,
+    TimeoutUnknown,
+};
+
+// Remote path memory may only be released after the remote thread is proven to
+// have exited (`WAIT_OBJECT_0`) or before any remote thread was created. On
+// timeout or wait failure the thread may still be reading the buffer inside
+// LoadLibraryW; freeing it causes a use-after-free crash in the target process.
+inline bool ShouldFreeRemoteBuffer(bool threadCreated, DWORD waitResult) noexcept {
+    return !threadCreated || waitResult == WAIT_OBJECT_0;
+}
+
 // Injects |dllPath| into the remote process using the classic
-// VirtualAllocEx → WriteProcessMemory → CreateRemoteThread(LoadLibraryW)
-// pattern. Returns true only when the remote LoadLibraryW returned a
-// non-null module handle. A thread that merely exited (e.g. LoadLibraryW
-// failed and returned NULL) must not count as success.
-// The remote thread is waited on for up to 5 seconds before this call
-// returns — a hung loader won't block the caller indefinitely.
-inline bool RemoteLoadDll(HANDLE process, const std::wstring& dllPath) {
+// VirtualAllocEx -> WriteProcessMemory -> CreateRemoteThread(LoadLibraryW)
+// pattern and returns an explicit outcome. Never frees the remote path buffer
+// if WaitForSingleObject times out (intentional ~520-byte leak vs child UAF).
+inline RemoteInjectOutcome RemoteLoadDllDetailed(HANDLE process, const std::wstring& dllPath) {
     auto loadLib =
         reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));
     if (!loadLib || dllPath.empty())
-        return false;
+        return RemoteInjectOutcome::Refused;
 
     // Guard against wrap on (size + 1) * sizeof(wchar_t); paths here are
     // MAX_PATH-bounded, so this is defense in depth, not a hot path.
     if (dllPath.size() > constants::kMaxDllPathChars)
-        return false;
+        return RemoteInjectOutcome::Refused;
     const SIZE_T bytes = (dllPath.size() + 1) * sizeof(wchar_t);
     void* mem = VirtualAllocEx(process, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!mem)
-        return false;
+        return RemoteInjectOutcome::LoadFailed;
 
-    bool ok = false;
+    bool threadCreated = false;
+    DWORD waitResult = WAIT_FAILED;
+    RemoteInjectOutcome outcome = RemoteInjectOutcome::LoadFailed;
     if (WriteProcessMemory(process, mem, dllPath.c_str(), bytes, nullptr)) {
         if (HANDLE t = CreateRemoteThread(process, nullptr, 0, loadLib, mem, 0, nullptr)) {
+            threadCreated = true;
             // Note: STILL_ACTIVE (259) as a real HMODULE is not possible in
             // practice for a loaded image base, so a plain non-zero check is
             // the correct success criterion here.
-            const bool waited = (WaitForSingleObject(t, constants::kRemoteInjectWaitMs) == WAIT_OBJECT_0);
-            DWORD code = 0;
-            ok = waited && GetExitCodeThread(t, &code) && code != 0;
+            waitResult = WaitForSingleObject(t, constants::kRemoteInjectWaitMs);
+            if (waitResult == WAIT_OBJECT_0) {
+                DWORD code = 0;
+                outcome = (GetExitCodeThread(t, &code) && code != 0) ? RemoteInjectOutcome::Loaded
+                                                                     : RemoteInjectOutcome::LoadFailed;
+            } else {
+                outcome = RemoteInjectOutcome::TimeoutUnknown;
+            }
             CloseHandle(t);
         }
     }
-    VirtualFreeEx(process, mem, 0, MEM_RELEASE);
-    return ok;
+    if (ShouldFreeRemoteBuffer(threadCreated, waitResult)) {
+        VirtualFreeEx(process, mem, 0, MEM_RELEASE);
+    }
+    return outcome;
+}
+
+inline bool RemoteLoadDll(HANDLE process, const std::wstring& dllPath) {
+    return RemoteLoadDllDetailed(process, dllPath) == RemoteInjectOutcome::Loaded;
 }
 
 } // namespace ac::inject
