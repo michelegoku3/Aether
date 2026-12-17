@@ -175,8 +175,73 @@ fn apply_post_save_effects(app: &tauri::AppHandle, previous_root: &str) -> Resul
         crate::core::cloud_config::set_auto_sync_on_exit_in_toml(&path, auto_backup_active)
             .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
     }
+    if settings.steam_store_add_button {
+        ensure_steam_cdp_marker_junction(&settings.steam_path);
+    }
     Ok(())
 }
+
+/// Ensures `<steam_path>\.cef-enable-remote-debugging` exists as an NTFS
+/// junction pointing to a nonexistent target so Steam enables CEF CDP on the
+/// very next launch (and Millennium's `std::filesystem::exists` leaves it
+/// untouched). Non-fatal: AetherCore also creates it at startup as a fallback.
+#[cfg(windows)]
+fn ensure_steam_cdp_marker_junction(steam_path: &str) {
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let trimmed = steam_path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let root = Path::new(trimmed);
+    if !root.is_dir() {
+        return;
+    }
+    let marker = root.join(".cef-enable-remote-debugging");
+    if std::fs::symlink_metadata(&marker).is_ok() {
+        return;
+    }
+    let marker_str = marker.to_string_lossy();
+    let status = Command::new("cmd.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            marker_str.as_ref(),
+            r"C:\Aether\NonexistentCdpMarkerTarget",
+        ])
+        .status();
+    match status {
+        Ok(s) if s.success() => {
+            crate::desk_log_info!(
+                "settings",
+                "Created Steam CDP marker junction at {}",
+                marker.display()
+            );
+        }
+        Ok(s) => {
+            crate::desk_log_warn!(
+                "settings",
+                "mklink /J for Steam CDP marker exited with {:?}",
+                s.code()
+            );
+        }
+        Err(e) => {
+            crate::desk_log_warn!(
+                "settings",
+                "Failed to spawn mklink for Steam CDP marker: {}",
+                e
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_steam_cdp_marker_junction(_steam_path: &str) {}
 
 #[tauri::command]
 pub async fn validate_hubcap_key(api_key: String) -> Result<bool, String> {

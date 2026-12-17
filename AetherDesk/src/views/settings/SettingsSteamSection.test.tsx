@@ -50,6 +50,24 @@ describe('SettingsSteamSection', () => {
     expect(text(container)).toContain('Show every game you are playing to friends');
     expect(text(container)).toContain('Show "From the library of ..." on selected games');
     expect(text(container)).toContain('Show "Add" button on Steam Store pages');
+    expect(text(container)).not.toContain('A Steam restart may be required the first time');
+  });
+
+  it('opens a setup popup with bullet points when enabling the Steam Store Add button', () => {
+    const props = baseProps();
+    const { container } = render(<SettingsSteamSection {...props} />);
+    const rows = Array.from(container.querySelectorAll('.settings-toggle-row'));
+    const row = rows.find((r) => r.textContent?.includes('Show "Add" button on Steam Store pages'));
+    const toggle = row?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(toggle).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(props.setSteamStoreAddButton).toHaveBeenCalledWith(true);
+    expect(text(container)).toContain('How to activate and use the Steam Store button:');
+    expect(container.querySelectorAll('.modal-body ul li').length).toBeGreaterThanOrEqual(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    expect(text(container)).not.toContain('How to activate and use the Steam Store button:');
   });
 
   it('browses the Steam folder from the icon inside the path field', () => {

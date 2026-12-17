@@ -58,6 +58,14 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
   steamAccountsError,
   showStatus,
 }) => {
+  const [storeButtonModalOpen, setStoreButtonModalOpen] = React.useState(false);
+
+  const handleStoreAddButtonToggle = (checked: boolean) => {
+    setSteamStoreAddButton(checked);
+    if (checked) {
+      setStoreButtonModalOpen(true);
+    }
+  };
   // Steam owns appinfo.vdf while it runs and rewrites it on exit, so the
   // rename only makes sense with the client closed; the backend refuses
   // otherwise, and this asks first.
@@ -185,16 +193,51 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
           <input
             type="checkbox"
             checked={steamStoreAddButton}
-            onChange={(e) => setSteamStoreAddButton(e.target.checked)}
+            onChange={(e) => handleStoreAddButtonToggle(e.target.checked)}
           />
           <span></span>
         </label>
       </div>
-      {steamStoreAddButton && (
-        <p className="settings-note">
-          Adds an &quot;Add&quot; button on Steam Store game pages using your top priority source. A Steam restart may
-          be required the first time.
-        </p>
+
+      {storeButtonModalOpen && (
+        <div className="modal-overlay" onClick={() => setStoreButtonModalOpen(false)}>
+          <div className="modal-container" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <span className="modal-title">Steam Store &quot;Add&quot; Button</span>
+              <button type="button" className="modal-close-btn" onClick={() => setStoreButtonModalOpen(false)}>
+                &times;
+              </button>
+            </div>
+            <div className="modal-separator"></div>
+            <div className="modal-body">
+              <p className="settings-desc" style={{ margin: '0 0 10px' }}>
+                How to activate and use the Steam Store button:
+              </p>
+              <ul style={{ margin: '0 0 14px', paddingLeft: '20px', display: 'grid', gap: '8px', fontSize: '13px' }}>
+                <li>
+                  Click <strong>Save Settings</strong> to apply the change and prepare Steam.
+                </li>
+                <li>
+                  If Steam is already running, <strong>restart Steam once</strong> so it enables the Store bridge.
+                </li>
+                <li>If Steam is closed, just launch Steam — the button appears immediately on the first start.</li>
+                <li>
+                  Open any game page in the Steam Store and click <strong>Add</strong> next to Community Hub (uses your
+                  top priority source).
+                </li>
+              </ul>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="settings-small-btn settings-action-btn"
+                  onClick={() => setStoreButtonModalOpen(false)}
+                >
+                  Got it
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
