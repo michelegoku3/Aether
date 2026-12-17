@@ -47,14 +47,10 @@ pub(crate) fn should_bypass_doh(host: &str) -> bool {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "localhost"
+    lower == "localhost"
         || lower.ends_with(".local")
         || lower.ends_with(".localhost")
         || !lower.contains('.')
-    {
-        return true;
-    }
-    false
 }
 
 /// Parses a Cloudflare `application/dns-json` response, keeping A (`1`) and
