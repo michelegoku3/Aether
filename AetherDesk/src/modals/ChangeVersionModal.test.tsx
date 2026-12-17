@@ -164,6 +164,8 @@ describe('ChangeVersionModal status banner and error toast', () => {
 
     await screen.findByText('Open SteamDB');
     expect(screen.queryByText(/Lua ready\. Edit manifest IDs/i)).not.toBeInTheDocument();
+    expect(document.querySelector('.version-modal-container > .modal-body .version-table-wrapper')).not.toBeNull();
+    expect(document.querySelector('.version-modal-container > .modal-body .version-actions')).not.toBeNull();
   });
 
   it('formats apply errors with the specific version comma phrasing', async () => {

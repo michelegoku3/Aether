@@ -23,7 +23,9 @@ const ChangeVersionModal = ({ game, initialRows, onClose }: ChangeVersionModalPr
 
       <div className="modal-separator"></div>
 
-      <ManualVersionEditor game={game} initialRows={initialRows} onClose={onClose} />
+      <div className="modal-body">
+        <ManualVersionEditor game={game} initialRows={initialRows} onClose={onClose} />
+      </div>
     </div>
   </div>
 );
