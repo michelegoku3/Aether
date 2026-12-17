@@ -6,6 +6,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "hooks/steamui/CdpDiscovery.h"
+
 namespace ac::steamui::store {
 
 enum class ButtonState : int {
@@ -416,6 +418,36 @@ inline std::string BuildStoreEventJson(const AppUiSnapshot& snap) {
     return "{\"appId\":" + std::to_string(snap.appId) + ",\"state\":\"" + ButtonStateName(snap.state) +
            "\",\"label\":\"" + ButtonLabel(snap.state) + "\",\"source\":\"" + json::Escape(snap.source) +
            "\",\"message\":\"" + json::Escape(snap.message) + "\"}";
+}
+
+// Only attach a CDP session to actual Steam Store app page targets; Steam's
+// internal UI windows (SP Shared JS Context, login popups, context menus) must
+// never be attached or paused.
+inline bool ShouldAttachToStoreTarget(std::string_view type, std::string_view url, bool alreadyTracked) {
+    if (alreadyTracked || type != "page") {
+        return false;
+    }
+    return cdp::ExtractStoreAppId(url) != 0;
+}
+
+inline bool ShouldResumeWaitingDebugger(std::string_view message) {
+    bool waiting = false;
+    return json::ReadBoolField(message, "waitingForDebugger", waiting) && waiting;
+}
+
+inline bool ParseCdpErrorSummary(std::string_view message, std::string& outError) {
+    outError.clear();
+    const std::size_t errPos = json::FindKeyValue(message, "error");
+    if (errPos == std::string_view::npos || errPos >= message.size() || message[errPos] != '{') {
+        return false;
+    }
+    std::string detail;
+    if (json::ReadStringField(message.substr(errPos), "message", detail) && !detail.empty()) {
+        outError = detail;
+    } else {
+        outError = "unknown CDP error";
+    }
+    return true;
 }
 
 } // namespace ac::steamui::store

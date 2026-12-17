@@ -151,4 +151,34 @@ void StoreUiPolicyTest() {
         CHECK(json.find("\"label\":\"Adding...\"") != std::string::npos);
         CHECK(json.find("\"message\":\"Adding \\\"game\\\"\"") != std::string::npos);
     }
+
+    // Targeted CDP attach policy: never attach to Steam internal UI or non-store pages
+    {
+        CHECK(!ShouldAttachToStoreTarget("page", "https://steamloopback.host/index.html?IN_CLIENT=true", false));
+        CHECK(!ShouldAttachToStoreTarget("page", "about:blank?createflags=100667394", false));
+        CHECK(!ShouldAttachToStoreTarget("page", "data:text/html,%3Cbody%3E%3C%2Fbody%3E", false));
+        CHECK(!ShouldAttachToStoreTarget("page", "https://store.steampowered.com/", false));
+        CHECK(!ShouldAttachToStoreTarget("iframe", "https://store.steampowered.com/app/730/CounterStrike_2/", false));
+        CHECK(!ShouldAttachToStoreTarget("service_worker", "https://store.steampowered.com/app/730/", false));
+        CHECK(!ShouldAttachToStoreTarget("page", "https://store.steampowered.com/app/730/CounterStrike_2/", true));
+        CHECK(ShouldAttachToStoreTarget("page", "https://store.steampowered.com/app/730/CounterStrike_2/", false));
+    }
+
+    // CDP waitingForDebugger & error response parsing
+    {
+        CHECK(ShouldResumeWaitingDebugger(
+            R"({"method":"Target.attachedToTarget","params":{"sessionId":"S1","waitingForDebugger":true}})"));
+        CHECK(!ShouldResumeWaitingDebugger(
+            R"({"method":"Target.attachedToTarget","params":{"sessionId":"S1","waitingForDebugger":false}})"));
+        CHECK(!ShouldResumeWaitingDebugger(R"({"method":"Target.attachedToTarget","params":{"sessionId":"S1"}})"));
+
+        std::string errMsg;
+        CHECK(ParseCdpErrorSummary(
+            R"({"id":2,"error":{"code":-32601,"message":"'Target.setAutoAttach' wasn't found"}})", errMsg));
+        CHECK(errMsg.find("Target.setAutoAttach") != std::string::npos);
+
+        errMsg.clear();
+        CHECK(!ParseCdpErrorSummary(R"({"id":2,"result":{}})", errMsg));
+        CHECK(!ParseCdpErrorSummary(R"({"method":"Target.targetCreated","params":{}})", errMsg));
+    }
 }

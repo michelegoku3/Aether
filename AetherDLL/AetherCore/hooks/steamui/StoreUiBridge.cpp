@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/Logger.h"
@@ -41,6 +42,7 @@ StoreAddStateMachine s_stateMachine;
 
 std::mutex s_sessionsMutex;
 std::unordered_map<std::string, AttachedSession> s_sessions;
+std::unordered_set<std::string> s_pendingAttachTargets;
 
 std::mutex s_sendMutex;
 HINTERNET s_wsHandle = nullptr;
@@ -257,10 +259,70 @@ void HandleBindingCall(const std::string& sessionId, const std::string& payload,
     }
 }
 
+void TryAttachIfStorePage(const std::string& targetId, std::string_view type, std::string_view url) {
+    if (targetId.empty()) {
+        return;
+    }
+
+    const std::uint32_t appId = cdp::ExtractStoreAppId(url);
+    bool shouldAttach = false;
+    std::vector<std::string> navigatedSessions;
+
+    {
+        std::lock_guard<std::mutex> lock(s_sessionsMutex);
+        bool alreadyAttached = false;
+        for (auto& [sid, info] : s_sessions) {
+            if (info.targetId == targetId) {
+                alreadyAttached = true;
+                const bool changedToStore = (appId != 0 && info.appId != appId);
+                info.appId = appId;
+                if (changedToStore) {
+                    navigatedSessions.push_back(sid);
+                }
+            }
+        }
+        const bool pending = s_pendingAttachTargets.find(targetId) != s_pendingAttachTargets.end();
+        if (ShouldAttachToStoreTarget(type, url, alreadyAttached || pending)) {
+            s_pendingAttachTargets.insert(targetId);
+            shouldAttach = true;
+        }
+    }
+
+    if (shouldAttach) {
+        AC_LOG_INFO(kModule, "Discovered Steam Store page target=%s app=%u; attaching.", targetId.c_str(), appId);
+        SendCdpCommand("Target.attachToTarget", "{\"targetId\":\"" + json::Escape(targetId) + "\",\"flatten\":true}");
+    }
+
+    if (!navigatedSessions.empty()) {
+        static const std::string kEscapedScript = json::Escape(kStoreButtonJs);
+        for (const auto& sid : navigatedSessions) {
+            AC_LOG_INFO(kModule, "Target navigated to store app %u (session=%s); ensuring button script.", appId,
+                        sid.c_str());
+            SendCdpCommand("Runtime.evaluate", "{\"expression\":\"" + kEscapedScript + "\"}", sid);
+        }
+    }
+}
+
 void HandleCdpMessage(std::string_view message, std::atomic<bool>& stopFlag) {
     std::string method;
     if (!json::ReadStringField(message, "method", method)) {
+        std::string errMsg;
+        if (ParseCdpErrorSummary(message, errMsg)) {
+            AC_LOG_WARN(kModule, "CDP command returned error: %s", errMsg.c_str());
+        }
         return; // Command ack or non-event frame
+    }
+
+    if (method == "Target.targetCreated" || method == "Target.targetInfoChanged") {
+        std::string targetId;
+        std::string type;
+        std::string url;
+        if (!json::ReadStringField(message, "targetId", targetId) || !json::ReadStringField(message, "url", url)) {
+            return;
+        }
+        (void)json::ReadStringField(message, "type", type);
+        TryAttachIfStorePage(targetId, type, url);
+        return;
     }
 
     if (method == "Target.attachedToTarget") {
@@ -274,6 +336,16 @@ void HandleCdpMessage(std::string_view message, std::atomic<bool>& stopFlag) {
         (void)json::ReadStringField(message, "targetId", targetId);
         (void)json::ReadStringField(message, "type", type);
         (void)json::ReadStringField(message, "url", url);
+
+        if (!targetId.empty()) {
+            std::lock_guard<std::mutex> lock(s_sessionsMutex);
+            s_pendingAttachTargets.erase(targetId);
+        }
+
+        if (ShouldResumeWaitingDebugger(message)) {
+            SendCdpCommand("Runtime.runIfWaitingForDebugger", "{}", sessionId);
+        }
+
         if (type != "page") {
             return;
         }
@@ -283,38 +355,23 @@ void HandleCdpMessage(std::string_view message, std::atomic<bool>& stopFlag) {
             std::lock_guard<std::mutex> lock(s_sessionsMutex);
             s_sessions[sessionId] = AttachedSession{targetId, appId};
         }
-        AC_LOG_DEBUG(kModule, "Attached to page session=%s target=%s app=%u", sessionId.c_str(), targetId.c_str(),
-                     appId);
+        AC_LOG_INFO(kModule, "Attached to store page session=%s target=%s app=%u.", sessionId.c_str(), targetId.c_str(),
+                    appId);
         InstrumentPageSession(sessionId, appId);
         return;
     }
 
-    if (method == "Target.targetInfoChanged") {
+    if (method == "Target.targetDestroyed") {
         std::string targetId;
-        std::string url;
-        if (!json::ReadStringField(message, "targetId", targetId) || !json::ReadStringField(message, "url", url)) {
-            return;
-        }
-        const std::uint32_t appId = cdp::ExtractStoreAppId(url);
-        std::vector<std::string> matchingSessions;
-        {
+        if (json::ReadStringField(message, "targetId", targetId)) {
             std::lock_guard<std::mutex> lock(s_sessionsMutex);
-            for (auto& [sid, info] : s_sessions) {
-                if (info.targetId == targetId) {
-                    const bool changedToStore = (appId != 0 && info.appId != appId);
-                    info.appId = appId;
-                    if (changedToStore) {
-                        matchingSessions.push_back(sid);
-                    }
+            s_pendingAttachTargets.erase(targetId);
+            for (auto it = s_sessions.begin(); it != s_sessions.end();) {
+                if (it->second.targetId == targetId) {
+                    it = s_sessions.erase(it);
+                } else {
+                    ++it;
                 }
-            }
-        }
-        if (!matchingSessions.empty()) {
-            static const std::string kEscapedScript = json::Escape(kStoreButtonJs);
-            for (const auto& sid : matchingSessions) {
-                AC_LOG_INFO(kModule, "Target navigated to store app %u (session=%s); ensuring button script.", appId,
-                            sid.c_str());
-                SendCdpCommand("Runtime.evaluate", "{\"expression\":\"" + kEscapedScript + "\"}", sid);
             }
         }
         return;
@@ -388,8 +445,10 @@ void RunCdpSession(const cdp::WsUrlParts& parts, std::atomic<bool>& stopFlag) {
     AC_LOG_INFO(kModule, "Connected to Steam CEF CDP at ws://%s:%u%s.", parts.host.c_str(),
                 static_cast<unsigned>(parts.port), parts.path.c_str());
 
+    // Passive target discovery only: Target.setAutoAttach on the browser
+    // target pauses Steam's internal popup windows (SP DesktopLoginWindow_uid0)
+    // and causes infinite loading at startup.
     SendCdpCommand("Target.setDiscoverTargets", "{\"discover\":true}");
-    SendCdpCommand("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}");
 
     std::string messageBuf;
     std::vector<char> chunk(16384);
@@ -431,6 +490,7 @@ void RunCdpSession(const cdp::WsUrlParts& parts, std::atomic<bool>& stopFlag) {
     {
         std::lock_guard<std::mutex> lock(s_sessionsMutex);
         s_sessions.clear();
+        s_pendingAttachTargets.clear();
     }
     WinHttpWebSocketClose(hWs, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
     WinHttpCloseHandle(hWs);
