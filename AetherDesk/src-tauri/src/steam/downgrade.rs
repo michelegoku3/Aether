@@ -237,9 +237,15 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Backs up `steam.cfg` and `package/beta` before mutating the Steam folder.
-pub fn backup_steam_config(steam_dir: &Path, stamp: &str) -> Result<DowngradeBackup, String> {
-    let backup_dir = steam_dir.join(format!("downgrade-backup-{stamp}"));
+/// Backs up `steam.cfg` and `package/beta` into the temporary work directory
+/// before mutating the Steam folder, so no leftover backup folders are created
+/// inside `<Steam>`.
+pub fn backup_steam_config(
+    steam_dir: &Path,
+    backup_parent: &Path,
+    stamp: &str,
+) -> Result<DowngradeBackup, String> {
+    let backup_dir = backup_parent.join(format!("backup-{stamp}"));
     fs::create_dir_all(&backup_dir).map_err(|e| {
         format!(
             "Failed to create downgrade backup folder '{}': {e}",
@@ -858,7 +864,7 @@ where
     crate::core::steam_monitor::mark(false);
 
     let stamp = utc_backup_stamp();
-    let backup = backup_steam_config(&steam_dir, &stamp)?;
+    let backup = backup_steam_config(&steam_dir, &work_dir, &stamp)?;
     crate::desk_log_info!(
         "steam_downgrade",
         "Backed up Steam config to '{}' (had_steam_cfg={}, had_beta_marker={})",
@@ -1031,6 +1037,7 @@ mod tests {
     #[test]
     fn backup_and_restore_preserves_steam_cfg_and_beta_marker() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let work = tempfile::tempdir().expect("work tempdir");
         let pkg = dir.path().join("package");
         fs::create_dir_all(&pkg).expect("package");
         fs::write(
@@ -1040,9 +1047,12 @@ mod tests {
         .expect("cfg");
         fs::write(pkg.join("beta"), "publicbeta\n").expect("beta");
 
-        let backup = backup_steam_config(dir.path(), "20261217-120000").expect("backup");
+        let backup =
+            backup_steam_config(dir.path(), work.path(), "20261217-120000").expect("backup");
         assert!(backup.had_steam_cfg);
         assert!(backup.had_beta_marker);
+        assert!(backup.dir.starts_with(work.path()));
+        assert!(!dir.path().join("downgrade-backup-20261217-120000").exists());
         assert!(backup.dir.join("steam.cfg").is_file());
         assert!(backup.dir.join("beta").is_file());
 
