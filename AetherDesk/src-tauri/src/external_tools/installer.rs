@@ -480,16 +480,14 @@ pub(crate) fn recover_orphaned_backup(
         .collect();
     candidates.sort();
     for candidate in candidates.into_iter().rev() {
-        if spec.is_valid_dir(&candidate) {
-            if fs::rename(&candidate, dest_dir).is_ok() {
-                crate::desk_log_warn!(
-                    "external_tools",
-                    "sm=ext_tool_install tool={} event=recovered_orphaned_backup from={}",
-                    spec.id.as_str(),
-                    candidate.display()
-                );
-                return true;
-            }
+        if spec.is_valid_dir(&candidate) && fs::rename(&candidate, dest_dir).is_ok() {
+            crate::desk_log_warn!(
+                "external_tools",
+                "sm=ext_tool_install tool={} event=recovered_orphaned_backup from={}",
+                spec.id.as_str(),
+                candidate.display()
+            );
+            return true;
         }
     }
     false

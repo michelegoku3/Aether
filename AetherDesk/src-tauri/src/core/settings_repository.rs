@@ -941,8 +941,10 @@ mod repository_tests {
         let manager = SettingsManager {
             config_dir: dir.path().into(),
         };
-        let mut stale = AppSettings::default();
-        stale.custom_game_name = "stale-value".into();
+        let stale = AppSettings {
+            custom_game_name: "stale-value".into(),
+            ..Default::default()
+        };
         fs::write(
             manager.get_file_path(),
             serde_json::to_string_pretty(&stale).unwrap(),
@@ -954,8 +956,10 @@ mod repository_tests {
 
         // Simulate an external writer modifying settings.json after our read
         // but before the cache entry is recorded.
-        let mut external = AppSettings::default();
-        external.custom_game_name = "external-edit-longer-value".into();
+        let external = AppSettings {
+            custom_game_name: "external-edit-longer-value".into(),
+            ..Default::default()
+        };
         fs::write(
             manager.get_file_path(),
             serde_json::to_string_pretty(&external).unwrap(),

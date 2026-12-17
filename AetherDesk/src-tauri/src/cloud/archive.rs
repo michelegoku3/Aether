@@ -134,7 +134,7 @@ pub fn upload_remote_index<R: ProcessRunner>(
             index.apps.len()
         ),
         Err(e) => {
-            crate::desk_log_warn!("cloud", "sm=cloud_index event=upload state=failed err={e}")
+            crate::desk_log_warn!("cloud", "sm=cloud_index event=upload state=failed err={e}");
         }
     }
     res

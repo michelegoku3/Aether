@@ -35,6 +35,7 @@ impl DllInstaller {
 
     /// Extracts exactly the three supported DLLs into the Steam root. Rejects
     /// release archives containing any other DLL before changing an installation.
+    #[cfg(test)]
     pub fn install_from_zip(&self, zip_file_path: &Path) -> Result<(), String> {
         self.install_from_zip_for_tag(zip_file_path, None)
     }
