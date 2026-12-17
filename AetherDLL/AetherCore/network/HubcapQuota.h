@@ -14,15 +14,22 @@
 // AetherDesk/src-tauri/src/providers/hubcap_generation.rs.
 // ============================================================================
 
+#include <string>
+
 namespace ac::hubcapquota {
 
 // Attempts to reserve one game-manifest generation from the shared daily
-// budget (1500/day, reset at fixed midnight EST). Returns false when the
-// budget is exhausted or the shared state is unavailable in a way that must
-// block generation.
-bool TryReserveGameGeneration();
+// budget (1500/day, reset at fixed midnight EST). When `outReservedDay` is
+// non-null, writes the EST calendar day (`YYYY-MM-DD`) on which the unit was
+// reserved so a subsequent release can skip decrementing after midnight
+// rollover. Returns false when the budget is exhausted or the shared state is
+// unavailable in a way that must block generation.
+bool TryReserveGameGeneration(std::string* outReservedDay = nullptr);
 
-// Returns one reserved unit after a failed generation (best effort).
-void ReleaseGameGeneration();
+// Returns one reserved unit after a failed generation (best effort). When
+// `reservedDay` is non-empty and the quota file has already rolled over to a
+// newer EST day, the release is skipped so yesterday's failure never
+// under-counts today's budget.
+void ReleaseGameGeneration(const std::string& reservedDay = {});
 
 } // namespace ac::hubcapquota

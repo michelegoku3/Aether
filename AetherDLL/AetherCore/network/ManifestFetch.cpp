@@ -273,8 +273,9 @@ bool InstallHubcapManifest(std::uint64_t gid, std::uint32_t depotId) {
         return false;
     // The daily generation budget is shared with AetherDesk through
     // <AetherData>\state\hubcap_generation_quota.json; a failed request gives
-    // the reserved unit back so a transient failure never burns it.
-    if (!hubcapquota::TryReserveGameGeneration())
+    // the reserved unit back only if the EST day has not rolled over.
+    std::string reservedDay;
+    if (!hubcapquota::TryReserveGameGeneration(&reservedDay))
         return false;
 
     const std::string url = "https://hubcapmanifest.com/api/v1/generate/manifest?depot_id=" + std::to_string(depotId) +
@@ -282,7 +283,7 @@ bool InstallHubcapManifest(std::uint64_t gid, std::uint32_t depotId) {
     const std::vector<std::string> headers = {"Authorization: Bearer " + *apiKey};
     const bool installed = FetchAndInstallManifest(url, headers, gid, depotId);
     if (!installed) {
-        hubcapquota::ReleaseGameGeneration();
+        hubcapquota::ReleaseGameGeneration(reservedDay);
     }
     return installed;
 }
@@ -302,7 +303,16 @@ constexpr std::size_t kMaxTrackedProactiveKeys = 4096;
 constexpr int kMaxProactiveRetries = 6;
 constexpr int kProactiveBackoffSec[kMaxProactiveRetries] = {30, 60, 120, 300, 600, 900};
 
+enum class ProactivePhase {
+    Idle,
+    Queued,
+    InFlight,
+    Backoff,
+    Exhausted,
+};
+
 struct ProactiveState {
+    ProactivePhase phase = ProactivePhase::Idle;
     int attempts = 0;
     std::chrono::steady_clock::time_point nextEligible{};
 };
@@ -313,16 +323,50 @@ std::deque<LookupKey> g_proactiveQueue;
 std::unordered_map<LookupKey, ProactiveState, LookupKeyHash> g_proactiveStates;
 bool g_proactiveWorkerStarted = false;
 
+void RecordProactiveFailure(const LookupKey& key) {
+    int attempts = 0;
+    bool exhausted = false;
+    {
+        std::lock_guard<std::mutex> lock(g_proactiveMutex);
+        auto it = g_proactiveStates.find(key);
+        if (it != g_proactiveStates.end()) {
+            const int idx = std::min(it->second.attempts, kMaxProactiveRetries - 1);
+            it->second.attempts += 1;
+            attempts = it->second.attempts;
+            if (attempts >= kMaxProactiveRetries) {
+                it->second.phase = ProactivePhase::Exhausted;
+                exhausted = true;
+            } else {
+                it->second.phase = ProactivePhase::Backoff;
+                it->second.nextEligible =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(kProactiveBackoffSec[idx]);
+            }
+        }
+    }
+    AC_LOG_WARN(kModule,
+                "sm=proactive_manifest event=failed depot=%u gid=%llu attempt=%d/%d next_phase=%s",
+                key.depotId, static_cast<unsigned long long>(key.gid), attempts, kMaxProactiveRetries,
+                exhausted ? "Exhausted" : "Backoff");
+}
+
 void ProactiveWorkerLoop(std::atomic<bool>& stop) {
     while (!stop.load()) {
         LookupKey key{};
         {
             std::unique_lock<std::mutex> lock(g_proactiveMutex);
-            g_proactiveCv.wait(lock, [&] { return stop.load() || !g_proactiveQueue.empty(); });
+            // Bounded wait prevents shutdown deadlock when workers::Shutdown()
+            // sets `stop` without knowing about this module's private CV.
+            g_proactiveCv.wait_for(lock, std::chrono::milliseconds(200),
+                                   [&] { return stop.load() || !g_proactiveQueue.empty(); });
             if (stop.load())
                 return;
+            if (g_proactiveQueue.empty())
+                continue;
             key = g_proactiveQueue.front();
             g_proactiveQueue.pop_front();
+            if (auto it = g_proactiveStates.find(key); it != g_proactiveStates.end()) {
+                it->second.phase = ProactivePhase::InFlight;
+            }
         }
         try {
             // Another path (ManifestRestore, AetherDesk) may have installed
@@ -330,39 +374,31 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             if (HasLocalManifest(key.gid, key.depotId)) {
                 std::lock_guard<std::mutex> lock(g_proactiveMutex);
                 g_proactiveStates.erase(key);
+                AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=local_hit_skip depot=%u gid=%llu",
+                             key.depotId, static_cast<unsigned long long>(key.gid));
                 continue;
             }
             if (InstallHubcapManifest(key.gid, key.depotId)) {
-                AC_LOG_INFO(kModule, "Proactive manifest ready: depot=%u gid=%llu.", key.depotId,
+                AC_LOG_INFO(kModule, "sm=proactive_manifest event=ready depot=%u gid=%llu", key.depotId,
                             static_cast<unsigned long long>(key.gid));
                 std::lock_guard<std::mutex> lock(g_proactiveMutex);
                 g_proactiveStates.erase(key);
             } else {
-                int attempts = 0;
-                {
-                    std::lock_guard<std::mutex> lock(g_proactiveMutex);
-                    if (auto it = g_proactiveStates.find(key); it != g_proactiveStates.end()) {
-                        attempts = it->second.attempts;
-                    }
-                }
-                AC_LOG_WARN(kModule,
-                            "Proactive manifest fetch failed: depot=%u gid=%llu "
-                            "(no API key, quota exhausted or provider error); "
-                            "attempt %d/%d, next retry follows the backoff schedule.",
-                            key.depotId, static_cast<unsigned long long>(key.gid), attempts, kMaxProactiveRetries);
+                RecordProactiveFailure(key);
             }
         } catch (const std::exception& e) {
             AC_LOG_ERROR(kModule, "Proactive manifest worker failed: %s", e.what());
+            RecordProactiveFailure(key);
         } catch (...) {
             AC_LOG_ERROR(kModule, "Proactive manifest worker failed with unknown exception.");
+            RecordProactiveFailure(key);
         }
     }
 }
 
-// Queues a background fetch with backoff gating. Call from any thread WITHOUT
-// holding g_proactiveMutex or g_state.manifestFetch.mutex (the async-lookup
-// continuation calls this only after releasing the latter). Returns true when
-// the key was actually queued.
+// Queues a background fetch with explicit phase & backoff gating. Call from
+// any thread WITHOUT holding g_proactiveMutex or g_state.manifestFetch.mutex.
+// Returns true when the key transitioned to Queued.
 bool EnqueueProactive(const LookupKey& key) {
     std::lock_guard<std::mutex> lock(g_proactiveMutex);
     auto it = g_proactiveStates.find(key);
@@ -372,22 +408,30 @@ bool EnqueueProactive(const LookupKey& key) {
         it = g_proactiveStates.emplace(key, ProactiveState{}).first;
     }
     ProactiveState& state = it->second;
-    if (state.attempts >= kMaxProactiveRetries) {
+    if (state.phase == ProactivePhase::Queued || state.phase == ProactivePhase::InFlight) {
+        return false; // already queued or actively fetching
+    }
+    if (state.phase == ProactivePhase::Exhausted || state.attempts >= kMaxProactiveRetries) {
+        state.phase = ProactivePhase::Exhausted;
         AC_LOG_DEBUG_ONCE(kModule, "Proactive retries exhausted for depot=%u gid=%llu this session.", key.depotId,
                           static_cast<unsigned long long>(key.gid));
         return false;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (now < state.nextEligible)
+    if (state.phase == ProactivePhase::Backoff && now < state.nextEligible)
         return false; // inside the backoff window
-    state.nextEligible = now + std::chrono::seconds(kProactiveBackoffSec[state.attempts]);
-    ++state.attempts;
+    state.phase = ProactivePhase::Queued;
     g_proactiveQueue.push_back(key);
+    AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=queued depot=%u gid=%llu attempts=%d",
+                 key.depotId, static_cast<unsigned long long>(key.gid), state.attempts);
     if (!g_proactiveWorkerStarted) {
         g_proactiveWorkerStarted = true;
         if (!workers::StartWorker("manifest_proactive", ProactiveWorkerLoop)) {
             g_proactiveWorkerStarted = false; // retry on the next enqueue
+            state.phase = ProactivePhase::Idle;
+            g_proactiveQueue.pop_back();
             AC_LOG_WARN(kModule, "Proactive manifest worker rejected (workers shut down).");
+            return false;
         }
     }
     g_proactiveCv.notify_one();

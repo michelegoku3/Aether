@@ -151,7 +151,9 @@ bool AcquireQuotaLock(winfile::ScopedFileLock& lock, const std::string& quotaPat
 
 } // namespace
 
-bool TryReserveGameGeneration() {
+bool TryReserveGameGeneration(std::string* outReservedDay) {
+    if (outReservedDay)
+        outReservedDay->clear();
     const std::string quotaPath = QuotaPath();
     if (quotaPath.empty()) {
         // No AetherData: nothing to account against locally. Generation is
@@ -185,12 +187,15 @@ bool TryReserveGameGeneration() {
         AC_LOG_WARN(kModule, "Could not persist the shared quota; blocking generation.");
         return false;
     }
-    AC_LOG_INFO(kModule, "Shared game-manifest budget reserved (%llu/%llu used today).",
-                static_cast<unsigned long long>(quota.gameUsed), static_cast<unsigned long long>(kMaxGamePerDay));
+    if (outReservedDay)
+        *outReservedDay = quota.day;
+    AC_LOG_INFO(kModule, "sm=hubcap_quota event=reserved day=%s used=%llu/%llu",
+                quota.day.c_str(), static_cast<unsigned long long>(quota.gameUsed),
+                static_cast<unsigned long long>(kMaxGamePerDay));
     return true;
 }
 
-void ReleaseGameGeneration() {
+void ReleaseGameGeneration(const std::string& reservedDay) {
     const std::string quotaPath = QuotaPath();
     if (quotaPath.empty())
         return;
@@ -207,13 +212,18 @@ void ReleaseGameGeneration() {
         return;
     }
     QuotaState quota = *quotaOpt;
+    if (!reservedDay.empty() && quota.day != reservedDay) {
+        AC_LOG_INFO(kModule, "sm=hubcap_quota event=release_skipped_rollover reserved_day=%s current_day=%s",
+                    reservedDay.c_str(), quota.day.c_str());
+        return;
+    }
     if (quota.gameUsed > 0)
         quota.gameUsed -= 1;
     if (!WriteQuota(quotaPath, quota)) {
         AC_LOG_WARN(kModule, "Could not persist the shared quota release.");
     } else {
-        AC_LOG_INFO(kModule, "Shared game-manifest budget released (%llu used today).",
-                    static_cast<unsigned long long>(quota.gameUsed));
+        AC_LOG_INFO(kModule, "sm=hubcap_quota event=released day=%s used=%llu",
+                    quota.day.c_str(), static_cast<unsigned long long>(quota.gameUsed));
     }
 }
 

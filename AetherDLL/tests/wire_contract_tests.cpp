@@ -367,8 +367,22 @@ void QuotaCorrupt() {
         if (it->path().string().find(".corrupt-") != std::string::npos)
             fs::remove(it->path(), ec);
     }
-    CHECK(ac::hubcapquota::TryReserveGameGeneration());
-    ac::hubcapquota::ReleaseGameGeneration();
+    std::string reservedDay;
+    CHECK(ac::hubcapquota::TryReserveGameGeneration(&reservedDay));
+    CHECK(!reservedDay.empty());
+    // Releasing a reservation from a previous EST day must NOT decrement today's usage.
+    ac::hubcapquota::ReleaseGameGeneration("2000-01-01");
+    {
+        std::ifstream in(quota);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(content.find("\"game_used\":1") != std::string::npos);
+    }
+    ac::hubcapquota::ReleaseGameGeneration(reservedDay);
+    {
+        std::ifstream in(quota);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(content.find("\"game_used\":0") != std::string::npos);
+    }
 }
 
 // F4: the inverted backup index serves lookups without per-miss walks.
