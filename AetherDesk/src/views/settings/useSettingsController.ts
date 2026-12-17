@@ -43,6 +43,7 @@ export function useSettingsController(params: Params) {
   const [steamRestartPromptOpen, setSteamRestartPromptOpen] = useState(false);
   const [steamRestartBusy, setSteamRestartBusy] = useState(false);
   const steamRestartPendingRef = useRef(false);
+  const pendingSavedToastRef = useRef<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const saveInFlightRef = useRef(false);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
@@ -310,12 +311,36 @@ export function useSettingsController(params: Params) {
           // Already closed or window gone: nothing to do.
         }
       }
-      showStatus(
-        wasCorrupt
-          ? `Settings recovered and saved successfully!${devtoolsNote}`
-          : apiKeyWarning || `Settings saved successfully!${devtoolsNote}`,
-        apiKeyWarning || devtoolsNote ? 'error' : 'success'
-      );
+      const savedToastText = wasCorrupt
+        ? `Settings recovered and saved successfully!${devtoolsNote}`
+        : apiKeyWarning || `Settings saved successfully!${devtoolsNote}`;
+      const savedToastKind = apiKeyWarning || devtoolsNote ? 'error' : 'success';
+      const storeAddButtonChanged = Boolean(saved.steam_store_add_button) !== hadStoreAddButton;
+      const libraryBannerChanged =
+        Boolean(saved.library_banner_enabled) !== hadLibraryBannerEnabled ||
+        (Boolean(saved.library_banner_enabled) &&
+          (JSON.stringify(saved.library_banner_appids ?? []) !== hadLibraryBannerAppIds ||
+            (saved.library_banner_steamid ?? '') !== hadLibraryBannerSteamId));
+      let willPromptSteamRestart = false;
+      if (storeAddButtonChanged || libraryBannerChanged || steamRestartPendingRef.current) {
+        try {
+          const running = await invoke<boolean>('probe_steam_running');
+          if (running) {
+            steamRestartPendingRef.current = true;
+            willPromptSteamRestart = true;
+          } else {
+            steamRestartPendingRef.current = false;
+          }
+        } catch {
+          /* best effort */
+        }
+      }
+      if (willPromptSteamRestart && savedToastKind === 'success') {
+        pendingSavedToastRef.current = savedToastText;
+      } else {
+        pendingSavedToastRef.current = null;
+        showStatus(savedToastText, savedToastKind);
+      }
       // The inline message above is the feedback for a rejected key; the quiet
       // refresh keeps the "Expired" badge without a second modal on top of it.
       await params.onRefreshUsage(form.apiKey, undefined, {
@@ -325,24 +350,8 @@ export function useSettingsController(params: Params) {
       await appearance.reload();
       // The Steam path may have changed: the picker must not keep stale names.
       void reloadSteamAccounts();
-      const storeAddButtonChanged = Boolean(saved.steam_store_add_button) !== hadStoreAddButton;
-      const libraryBannerChanged =
-        Boolean(saved.library_banner_enabled) !== hadLibraryBannerEnabled ||
-        (Boolean(saved.library_banner_enabled) &&
-          (JSON.stringify(saved.library_banner_appids ?? []) !== hadLibraryBannerAppIds ||
-            (saved.library_banner_steamid ?? '') !== hadLibraryBannerSteamId));
-      if (storeAddButtonChanged || libraryBannerChanged || steamRestartPendingRef.current) {
-        try {
-          const running = await invoke<boolean>('probe_steam_running');
-          if (running) {
-            steamRestartPendingRef.current = true;
-            setSteamRestartPromptOpen(true);
-          } else {
-            steamRestartPendingRef.current = false;
-          }
-        } catch {
-          /* best effort */
-        }
+      if (willPromptSteamRestart) {
+        setSteamRestartPromptOpen(true);
       }
       return finishSave(true);
     } catch (err) {
@@ -474,10 +483,17 @@ export function useSettingsController(params: Params) {
   }, [reset]);
 
   const cancelSteamRestart = useCallback(() => {
-    if (!steamRestartBusy) setSteamRestartPromptOpen(false);
-  }, [steamRestartBusy]);
+    if (steamRestartBusy) return;
+    setSteamRestartPromptOpen(false);
+    const pendingToast = pendingSavedToastRef.current;
+    pendingSavedToastRef.current = null;
+    if (pendingToast) {
+      showStatus(pendingToast, 'success');
+    }
+  }, [showStatus, steamRestartBusy]);
   const confirmSteamRestart = useCallback(async () => {
     setSteamRestartBusy(true);
+    pendingSavedToastRef.current = null;
     try {
       const message = await invoke<string>('restart_steam');
       steamRestartPendingRef.current = false;

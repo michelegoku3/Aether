@@ -979,12 +979,14 @@ describe('useSettingsController', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
     expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(latestToast().text).not.toBe('Settings saved successfully!');
 
     await act(async () => {
       await result.current.confirmSteamRestart();
     });
     expect(invokeMock).toHaveBeenCalledWith('restart_steam');
     expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(latestToast().text).toBe('Steam restarted.');
   });
 
   it('does not prompt to restart Steam on Save when Steam is closed', async () => {
@@ -1075,9 +1077,10 @@ describe('useSettingsController', () => {
     });
     expect(result.current.steamRestartPromptOpen).toBe(true);
 
-    // Dismiss without restarting, then save again -> should prompt again.
+    // Dismiss without restarting -> shows the deferred saved toast; saving again prompts again.
     act(() => result.current.cancelSteamRestart());
     expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(latestToast().text).toBe('Settings saved successfully!');
 
     await act(async () => {
       expect(await result.current.save()).toBe(true);
