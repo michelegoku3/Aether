@@ -229,6 +229,73 @@ void HotReloadPruneIdsSkipsStillSeedableIds() {
     CHECK(pruned == (std::vector<AppId>{555000, 555001, 431960}));
 }
 
+void DefersUpdateChecksWhileRebuildPendingUntilResolved() {
+    LicenseDispatchQueue q;
+    bool cleared = false;
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/1000, cleared);
+    CHECK(q.rebuildPending);
+
+    // Update checks queued while rebuildPending is true must stay deferred
+    // (and must not mark HasPendingWork true, avoiding BMainLoop spin).
+    q.RequestUpdateCheck(2868840);
+    q.RequestUpdateCheck(2868840);
+    CHECK(!q.HasPendingWork());
+    CHECK(q.TakeBatch().Empty());
+
+    // Even when a retry refresh is queued, TakeBatch drains only the refresh
+    // while keeping updateCheckApps parked until rebuildPending clears.
+    CHECK(q.MaybeQueuePendingRetry(/*nowMs=*/3000, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
+    const auto retryBatch = q.TakeBatch();
+    CHECK(retryBatch.refresh);
+    CHECK(retryBatch.updateCheckApps.empty());
+
+    // Once Steam applies the license rebuild, HasPendingWork wakes up and
+    // TakeBatch releases the deferred update checks.
+    CHECK(q.NoteExternalUpdatesApplied());
+    CHECK(!q.rebuildPending);
+    CHECK(q.HasPendingWork());
+    const auto releaseBatch = q.TakeBatch();
+    CHECK(releaseBatch.updateCheckApps == (std::vector<AppId>{2868840}));
+    CHECK(!q.HasPendingWork());
+
+    // Same release path when NoteRefreshResult(applied=true) clears pending.
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/5000, cleared);
+    q.RequestUpdateCheck(3618390);
+    CHECK(!q.HasPendingWork());
+    q.NoteRefreshResult(/*applied=*/true, /*nowMs=*/6000, cleared);
+    CHECK(cleared);
+    CHECK(!q.rebuildPending);
+    CHECK(q.HasPendingWork());
+    const auto appliedBatch = q.TakeBatch();
+    CHECK(appliedBatch.updateCheckApps == (std::vector<AppId>{3618390}));
+}
+
+void RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks() {
+    LicenseDispatchQueue q;
+    bool cleared = false;
+    q.NoteRefreshResult(false, 1000, cleared);
+    q.NoteRefreshResult(false, 3000, cleared);
+    q.RequestUpdateCheck(2868840);
+
+    // Budget not yet exhausted (2 < 3).
+    CHECK(!q.NoteRetryBudgetExhausted(/*maxAttempts=*/3));
+    CHECK(q.rebuildPending);
+
+    // Third failure exhausts the budget; NoteRetryBudgetExhausted settles
+    // rebuildPending so BuildDepotDependency is never deadlocked permanently
+    // and queued update checks can run.
+    q.NoteRefreshResult(false, 5000, cleared);
+    CHECK(!q.MaybeQueuePendingRetry(9000, 2000, 3));
+    CHECK(q.NoteRetryBudgetExhausted(/*maxAttempts=*/3));
+    CHECK(!q.rebuildPending);
+    CHECK_EQ(q.refreshRetryCount, 0u);
+    CHECK(!q.NoteRetryBudgetExhausted(/*maxAttempts=*/3));
+
+    CHECK(q.HasPendingWork());
+    const auto batch = q.TakeBatch();
+    CHECK(batch.updateCheckApps == (std::vector<AppId>{2868840}));
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -240,4 +307,6 @@ void LicenseDispatchTest() {
     UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied();
     GuardsAppLicensesReloadForcingUntilPackage0Ready();
     HotReloadPruneIdsSkipsStillSeedableIds();
+    DefersUpdateChecksWhileRebuildPendingUntilResolved();
+    RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks();
 }

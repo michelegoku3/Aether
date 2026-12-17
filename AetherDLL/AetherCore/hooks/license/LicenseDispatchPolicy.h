@@ -174,9 +174,22 @@ struct LicenseDispatchQueue {
         return true;
     }
 
+    // Clears `rebuildPending` once `maxAttempts` retries have all returned
+    // `applied == false`, so `BuildDepotDependency` is never deadlocked
+    // permanently for installed apps when Steam has no PICS license rebuild
+    // pending. Returns true on the transition from pending -> settled.
+    [[nodiscard]] bool NoteRetryBudgetExhausted(std::uint32_t maxAttempts) noexcept {
+        if (!rebuildPending || refresh || refreshRetryCount < maxAttempts)
+            return false;
+        rebuildPending = false;
+        lastRefreshMs = 0;
+        refreshRetryCount = 0;
+        return true;
+    }
+
     [[nodiscard]] bool HasPendingWork() const noexcept {
         return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() || !retireApps.empty() ||
-               !updateCheckApps.empty();
+               (!rebuildPending && !updateCheckApps.empty());
     }
 
     // State changes that alter package 0 or trigger a Steam license evaluation
@@ -194,7 +207,14 @@ struct LicenseDispatchQueue {
         out.apps = std::move(apps);
         out.removeApps = std::move(removeApps);
         out.retireApps = std::move(retireApps);
-        out.updateCheckApps = std::move(updateCheckApps);
+        // Keep update checks parked while Package 0's license rebuild is still
+        // pending: `BuildDepotDependency` defers installed managed apps during
+        // that window, so running `CheckAppForUpdate` now would always return a
+        // false "up-to-date" and lose the check.
+        if (!rebuildPending) {
+            out.updateCheckApps = std::move(updateCheckApps);
+            updateCheckApps.clear();
+        }
 
         acquirePackage0 = false;
         hotReload = false;
@@ -202,7 +222,6 @@ struct LicenseDispatchQueue {
         apps.clear();
         removeApps.clear();
         retireApps.clear();
-        updateCheckApps.clear();
         deferStartedMs = 0;
         return out;
     }

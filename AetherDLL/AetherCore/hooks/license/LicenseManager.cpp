@@ -329,6 +329,7 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
         attempt = g_state.licenseQueue.refreshRetryCount;
         g_state.licenseRebuildPending.store(g_state.licenseQueue.rebuildPending, std::memory_order_release);
         g_state.nextLicenseRetryMs.store(applied ? 0 : (nowMs + kRebuildRetryIntervalMs), std::memory_order_release);
+        g_state.licenseWorkPending.store(g_state.licenseQueue.HasPendingWork(), std::memory_order_release);
     }
     const bool hasPkg0 = g_state.pPackage0.load(std::memory_order_acquire) != nullptr;
     if (hasPkg0 && (pkgSeeded || didMutate))
@@ -689,7 +690,14 @@ void RequestLicenseRefresh() {
 void RequestUpdateCheck(AppId appId) {
     if (appId == 0)
         return;
-    EnqueueWork([appId](policy::LicenseDispatchQueue& q) { q.RequestUpdateCheck(appId); });
+    bool deferred = false;
+    EnqueueWork([appId, &deferred](policy::LicenseDispatchQueue& q) {
+        q.RequestUpdateCheck(appId);
+        deferred = q.rebuildPending;
+    });
+    if (deferred) {
+        AC_LOG_INFO(kModule, "Deferred update check for app %u while Package 0 license rebuild is pending.", appId);
+    }
 }
 
 bool ShouldDeferUiRecheck(std::uint64_t nowMs) {
@@ -717,16 +725,23 @@ void OnSteamLicenseUpdatesApplied() {
     if (!g_state.licenseRebuildPending.load(std::memory_order_acquire))
         return;
     bool resolved = false;
+    std::size_t deferredUpdates = 0;
     {
         std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
         resolved = g_state.licenseQueue.NoteExternalUpdatesApplied();
+        deferredUpdates = g_state.licenseQueue.updateCheckApps.size();
         g_state.licenseRebuildPending.store(g_state.licenseQueue.rebuildPending, std::memory_order_release);
-        if (resolved)
+        if (resolved) {
             g_state.nextLicenseRetryMs.store(0, std::memory_order_release);
+            g_state.licenseWorkPending.store(g_state.licenseQueue.HasPendingWork(), std::memory_order_release);
+        }
     }
     if (!resolved)
         return;
-    AC_LOG_INFO(kModule, "Steam applied pending license rebuild asynchronously; triggering overview recheck.");
+    AC_LOG_INFO(kModule,
+                "Steam applied pending license rebuild asynchronously; triggering overview recheck "
+                "(deferred_update_checks=%zu).",
+                deferredUpdates);
     diag::Record("license_refresh", "async-applied");
     TriggerLibraryRecheck();
     status::Write();
@@ -760,6 +775,8 @@ void TryDrainOnSteamThread() {
 
     policy::LicenseDispatchBatch batch;
     bool retryQueued = false;
+    bool budgetExhausted = false;
+    std::size_t releasedUpdateChecks = 0;
     std::uint32_t retryAttempt = 0;
     {
         std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
@@ -767,23 +784,26 @@ void TryDrainOnSteamThread() {
         if (g_state.licenseQueue.MaybeQueuePendingRetry(nowMs, kRebuildRetryIntervalMs, kMaxRebuildAttempts)) {
             retryQueued = true;
             retryAttempt = g_state.licenseQueue.refreshRetryCount + 1;
+        } else if (g_state.licenseQueue.NoteRetryBudgetExhausted(kMaxRebuildAttempts)) {
+            budgetExhausted = true;
+            releasedUpdateChecks = g_state.licenseQueue.updateCheckApps.size();
+            g_state.licenseRebuildPending.store(false, std::memory_order_release);
+            g_state.nextLicenseRetryMs.store(0, std::memory_order_relaxed);
         } else if (g_state.licenseQueue.rebuildPending && !g_state.licenseQueue.refresh) {
-            if (g_state.licenseQueue.refreshRetryCount >= kMaxRebuildAttempts) {
-                g_state.nextLicenseRetryMs.store(0, std::memory_order_relaxed);
-                AC_LOG_WARN_ONCE(kModule,
-                                 "License rebuild retry budget (%u attempts) exhausted; waiting for Steam PICS "
-                                 "completion.",
-                                 kMaxRebuildAttempts);
-            } else {
-                g_state.nextLicenseRetryMs.store(g_state.licenseQueue.lastRefreshMs + kRebuildRetryIntervalMs,
-                                                 std::memory_order_relaxed);
-            }
+            g_state.nextLicenseRetryMs.store(g_state.licenseQueue.lastRefreshMs + kRebuildRetryIntervalMs,
+                                             std::memory_order_relaxed);
         }
         batch = g_state.licenseQueue.TakeBatch();
         g_state.licenseWorkPending.store(g_state.licenseQueue.HasPendingWork(), std::memory_order_release);
     }
     if (retryQueued) {
         AC_LOG_DEBUG(kModule, "Queued pending license rebuild retry %u/%u.", retryAttempt, kMaxRebuildAttempts);
+    }
+    if (budgetExhausted) {
+        AC_LOG_WARN(kModule,
+                    "License rebuild retry budget (%u attempts) exhausted; releasing depot plan deferral "
+                    "(deferred_update_checks=%zu).",
+                    kMaxRebuildAttempts, releasedUpdateChecks);
     }
     if (batch.Empty())
         return;
