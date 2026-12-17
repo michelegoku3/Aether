@@ -980,9 +980,7 @@ where
         spawned.display()
     );
 
-    Ok(format!(
-        "Steam {action} to build {target_build}, updates locked, and Steam is restarting."
-    ))
+    Ok(format!("Steam {action} to build {target_build}"))
 }
 
 #[cfg(test)]

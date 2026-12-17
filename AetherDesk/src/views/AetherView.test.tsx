@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitTauriEvent, invokeMock, mockInvokeCommands } from '../test/tauriMocks';
 import { DESK_UPDATE_PROGRESS_EVENT } from '../constants/updates';
 import type { SteamUpdateAdvisory } from '../types/steam';
-import { toast } from '../ui/toastStore';
 import { AetherView } from './AetherView';
 
 const baseProps = () => ({
@@ -502,37 +501,6 @@ describe('AetherView Steam update advisory indicator', () => {
     await act(async () => {});
 
     expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(false);
-  });
-
-  it('shows a reminder toast after install_aether_dll when a verified Steam update is ready', async () => {
-    const showSpy = vi.spyOn(toast, 'show');
-    mockInvokeCommands({
-      get_settings: {},
-      probe_steam_running: false,
-      install_aether_dll: 'installed',
-    });
-    render(
-      <AetherView
-        {...baseProps()}
-        isUpdateAvailable
-        dllStatus={{ isInstalled: true, installedVersion: '1.0.3', isSteamBlocked: true }}
-        steamUpdateAdvisory={makeAdvisory({ state: 'update-safe', isBlocked: true, updateAvailable: true })}
-      />
-    );
-    await act(async () => {});
-
-    const dllPanel = screen
-      .getByText('AetherDLL', { selector: '.panel-title' })
-      .closest('.aether-panel') as HTMLElement;
-    fireEvent.click(within(dllPanel).getByRole('button', { name: 'Update' }));
-    await act(async () => {});
-
-    expect(showSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/Update/i),
-      'info',
-      expect.objectContaining({ replaceKey: 'steam-update-reminder' })
-    );
-    showSpy.mockRestore();
   });
 
   it('replaces Block/Unlock with Downgrade + pulsing red dot when downgradeAvailable is true and keeps 2 buttons', async () => {

@@ -300,13 +300,6 @@ export const AetherView = memo(function AetherView({
       const result = await invoke<string>('install_aether_dll', args);
       showStatus(result, 'success');
       await refreshAfterDllChange();
-      if (steamUpdateAdvisory?.updateAvailable) {
-        toast.show(
-          'AetherDLL installed. A verified Steam client update is ready — click Update in the Steam section to apply it and re-lock updates automatically.',
-          'info',
-          { replaceKey: 'steam-update-reminder' }
-        );
-      }
     } catch (err: unknown) {
       showStatus(`Installation failed: ${toErrorMessage(err)}`, 'error');
     }
