@@ -26,6 +26,8 @@ const baseProps = () => ({
   setLibraryAppIds: vi.fn(),
   librarySteamId: '',
   setLibrarySteamId: vi.fn(),
+  steamStoreAddButton: false,
+  setSteamStoreAddButton: vi.fn(),
   steamAccounts: accounts,
   steamAccountsLoaded: true,
   steamAccountsError: false,
@@ -47,6 +49,7 @@ describe('SettingsSteamSection', () => {
     expect(text(container)).toContain('Detect Steam automatically');
     expect(text(container)).toContain('Show every game you are playing to friends');
     expect(text(container)).toContain('Show "From the library of ..." on selected games');
+    expect(text(container)).toContain('Show "Add" button on Steam Store pages');
   });
 
   it('browses the Steam folder from the icon inside the path field', () => {

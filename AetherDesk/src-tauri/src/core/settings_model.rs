@@ -47,6 +47,11 @@ pub struct AppSettings {
     /// Decimal SteamID64 shown as the library owner. Empty = disabled.
     #[serde(default)]
     pub library_banner_steamid: String,
+    /// When true, AetherCore injects an "Add" / "Added" button into Steam Store
+    /// game pages via CEF CDP and invokes AetherDesk headless to install the
+    /// game using the top priority provider.
+    #[serde(default)]
+    pub steam_store_add_button: bool,
 
     // ---- Providers --------------------------------------------------------
     #[serde(default)]
@@ -346,6 +351,7 @@ impl Default for AppSettings {
             library_banner_enabled: false,
             library_banner_appids: Vec::new(),
             library_banner_steamid: String::new(),
+            steam_store_add_button: false,
             hubcap_api_key: String::new(),
             ryuu_api_key: String::new(),
             show_depotbox_source: false,
@@ -402,6 +408,7 @@ mod tests {
             "library_banner_enabled",
             "library_banner_appids",
             "library_banner_steamid",
+            "steam_store_add_button",
             "hubcap_api_key",
             "ryuu_api_key",
             "show_depotbox_source",

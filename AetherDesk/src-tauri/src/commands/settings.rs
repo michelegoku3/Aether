@@ -159,6 +159,13 @@ fn apply_post_save_effects(app: &tauri::AppHandle, previous_root: &str) -> Resul
         .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
         crate::core::library_banner_config::sync_library_config(&path, &settings)
             .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
+        crate::core::config_document::set_value(
+            &path,
+            "steam_store",
+            "add_button",
+            toml_edit::Value::from(settings.steam_store_add_button),
+        )
+        .map_err(|e| format!("Settings committed, DLL configuration sync incomplete: {e}"))?;
         let auto_backup_active = settings.cloud_auto_sync_on_exit
             && crate::external_tools::catalog::inspect_status(
                 crate::external_tools::catalog::ExternalToolId::Ludusavi,

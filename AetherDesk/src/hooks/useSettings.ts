@@ -67,6 +67,8 @@ export interface AppSettings {
   library_banner_appids?: number[];
   /** Decimal SteamID64 shown as the owner. Empty = disabled. */
   library_banner_steamid?: string;
+  /** Inject an "Add" / "Added" button into Steam Store game pages via CEF CDP. */
+  steam_store_add_button?: boolean;
   /** Enables Cloud Saves orchestration and per-game sync controls. */
   cloud_saves_enabled?: boolean;
   /** Selected cloud storage provider identifier. */

@@ -95,6 +95,8 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           setLibraryAppIds={(value) => c.setField('libraryBannerAppIds', value)}
           librarySteamId={form.libraryBannerSteamId}
           setLibrarySteamId={(value) => c.setField('libraryBannerSteamId', value)}
+          steamStoreAddButton={form.steamStoreAddButton}
+          setSteamStoreAddButton={(value) => c.setField('steamStoreAddButton', value)}
           steamAccounts={c.steamAccounts}
           steamAccountsLoaded={c.steamAccountsLoaded}
           steamAccountsError={c.steamAccountsError}

@@ -23,6 +23,8 @@ interface SettingsSteamSectionProps {
   setLibraryAppIds: (value: string) => void;
   librarySteamId: string;
   setLibrarySteamId: (value: string) => void;
+  steamStoreAddButton: boolean;
+  setSteamStoreAddButton: (value: boolean) => void;
   steamAccounts: SteamAccount[];
   steamAccountsLoaded: boolean;
   steamAccountsError: boolean;
@@ -49,6 +51,8 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
   setLibraryAppIds,
   librarySteamId,
   setLibrarySteamId,
+  steamStoreAddButton,
+  setSteamStoreAddButton,
   steamAccounts,
   steamAccountsLoaded,
   steamAccountsError,
@@ -174,6 +178,24 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
         accountsLoaded={steamAccountsLoaded}
         accountsError={steamAccountsError}
       />
+
+      <div className="settings-toggle-row">
+        <span className="settings-toggle-text">Show &quot;Add&quot; button on Steam Store pages</span>
+        <label className="version-switch">
+          <input
+            type="checkbox"
+            checked={steamStoreAddButton}
+            onChange={(e) => setSteamStoreAddButton(e.target.checked)}
+          />
+          <span></span>
+        </label>
+      </div>
+      {steamStoreAddButton && (
+        <p className="settings-note">
+          Adds an &quot;Add&quot; button on Steam Store game pages using your top priority source. A Steam restart may
+          be required the first time.
+        </p>
+      )}
     </div>
   );
 };

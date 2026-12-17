@@ -32,6 +32,7 @@ export interface SettingsFormState {
   libraryBannerEnabled: boolean;
   libraryBannerAppIds: string;
   libraryBannerSteamId: string;
+  steamStoreAddButton: boolean;
 }
 
 const clamp0to100 = (value: number) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
@@ -65,6 +66,7 @@ export const settingsToForm = (settings: AppSettings): SettingsFormState => ({
   libraryBannerEnabled: Boolean(settings.library_banner_enabled),
   libraryBannerAppIds: formatAppIdList(settings.library_banner_appids),
   libraryBannerSteamId: String(settings.library_banner_steamid || ''),
+  steamStoreAddButton: Boolean(settings.steam_store_add_button),
 });
 
 export const buildSettings = (
@@ -101,6 +103,7 @@ export const buildSettings = (
   library_banner_enabled: form.libraryBannerEnabled,
   library_banner_appids: parseAppIdList(form.libraryBannerAppIds).ids,
   library_banner_steamid: form.libraryBannerSteamId.trim(),
+  steam_store_add_button: form.steamStoreAddButton,
   ...overrides,
 });
 
