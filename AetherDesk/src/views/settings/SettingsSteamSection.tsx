@@ -58,7 +58,7 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
   steamAccountsError,
   showStatus,
 }) => {
-  // Steam owns appinfo.vdf while it runs and rewrites it on exit, so the
+  // Steam owns its appinfo cache while it runs and rewrites it on exit, so the
   // rename only makes sense with the client closed; the backend refuses
   // otherwise, and this asks first.
   const repairAppInfoCache = async () => {

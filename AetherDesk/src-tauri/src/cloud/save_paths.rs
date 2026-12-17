@@ -3,8 +3,9 @@
 //! Resolution order for any Steam AppID:
 //! 1. **Custom** — user-configured override folders (`custom_save_paths`), which
 //!    always take precedence as an explicit override.
-//! 2. **SteamUfs** — Steam's `appcache/appinfo.vdf` (`ufs.savefiles` +
-//!    `ufs.rootoverrides`) and `<Steam>/userdata/<acc>/<id>/remote/`.
+//! 2. **SteamUfs** — Steam's AppInfo cache (`appcache/appinfo/*.vdf` v30 or
+//!    `appcache/appinfo.vdf` v29: `ufs.savefiles` + `ufs.rootoverrides`) and
+//!    `<Steam>/userdata/<acc>/<id>/remote/`.
 //! 3. **Ludusavi** — PCGamingWiki manifest fallback via `ludusavi find --steam-id`.
 //! 4. **None** — no save paths discovered; only Aether artifacts are synced.
 //!

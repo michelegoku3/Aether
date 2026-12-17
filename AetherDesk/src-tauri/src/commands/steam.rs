@@ -308,54 +308,115 @@ pub struct AppInfoRepair {
     pub bytes: u64,
 }
 
-/// Moves Steam's `appcache/appinfo.vdf` aside so Steam rebuilds it.
+fn dir_total_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total = total.saturating_add(dir_total_bytes(&path));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn repair_appinfo_cache_in_dir(
+    steam_root: &std::path::Path,
+    timestamp: &str,
+) -> Result<AppInfoRepair, String> {
+    let appcache = steam_root.join("appcache");
+    let v30_dir = appcache.join("appinfo");
+    let v29_file = appcache.join("appinfo.vdf");
+    let has_v30 = v30_dir.is_dir();
+    let has_v29 = v29_file.is_file();
+
+    if !has_v30 && !has_v29 {
+        return Err(format!(
+            "Steam's appinfo cache was not found at {} or {}",
+            v30_dir.display(),
+            v29_file.display()
+        ));
+    }
+
+    let v30_backup = appcache.join(format!("appinfo.bak-{timestamp}"));
+    let v29_backup = appcache.join(format!("appinfo.vdf.bak-{timestamp}"));
+    if has_v30 && v30_backup.exists() {
+        return Err(format!(
+            "A backup already exists at {}; move it away and retry.",
+            v30_backup.display()
+        ));
+    }
+    if has_v29 && v29_backup.exists() {
+        return Err(format!(
+            "A backup already exists at {}; move it away and retry.",
+            v29_backup.display()
+        ));
+    }
+
+    let mut total_bytes = 0u64;
+    if has_v30 {
+        let dir_bytes = dir_total_bytes(&v30_dir);
+        std::fs::rename(&v30_dir, &v30_backup).map_err(|error| {
+            format!(
+                "Cannot move {} to {}: {error}",
+                v30_dir.display(),
+                v30_backup.display()
+            )
+        })?;
+        total_bytes = total_bytes.saturating_add(dir_bytes);
+        crate::desk_log_info!(
+            "steam",
+            "Moved Steam appinfo v30 cache directory to '{}' ({} bytes); Steam rebuilds it on the next start.",
+            v30_backup.display(),
+            dir_bytes
+        );
+    }
+
+    if has_v29 {
+        let file_bytes = std::fs::metadata(&v29_file)
+            .map_err(|error| format!("Cannot read {}: {error}", v29_file.display()))?
+            .len();
+        std::fs::rename(&v29_file, &v29_backup).map_err(|error| {
+            format!(
+                "Cannot move {} to {}: {error}",
+                v29_file.display(),
+                v29_backup.display()
+            )
+        })?;
+        total_bytes = total_bytes.saturating_add(file_bytes);
+        crate::desk_log_info!(
+            "steam",
+            "Moved Steam appinfo v29 cache file to '{}' ({} bytes); Steam rebuilds it on the next start.",
+            v29_backup.display(),
+            file_bytes
+        );
+    }
+
+    let primary_backup = if has_v30 { v30_backup } else { v29_backup };
+    Ok(AppInfoRepair {
+        backup_path: primary_backup.to_string_lossy().to_string(),
+        bytes: total_bytes,
+    })
+}
+
+/// Moves Steam's AppInfo cache (`appcache/appinfo/` v30 or `appcache/appinfo.vdf`
+/// v29) aside so Steam rebuilds it.
 ///
 /// The cache is what makes Steam list an app it has an AppInfo for; when it is
 /// stuck behind a frozen change number, a fresh `.lua` app never appears in the
-/// library. Steam rewrites the file on exit and at startup, so this refuses to
-/// run while Steam is open: the rename must happen with the file quiescent.
+/// library. Steam rewrites the cache on exit and at startup, so this refuses to
+/// run while Steam is open: the rename must happen with the cache quiescent.
 #[tauri::command]
 pub fn repair_appinfo_cache(app: tauri::AppHandle) -> Result<AppInfoRepair, String> {
     if crate::core::steam_monitor::is_steam_running() {
         return Err("Close Steam before repairing its metadata cache.".to_string());
     }
     let steam_path = command_steam_path(&app)?;
-    let cache = PathBuf::from(&steam_path)
-        .join("appcache")
-        .join("appinfo.vdf");
-    if !cache.is_file() {
-        return Err(format!(
-            "Steam's appinfo cache was not found at {}",
-            cache.display()
-        ));
-    }
-    let bytes = std::fs::metadata(&cache)
-        .map_err(|error| format!("Cannot read {}: {error}", cache.display()))?
-        .len();
-    let backup = cache.with_file_name(format!("appinfo.vdf.bak-{}", backup_timestamp()));
-    if backup.exists() {
-        return Err(format!(
-            "A backup already exists at {}; move it away and retry.",
-            backup.display()
-        ));
-    }
-    std::fs::rename(&cache, &backup).map_err(|error| {
-        format!(
-            "Cannot move {} to {}: {error}",
-            cache.display(),
-            backup.display()
-        )
-    })?;
-    crate::desk_log_info!(
-        "steam",
-        "Moved Steam appinfo cache to '{}' ({} bytes); Steam rebuilds it on the next start.",
-        backup.display(),
-        bytes
-    );
-    Ok(AppInfoRepair {
-        backup_path: backup.to_string_lossy().to_string(),
-        bytes,
-    })
+    repair_appinfo_cache_in_dir(std::path::Path::new(&steam_path), &backup_timestamp())
 }
 
 /// True when the game is in AetherOnline mode (480 masking + payload).
@@ -763,4 +824,72 @@ pub fn detect_steam_path() -> Option<String> {
         None => crate::desk_log_warn!("steam", "Steam auto-detection found nothing"),
     }
     found.map(|(path, _)| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn repair_appinfo_moves_v30_sharded_directory() {
+        let dir = tempdir().expect("tempdir");
+        let appinfo_dir = dir.path().join("appcache").join("appinfo");
+        std::fs::create_dir_all(&appinfo_dir).expect("appinfo dir");
+        std::fs::write(appinfo_dir.join("appinfo_00.vdf"), vec![0u8; 100]).expect("b0");
+        std::fs::write(appinfo_dir.join("appinfo_b8.vdf"), vec![0u8; 250]).expect("b8");
+
+        let res = repair_appinfo_cache_in_dir(dir.path(), "20261217-164500").expect("repair v30");
+        assert!(!appinfo_dir.exists());
+        let backup = dir
+            .path()
+            .join("appcache")
+            .join("appinfo.bak-20261217-164500");
+        assert!(backup.is_dir());
+        assert_eq!(res.backup_path, backup.to_string_lossy());
+        assert_eq!(res.bytes, 350);
+    }
+
+    #[test]
+    fn repair_appinfo_moves_v29_monolithic_file() {
+        let dir = tempdir().expect("tempdir");
+        let appcache = dir.path().join("appcache");
+        std::fs::create_dir_all(&appcache).expect("appcache");
+        let file = appcache.join("appinfo.vdf");
+        std::fs::write(&file, vec![0u8; 128]).expect("v29");
+
+        let res = repair_appinfo_cache_in_dir(dir.path(), "20261217-164500").expect("repair v29");
+        assert!(!file.exists());
+        let backup = appcache.join("appinfo.vdf.bak-20261217-164500");
+        assert!(backup.is_file());
+        assert_eq!(res.backup_path, backup.to_string_lossy());
+        assert_eq!(res.bytes, 128);
+    }
+
+    #[test]
+    fn repair_appinfo_moves_both_v30_dir_and_stale_v29_file() {
+        let dir = tempdir().expect("tempdir");
+        let appcache = dir.path().join("appcache");
+        let appinfo_dir = appcache.join("appinfo");
+        std::fs::create_dir_all(&appinfo_dir).expect("appinfo dir");
+        std::fs::write(appinfo_dir.join("appinfo_00.vdf"), vec![0u8; 200]).expect("v30");
+        let v29_file = appcache.join("appinfo.vdf");
+        std::fs::write(&v29_file, vec![0u8; 50]).expect("v29");
+
+        let res = repair_appinfo_cache_in_dir(dir.path(), "20261217-164500").expect("repair both");
+        assert!(!appinfo_dir.exists());
+        assert!(!v29_file.exists());
+        assert!(appcache.join("appinfo.bak-20261217-164500").is_dir());
+        assert!(appcache.join("appinfo.vdf.bak-20261217-164500").is_file());
+        assert_eq!(res.bytes, 250);
+    }
+
+    #[test]
+    fn repair_appinfo_errors_when_cache_missing() {
+        let dir = tempdir().expect("tempdir");
+        let err = repair_appinfo_cache_in_dir(dir.path(), "20261217-164500")
+            .err()
+            .expect("should fail");
+        assert!(err.contains("appinfo"));
+    }
 }

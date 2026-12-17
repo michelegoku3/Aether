@@ -161,8 +161,9 @@ uses the same wait before replacing files in the Steam folder.
   save locations in strict priority order: (1) explicit user-configured folders
   (`custom_save_paths` in `cloud_sync_state.json`), (2) Ludusavi / PCGamingWiki
   lookup (`ludusavi find --steam-id`), and (3) Steam Cloud UFS rules from
-  `<Steam>/appcache/appinfo.vdf` (`steam/appinfo.rs` `ufs.savefiles` and
-  `ufs.rootoverrides`) plus `<Steam>/userdata/<accountId>/<appId>/remote/`.
+  `<Steam>/appcache/appinfo/` (v30) or `<Steam>/appcache/appinfo.vdf` (v29)
+  (`steam/appinfo.rs` `ufs.savefiles` and `ufs.rootoverrides`) plus
+  `<Steam>/userdata/<accountId>/<appId>/remote/`.
   Tiers 1 and 3 are emitted as `customGames` (`AetherApp_<app_id>`) in
   `ludusavi/config.yaml` so they share zip archiving, conflict hashing, and
   multi-PC redirect translation.
@@ -313,10 +314,11 @@ the folder alone is not a cache clear. Failure memory such as the manifest
 quarantine is not a cache and stays untouched.
 
 `Repair Cache` in the Steam settings section invokes `repair_appinfo_cache`,
-which refuses while Steam runs, renames `<steam>/appcache/appinfo.vdf` to
+which refuses while Steam runs, renames `<steam>/appcache/appinfo` (v30) and/or
+`<steam>/appcache/appinfo.vdf` (v29) to `appinfo.bak-<YYYYmmdd-HHmmss>` /
 `appinfo.vdf.bak-<YYYYmmdd-HHmmss>` and reports the backup path. Steam rebuilds
-the cache on the next start; the command never edits the file, because Steam
-rewrites it on exit and while an update runs.
+the cache on the next start; the command never edits the files, because Steam
+rewrites them on exit and while an update runs.
 
 ### Steam client update advisory
 
