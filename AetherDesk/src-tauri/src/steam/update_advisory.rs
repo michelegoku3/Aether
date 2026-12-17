@@ -51,6 +51,8 @@ pub struct RemoteChannelPolicy {
     pub latest_build: Option<u64>,
     pub approved_build: u64,
     pub min_dll: Option<String>,
+    #[serde(default)]
+    pub manifest_url: Option<String>,
 }
 
 /// Manual approval policy published in `MigoReleases` (`pattern` branch).
@@ -83,6 +85,8 @@ pub struct SteamUpdateAdvisory {
     pub is_blocked: bool,
     pub min_dll: Option<String>,
     pub dll_update_recommended: bool,
+    pub downgrade_available: bool,
+    pub downgrade_target_build: Option<u64>,
 }
 
 impl SteamUpdateAdvisory {
@@ -96,6 +100,8 @@ impl SteamUpdateAdvisory {
             is_blocked: false,
             min_dll: None,
             dll_update_recommended: false,
+            downgrade_available: false,
+            downgrade_target_build: None,
         }
     }
 }
@@ -110,6 +116,8 @@ pub struct AdvisoryInput {
     pub min_dll: Option<String>,
     pub installed_dll_version: Option<String>,
     pub is_blocked: bool,
+    pub stable_approved_build: Option<u64>,
+    pub stable_manifest_url: Option<String>,
 }
 
 /// Detects the local Steam client channel from `<Steam>\package\beta` without
@@ -285,6 +293,15 @@ pub fn parse_remote_policy(raw: &str) -> Result<RemoteSteamUpdatePolicy, String>
     Ok(policy)
 }
 
+/// Returns true when a manifest URL from the remote policy is a non-empty HTTPS
+/// URL suitable for fetching a pinned Steam client manifest.
+pub(crate) fn has_valid_manifest_url(url: Option<&str>) -> bool {
+    let Some(trimmed) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    trimmed.starts_with("https://")
+}
+
 /// Pure fail-closed state machine evaluating whether updating Steam is safe.
 pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
     let dll_update_recommended = match (
@@ -335,6 +352,29 @@ pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
         }
     };
 
+    let stable_target = if has_valid_manifest_url(input.stable_manifest_url.as_deref()) {
+        input.stable_approved_build.filter(|&b| b > 0)
+    } else {
+        None
+    };
+
+    let downgrade_available = match (input.channel, input.local_build.filter(|&b| b > 0)) {
+        (SteamChannel::Stable, Some(_)) => {
+            state == SteamUpdateState::LocalAhead && stable_target.is_some()
+        }
+        (SteamChannel::Beta, Some(local)) => {
+            let beta_approved = input.approved_build.unwrap_or(0);
+            let on_approved_beta = beta_approved > 0 && local == beta_approved;
+            !on_approved_beta && stable_target.is_some()
+        }
+        _ => false,
+    };
+    let downgrade_target_build = if downgrade_available {
+        stable_target
+    } else {
+        None
+    };
+
     SteamUpdateAdvisory {
         state,
         channel: input.channel,
@@ -344,6 +384,8 @@ pub fn evaluate_advisory(input: &AdvisoryInput) -> SteamUpdateAdvisory {
         is_blocked: input.is_blocked,
         min_dll: input.min_dll.clone(),
         dll_update_recommended,
+        downgrade_available,
+        downgrade_target_build,
     }
 }
 
@@ -424,7 +466,9 @@ async fn fetch_remote_policy() -> Result<RemoteSteamUpdatePolicy, String> {
     parse_remote_policy(&policy_raw)
 }
 
-async fn resolve_remote_policy(force_refresh: bool) -> Result<RemoteSteamUpdatePolicy, String> {
+pub(crate) async fn resolve_remote_policy(
+    force_refresh: bool,
+) -> Result<RemoteSteamUpdatePolicy, String> {
     let now = Instant::now();
     if let Ok(guard) = global_remote_cache().lock() {
         if let Some(cached) = guard.get_fresh(now, force_refresh) {
@@ -470,6 +514,8 @@ pub async fn check_steam_client_advisory(
             min_dll: None,
             installed_dll_version,
             is_blocked,
+            stable_approved_build: None,
+            stable_manifest_url: None,
         });
     }
 
@@ -485,6 +531,8 @@ pub async fn check_steam_client_advisory(
                 min_dll: None,
                 installed_dll_version,
                 is_blocked,
+                stable_approved_build: None,
+                stable_manifest_url: None,
             });
         }
     };
@@ -500,6 +548,8 @@ pub async fn check_steam_client_advisory(
         min_dll: channel_policy.and_then(|p| p.min_dll.clone()),
         installed_dll_version,
         is_blocked,
+        stable_approved_build: Some(policy.stable.approved_build),
+        stable_manifest_url: policy.stable.manifest_url.clone(),
     })
 }
 
@@ -676,6 +726,23 @@ mod tests {
         assert_eq!(parsed.stable.latest_build, None);
         assert_eq!(parsed.beta.latest_build, Some(0));
 
+        let with_manifest = r#"{
+            "schema_version": 1,
+            "stable": {
+                "latest_build": 1794536281,
+                "approved_build": 1794536281,
+                "min_dll": "1.1.1",
+                "manifest_url": "https://raw.githubusercontent.com/SteamDatabase/SteamTracking/abc/ClientManifest/steam_client_win64"
+            },
+            "beta": { "latest_build": 1797035034, "approved_build": 0, "min_dll": null }
+        }"#;
+        let parsed_manifest = parse_remote_policy(with_manifest).expect("manifest_url allowed");
+        assert_eq!(
+            parsed_manifest.stable.manifest_url.as_deref(),
+            Some("https://raw.githubusercontent.com/SteamDatabase/SteamTracking/abc/ClientManifest/steam_client_win64")
+        );
+        assert_eq!(parsed_manifest.beta.manifest_url, None);
+
         let unsupported = r#"{
             "schema_version": 2,
             "stable": { "latest_build": 1, "approved_build": 1, "min_dll": null },
@@ -684,63 +751,68 @@ mod tests {
         assert!(parse_remote_policy(unsupported).is_err());
     }
 
-    #[test]
-    fn evaluate_advisory_update_safe_when_blocked_and_latest_matches_approved() {
-        let advisory = evaluate_advisory(&AdvisoryInput {
+    fn base_input() -> AdvisoryInput {
+        AdvisoryInput {
             channel: SteamChannel::Stable,
             local_build: Some(1700000000),
             latest_build: Some(1794536281),
             approved_build: Some(1794536281),
+            min_dll: None,
+            installed_dll_version: None,
+            is_blocked: true,
+            stable_approved_build: Some(1794536281),
+            stable_manifest_url: Some(
+                "https://raw.githubusercontent.com/SteamDatabase/SteamTracking/abc/ClientManifest/steam_client_win64"
+                    .to_string(),
+            ),
+        }
+    }
+
+    #[test]
+    fn evaluate_advisory_update_safe_when_blocked_and_latest_matches_approved() {
+        let advisory = evaluate_advisory(&AdvisoryInput {
             min_dll: Some("1.1.1".to_string()),
             installed_dll_version: Some("1.0.3".to_string()),
-            is_blocked: true,
+            ..base_input()
         });
 
         assert_eq!(advisory.state, SteamUpdateState::UpdateSafe);
         assert!(advisory.dll_update_recommended);
+        assert!(!advisory.downgrade_available);
+        assert_eq!(advisory.downgrade_target_build, None);
     }
 
     #[test]
     fn evaluate_advisory_unblocked_waiting_when_not_blocked() {
         let advisory = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
-            local_build: Some(1700000000),
-            latest_build: Some(1794536281),
-            approved_build: Some(1794536281),
             min_dll: Some("1.1.1".to_string()),
             installed_dll_version: Some("1.1.1".to_string()),
             is_blocked: false,
+            ..base_input()
         });
 
         assert_eq!(advisory.state, SteamUpdateState::UnblockedWaitingForUpdate);
         assert!(!advisory.dll_update_recommended);
+        assert!(!advisory.downgrade_available);
     }
 
     #[test]
     fn evaluate_advisory_pending_review_when_latest_exceeds_approved() {
         let advisory = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
-            local_build: Some(1700000000),
             latest_build: Some(1800000000),
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
 
         assert_eq!(advisory.state, SteamUpdateState::UpdatePendingReview);
+        assert!(!advisory.downgrade_available);
     }
 
     #[test]
     fn evaluate_advisory_never_safe_when_approved_is_zero() {
         let advisory = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Beta,
-            local_build: Some(1700000000),
-            latest_build: Some(1794536281),
             approved_build: Some(0),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
 
         assert_eq!(advisory.state, SteamUpdateState::UpdatePendingReview);
@@ -749,83 +821,103 @@ mod tests {
     #[test]
     fn evaluate_advisory_up_to_date_and_local_ahead() {
         let up_to_date = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
             local_build: Some(1794536281),
-            latest_build: Some(1794536281),
-            approved_build: Some(1794536281),
             min_dll: Some("1.1.1".to_string()),
             installed_dll_version: Some("1.1.1".to_string()),
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(up_to_date.state, SteamUpdateState::UpToDate);
         assert!(!up_to_date.dll_update_recommended);
+        assert!(!up_to_date.downgrade_available);
 
         let closed_up_to_date = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Beta,
             local_build: Some(1794536281),
-            latest_build: Some(1794536281),
             approved_build: Some(0),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(closed_up_to_date.state, SteamUpdateState::UpToDate);
 
         let local_ahead = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
             local_build: Some(1800000000),
-            latest_build: Some(1794536281),
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(local_ahead.state, SteamUpdateState::LocalAhead);
     }
 
     #[test]
+    fn evaluate_advisory_downgrade_available_on_stable_ahead_and_unapproved_beta() {
+        let stable_ahead = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1800000000),
+            ..base_input()
+        });
+        assert!(stable_ahead.downgrade_available);
+        assert_eq!(stable_ahead.downgrade_target_build, Some(1794536281));
+
+        let stable_ahead_no_manifest = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1800000000),
+            stable_manifest_url: None,
+            ..base_input()
+        });
+        assert!(!stable_ahead_no_manifest.downgrade_available);
+        assert_eq!(stable_ahead_no_manifest.downgrade_target_build, None);
+
+        let stable_ahead_http_rejected = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Stable,
+            local_build: Some(1800000000),
+            stable_manifest_url: Some("http://insecure.example/manifest".to_string()),
+            ..base_input()
+        });
+        assert!(!stable_ahead_http_rejected.downgrade_available);
+
+        let beta_unapproved = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Beta,
+            local_build: Some(1797035034),
+            latest_build: Some(1797035034),
+            approved_build: Some(0),
+            ..base_input()
+        });
+        assert!(beta_unapproved.downgrade_available);
+        assert_eq!(beta_unapproved.downgrade_target_build, Some(1794536281));
+
+        let beta_approved_match = evaluate_advisory(&AdvisoryInput {
+            channel: SteamChannel::Beta,
+            local_build: Some(1797035034),
+            latest_build: Some(1797035034),
+            approved_build: Some(1797035034),
+            ..base_input()
+        });
+        assert!(!beta_approved_match.downgrade_available);
+        assert_eq!(beta_approved_match.downgrade_target_build, None);
+    }
+
+    #[test]
     fn evaluate_advisory_unknown_when_inputs_missing_or_unknown_channel() {
         let missing_local = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
             local_build: None,
-            latest_build: Some(1794536281),
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(missing_local.state, SteamUpdateState::Unknown);
+        assert!(!missing_local.downgrade_available);
 
         let unknown_channel = evaluate_advisory(&AdvisoryInput {
             channel: SteamChannel::Unknown,
-            local_build: Some(1700000000),
-            latest_build: Some(1794536281),
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(unknown_channel.state, SteamUpdateState::Unknown);
+        assert!(!unknown_channel.downgrade_available);
 
         let missing_latest = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
-            local_build: Some(1700000000),
             latest_build: None,
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(missing_latest.state, SteamUpdateState::Unknown);
 
         let zero_latest = evaluate_advisory(&AdvisoryInput {
-            channel: SteamChannel::Stable,
-            local_build: Some(1700000000),
             latest_build: Some(0),
-            approved_build: Some(1794536281),
-            min_dll: None,
-            installed_dll_version: None,
-            is_blocked: true,
+            ..base_input()
         });
         assert_eq!(zero_latest.state, SteamUpdateState::Unknown);
     }
@@ -837,11 +929,13 @@ mod tests {
                 latest_build: Some(1794536281),
                 approved_build: 1794536281,
                 min_dll: Some("1.1.1".to_string()),
+                manifest_url: None,
             },
             beta: RemoteChannelPolicy {
                 latest_build: Some(1797035034),
                 approved_build: 0,
                 min_dll: None,
+                manifest_url: None,
             },
         }
     }
