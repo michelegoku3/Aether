@@ -21,7 +21,7 @@ export const SteamRestartPromptModal = ({ busy, onConfirm, onCancel }: SteamRest
     containerClassName="uninstall-modal"
     bodyClassName="uninstall-modal-body"
   >
-    <p className="uninstall-modal-lead">One or more enabled settings require restarting Steam to take effect.</p>
+    <p className="uninstall-modal-lead">Some enabled settings require restarting Steam to take effect.</p>
     <p className="uninstall-modal-copy">
       Restart Steam now? If you have a game open, save it first because it will be closed too.
     </p>

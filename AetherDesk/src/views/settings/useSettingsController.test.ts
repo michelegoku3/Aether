@@ -1010,8 +1010,8 @@ describe('useSettingsController', () => {
       ...commandDefaults({
         ...settings,
         library_banner_enabled: true,
-        library_banner_app_ids: [400],
-        library_banner_steam_id: '76561199523209859',
+        library_banner_appids: [400],
+        library_banner_steamid: '76561199523209859',
       }),
       probe_steam_running: true,
     });
@@ -1047,5 +1047,76 @@ describe('useSettingsController', () => {
 
     expect(invokeMock).not.toHaveBeenCalledWith('probe_steam_running');
     expect(result.current.steamRestartPromptOpen).toBe(false);
+  });
+
+  it('re-prompts to restart Steam on a subsequent Save when the previous prompt was dismissed', async () => {
+    const enabled = {
+      ...settings,
+      library_banner_enabled: true,
+      library_banner_appids: [400],
+      library_banner_steamid: '76561199523209859',
+    };
+    mockInvokeCommands({
+      ...commandDefaults(enabled),
+      probe_steam_running: true,
+      restart_steam: 'Steam restarted.',
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.steamPath).toBe('C:/Steam'));
+
+    act(() => {
+      result.current.setField('libraryBannerEnabled', true);
+      result.current.setField('libraryBannerAppIds', '400');
+      result.current.setField('libraryBannerSteamId', '76561199523209859');
+    });
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+    expect(result.current.steamRestartPromptOpen).toBe(true);
+
+    // Dismiss without restarting, then save again -> should prompt again.
+    act(() => result.current.cancelSteamRestart());
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+    expect(result.current.steamRestartPromptOpen).toBe(true);
+
+    // Confirming restart clears the pending flag so a later save does not re-prompt.
+    await act(async () => {
+      await result.current.confirmSteamRestart();
+    });
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+    expect(result.current.steamRestartPromptOpen).toBe(false);
+  });
+
+  it('prompts to restart Steam on Save when disabling a restart-requiring setting while Steam is running', async () => {
+    const initialEnabled = {
+      ...settings,
+      library_banner_enabled: true,
+      library_banner_appids: [400],
+      library_banner_steamid: '76561199523209859',
+    };
+    mockInvokeCommands({
+      ...commandDefaults({ ...settings, library_banner_enabled: false }),
+      get_settings: initialEnabled,
+      probe_steam_running: true,
+    });
+    const params = createParams();
+    const { result } = renderHook(() => useSettingsController(params));
+    await waitFor(() => expect(result.current.form.libraryBannerEnabled).toBe(true));
+
+    act(() => result.current.setField('libraryBannerEnabled', false));
+    await act(async () => {
+      expect(await result.current.save()).toBe(true);
+    });
+
+    expect(result.current.steamRestartPromptOpen).toBe(true);
   });
 });

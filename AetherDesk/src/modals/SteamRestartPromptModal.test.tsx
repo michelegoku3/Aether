@@ -8,7 +8,7 @@ describe('SteamRestartPromptModal', () => {
     const onCancel = vi.fn();
     render(<SteamRestartPromptModal busy={false} onConfirm={onConfirm} onCancel={onCancel} />);
 
-    expect(screen.getByText('One or more enabled settings require restarting Steam to take effect.')).toBeTruthy();
+    expect(screen.getByText('Some enabled settings require restarting Steam to take effect.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Restart Steam' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
