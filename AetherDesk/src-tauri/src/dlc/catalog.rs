@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const STEAMCMD_INFO_URL: &str = "https://api.steamcmd.net/v1/info";
 const STEAMCMD_TIMEOUT_SECS: u64 = 12;
 const STEAMCMD_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const HAS_DEPOTS_IN_DLC_MAX_PROBES: usize = 64;
+const HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +85,11 @@ pub struct SteamCmdAppInfo {
     /// Base-game depots (not belonging to any DLC) so we never misclassify them
     /// as DLCs when inspecting an existing full-game `.lua`.
     pub base_depot_ids: HashSet<u32>,
+    /// Depots declared directly on this app's own appinfo with a valid public
+    /// manifest GID (used when probing a DLC's own appinfo for `HasDepotsInDLC`).
+    pub own_depots: Vec<RawDepotInfo>,
+    /// True when Steam marks `depots.hasdepotsindlc` or `extended.hasdepotsindlc`.
+    pub has_depots_in_dlc: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +127,20 @@ fn json_non_empty_str(value: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn json_truthy(value: &serde_json::Value) -> bool {
+    if let Some(b) = value.as_bool() {
+        return b;
+    }
+    if let Some(n) = value.as_u64() {
+        return n != 0;
+    }
+    if let Some(s) = value.as_str() {
+        let trimmed = s.trim();
+        return trimmed == "1" || trimmed.eq_ignore_ascii_case("true");
+    }
+    false
+}
+
 /// Pure parser for `https://api.steamcmd.net/v1/info/{app_id}` JSON responses.
 pub fn parse_steamcmd_json(
     app_id: u32,
@@ -136,6 +157,14 @@ pub fn parse_steamcmd_json(
             .get("common")
             .and_then(|c| c.get("name"))
             .and_then(json_non_empty_str),
+        has_depots_in_dlc: app_node
+            .get("depots")
+            .and_then(|d| d.get("hasdepotsindlc"))
+            .is_some_and(json_truthy)
+            || app_node
+                .get("extended")
+                .and_then(|e| e.get("hasdepotsindlc"))
+                .is_some_and(json_truthy),
         ..Default::default()
     };
 
@@ -201,10 +230,19 @@ pub fn parse_steamcmd_json(
                     });
             } else {
                 info.base_depot_ids.insert(depot_id);
+                if public_gid.is_some() {
+                    info.own_depots.push(RawDepotInfo {
+                        depot_id,
+                        public_gid,
+                        public_size,
+                        os_list,
+                    });
+                }
             }
         }
     }
 
+    info.own_depots.sort_by_key(|d| d.depot_id);
     for depots in info.dlc_depots.values_mut() {
         depots.sort_by_key(|d| d.depot_id);
     }
@@ -510,7 +548,7 @@ pub async fn discover_game_dlcs(
     };
 
     let (steamcmd_res, appdetails_opt) = tokio::join!(steamcmd_fut, appdetails_fut);
-    let steamcmd = steamcmd_res.ok();
+    let mut steamcmd = steamcmd_res.ok();
 
     let (store_name, store_dlc_ids, base_image_url) = appdetails_opt
         .and_then(|env| env.data)
@@ -584,6 +622,62 @@ pub async fn discover_game_dlcs(
             }
         }
 
+        if let Some(ref mut sc) = steamcmd {
+            if sc.has_depots_in_dlc {
+                let probe_ids: Vec<u32> = dlc_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !sc.dlc_depots.contains_key(id))
+                    .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+                    .collect();
+                if !probe_ids.is_empty() {
+                    let probed_count = probe_ids.len();
+                    let sem = Arc::new(tokio::sync::Semaphore::new(
+                        HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+                    ));
+                    let mut join_set = tokio::task::JoinSet::new();
+                    for id in probe_ids {
+                        let permit_sem = Arc::clone(&sem);
+                        join_set.spawn(async move {
+                            let _permit = permit_sem.acquire_owned().await.ok()?;
+                            let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
+                            Some((id, info))
+                        });
+                    }
+                    let mut merged_depots_total = 0usize;
+                    let mut merged_dlcs = 0usize;
+                    while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+                        if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
+                            if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty())
+                            {
+                                slot.insert(n.clone());
+                            }
+                        }
+                        let added = merge_dlc_own_depots(sc, id, &dlc_info);
+                        if added > 0 {
+                            merged_depots_total += added;
+                            merged_dlcs += 1;
+                            crate::desk_log_debug!(
+                                "dlc",
+                                "HasDepotsInDLC: app={} dlc={} merged_depots={}",
+                                base_app_id,
+                                id,
+                                added
+                            );
+                        }
+                    }
+                    crate::desk_log_info!(
+                        "dlc",
+                        "HasDepotsInDLC: app={} probed_dlcs={} dlcs_with_depots={} merged_depots={}",
+                        base_app_id,
+                        probed_count,
+                        merged_dlcs,
+                        merged_depots_total
+                    );
+                }
+            }
+        }
+
         // Hidden or pre-purchase DLCs have no Steam Store page, so GetItems returns
         // neither artwork nor a display name. Fall back to the base game's header
         // thumbnail and, for a small number of unnamed DLCs, resolve names via SteamCMD.
@@ -634,6 +728,40 @@ pub async fn discover_game_dlcs(
         is_dlc_only_lua: lua_state.is_dlc_only,
         entries,
     })
+}
+
+/// Merges depots declared on a DLC's own appinfo (`HasDepotsInDLC`) into the
+/// base game's `dlc_depots` map, skipping duplicates and base-game depots.
+pub fn merge_dlc_own_depots(
+    base_info: &mut SteamCmdAppInfo,
+    dlc_id: u32,
+    dlc_info: &SteamCmdAppInfo,
+) -> usize {
+    let existing: HashSet<u32> = base_info
+        .dlc_depots
+        .get(&dlc_id)
+        .map(|depots| depots.iter().map(|d| d.depot_id).collect())
+        .unwrap_or_default();
+
+    let mut added = 0usize;
+    let entry = base_info.dlc_depots.entry(dlc_id).or_default();
+    for depot in &dlc_info.own_depots {
+        if depot.public_gid.is_none()
+            || base_info.base_depot_ids.contains(&depot.depot_id)
+            || existing.contains(&depot.depot_id)
+            || entry.iter().any(|d| d.depot_id == depot.depot_id)
+        {
+            continue;
+        }
+        entry.push(depot.clone());
+        added += 1;
+    }
+    if entry.is_empty() {
+        base_info.dlc_depots.remove(&dlc_id);
+    } else {
+        entry.sort_by_key(|d| d.depot_id);
+    }
+    added
 }
 
 /// Convenience helper returning `dlc_id -> Vec<depot_id>` from a catalog.
@@ -767,5 +895,115 @@ mod tests {
         assert!(ids.contains(&2001));
         assert!(ids.contains(&2002));
         assert_eq!(ids.len(), 2);
+    }
+
+    #[test]
+    fn parse_steamcmd_reads_has_depots_in_dlc_and_own_depots() {
+        let base_payload = json!({
+            "data": {
+                "1000": {
+                    "common": { "name": "Base Game" },
+                    "extended": { "listofdlc": "2005" },
+                    "depots": {
+                        "hasdepotsindlc": "1",
+                        "1001": { "manifests": { "public": { "gid": "111", "size": "5000" } } }
+                    }
+                }
+            }
+        });
+        let base = parse_steamcmd_json(1000, &base_payload).expect("valid base json");
+        assert!(base.has_depots_in_dlc);
+        assert_eq!(base.own_depots.len(), 1);
+        assert_eq!(base.own_depots[0].depot_id, 1001);
+
+        let dlc_payload = json!({
+            "data": {
+                "2005": {
+                    "common": { "name": "Expansion DLC" },
+                    "depots": {
+                        "2005": {
+                            "config": { "oslist": "windows" },
+                            "manifests": { "public": { "gid": "555", "size": "4096" } }
+                        },
+                        "20051": {
+                            "dlcappid": "2005",
+                            "config": { "oslist": "windows" },
+                            "manifests": { "public": { "gid": "556", "size": "1024" } }
+                        },
+                        "20052": {
+                            "config": { "oslist": "windows" }
+                        }
+                    }
+                }
+            }
+        });
+        let dlc = parse_steamcmd_json(2005, &dlc_payload).expect("valid dlc json");
+        assert_eq!(dlc.own_depots.len(), 2);
+        assert_eq!(dlc.own_depots[0].depot_id, 2005);
+        assert_eq!(dlc.own_depots[1].depot_id, 20051);
+    }
+
+    #[test]
+    fn merge_dlc_own_depots_attaches_and_deduplicates_without_polluting_base_depots() {
+        let mut base = SteamCmdAppInfo {
+            name: Some("Base Game".into()),
+            list_of_dlc: vec![2005],
+            has_depots_in_dlc: true,
+            ..Default::default()
+        };
+        base.base_depot_ids.insert(1001);
+
+        let dlc = SteamCmdAppInfo {
+            name: Some("Expansion DLC".into()),
+            own_depots: vec![
+                RawDepotInfo {
+                    depot_id: 1001, // base depot collision -> must be ignored
+                    public_gid: Some("111".into()),
+                    public_size: Some(9999),
+                    os_list: Some("windows".into()),
+                },
+                RawDepotInfo {
+                    depot_id: 2005,
+                    public_gid: Some("555".into()),
+                    public_size: Some(4096),
+                    os_list: Some("windows".into()),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(merge_dlc_own_depots(&mut base, 2005, &dlc), 1);
+        // Merging again is idempotent (deduplicated).
+        assert_eq!(merge_dlc_own_depots(&mut base, 2005, &dlc), 0);
+
+        let entries = build_dlc_entries(
+            1000,
+            Some(&base),
+            &[2005],
+            &HashMap::new(),
+            &HashMap::new(),
+            &DlcLuaState::default(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, DlcKind::Depot);
+        assert_eq!(entries[0].size_bytes, Some(4096));
+    }
+
+    #[test]
+    fn parse_steamcmd_accepts_depotless_dlc_appinfo() {
+        let payload = json!({
+            "data": {
+                "3001": {
+                    "common": { "name": "Cosmetic Pass", "type": "DLC" }
+                }
+            }
+        });
+        let parsed = parse_steamcmd_json(3001, &payload).expect("depotless dlc json should parse");
+        assert_eq!(parsed.name.as_deref(), Some("Cosmetic Pass"));
+        assert!(parsed.own_depots.is_empty());
+        assert!(!parsed.has_depots_in_dlc);
     }
 }
