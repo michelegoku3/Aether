@@ -81,6 +81,7 @@ int main(int argc, char** argv) {
         {"cloud_sync_trigger", CloudSyncTriggerTest},
         {"store_cdp", StoreCdpTest},
         {"store_ui_policy", StoreUiPolicyTest},
+        {"ticket_reply_policy", TicketReplyPolicyTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

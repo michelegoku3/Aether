@@ -146,3 +146,4 @@ void HookTelemetryTest();
 void CloudSyncTriggerTest();
 void StoreCdpTest();
 void StoreUiPolicyTest();
+void TicketReplyPolicyTest();

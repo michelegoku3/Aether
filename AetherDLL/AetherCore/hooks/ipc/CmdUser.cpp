@@ -14,6 +14,7 @@
 #include "credentials/CredentialStore.h"
 #include "credentials/SteamId.h"
 #include "credentials/Ticket.h"
+#include "credentials/TicketReplyPolicy.h"
 #include "hooks/ipc/IPCBus.h"
 #include "hooks/ipc/IpcReply.h"
 #include "hooks/ipc/PipeWatch.h"
@@ -50,7 +51,8 @@ void GetSteamID(steam::CSteamPipeClient* pipe, steam::CUtlBuffer*, steam::CUtlBu
 // IClientUser::GetAppOwnershipTicketExtendedData
 //   Request args: [uint32 appId][int32 bufSize]
 //   Response: [tag][uint32 ticketSize][ticket bytes ...][offsets block (16 b)]
-void GetAppOwnershipTicketExtendedData(steam::CSteamPipeClient*, steam::CUtlBuffer* pRead, steam::CUtlBuffer* pWrite) {
+void GetAppOwnershipTicketExtendedData(steam::CSteamPipeClient* pipe, steam::CUtlBuffer* pRead,
+                                       steam::CUtlBuffer* pWrite) {
     if (!pRead || !pRead->Base() || pRead->TellPut() < kIpcArgsOffset + 8)
         return;
     const std::uint8_t* args = pRead->Base() + kIpcArgsOffset;
@@ -63,15 +65,45 @@ void GetAppOwnershipTicketExtendedData(steam::CSteamPipeClient*, steam::CUtlBuff
         AC_LOG_WARN_ONCE(kModule, "TicketExtendedData: invalid caller buffer size for app %u.", reqAppId);
         return;
     }
-    if (!luadata::HasDepot(reqAppId)) {
-        AC_LOG_WARN_ONCE(kModule, "TicketExtendedData: requested app %u is not configured; leaving reply untouched.",
-                         reqAppId);
-        return;
+
+    std::uint32_t steamReplySize = 0;
+    if (pWrite && pWrite->Base() && pWrite->TellPut() >= 5) {
+        ticket::policy::ReadSteamReplyTicketSize(pWrite->Base(), static_cast<std::size_t>(pWrite->TellPut()),
+                                                 steamReplySize);
     }
+
+    const steam::AppId pipeAppId = pipewatch::AppIdForPipe(pipe);
+    const ticket::policy::TicketReplyContext ctx{
+        reqAppId,       pipeAppId, luadata::HasDepot(reqAppId), pipeAppId != 0 && luadata::HasDepot(pipeAppId),
+        steamReplySize,
+    };
+    const ticket::policy::TicketReplyAction action = ticket::policy::DecideTicketReply(ctx);
+    switch (action) {
+    case ticket::policy::TicketReplyAction::PassThroughSteamTicket:
+        AC_LOG_DEBUG_ONCE(kModule,
+                          "TicketExtendedData: app %u (pipe=%u) already served by Steam (%u bytes); passing through.",
+                          reqAppId, pipeAppId, steamReplySize);
+        return;
+    case ticket::policy::TicketReplyAction::SkipBaseApp:
+        AC_LOG_DEBUG_ONCE(kModule,
+                          "TicketExtendedData: base/warmup app %u (pipe=%u) returned 0 from Steam; skipping forge.",
+                          reqAppId, pipeAppId);
+        return;
+    case ticket::policy::TicketReplyAction::SkipUnmanaged:
+        AC_LOG_DEBUG_ONCE(kModule,
+                          "TicketExtendedData: requested app %u (pipe=%u) is not managed; leaving reply untouched.",
+                          reqAppId, pipeAppId);
+        return;
+    case ticket::policy::TicketReplyAction::ForgeDirect:
+    case ticket::policy::TicketReplyAction::ForgePipeSubApp:
+        break;
+    }
+    const char* routeLabel = (action == ticket::policy::TicketReplyAction::ForgePipeSubApp) ? "pipe-subapp" : "direct";
 
     ticket::OwnershipTicket ownership{};
     if (!ticket::GetAppOwnershipTicket(reqAppId, ownership) || ownership.data.size() < 4) {
-        AC_LOG_WARN_ONCE(kModule, "TicketExtendedData: app %u has no usable ticket.", reqAppId);
+        AC_LOG_WARN_ONCE(kModule, "TicketExtendedData: app %u (pipe=%u, via=%s) has no usable ticket.", reqAppId,
+                         pipeAppId, routeLabel);
         return;
     }
 
@@ -112,8 +144,8 @@ void GetAppOwnershipTicketExtendedData(steam::CSteamPipeClient*, steam::CUtlBuff
     ipcreply::WriteU32(pWrite, tail + 8, piSignature);
     ipcreply::WriteU32(pWrite, tail + 12, pcbSignature);
 
-    AC_LOG_DEBUG_ONCE(kModule, "TicketExtendedData: app %u -> %u bytes (return=%u, appOff=%u).", reqAppId, ticketSize,
-                      returnSize, piAppId);
+    AC_LOG_INFO(kModule, "TicketExtendedData: served app %u (pipe=%u, via=%s) -> %u bytes (return=%u, appOff=%u).",
+                reqAppId, pipeAppId, routeLabel, ticketSize, returnSize, piAppId);
 }
 
 // IClientUser::RequestEncryptedAppTicket
