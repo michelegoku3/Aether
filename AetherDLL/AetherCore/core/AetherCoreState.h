@@ -23,6 +23,7 @@
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
+#include "hooks/wire/TicketWarmupPolicy.h"
 #include "network/EticketFetcher.h"
 #include "utils/IpcSpec.h"
 #include "utils/TtlCache.h"
@@ -481,6 +482,14 @@ struct AetherCoreState {
     // ---- Config-store ticket cache ----------------------------------------
     mutable std::mutex configStoreTicketMutex;
     std::unordered_map<steam::AppId, std::vector<std::uint8_t>> configStoreAppTickets;
+
+    // ---- Ownership ticket warmup ------------------------------------------
+    struct TicketWarmupState {
+        mutable std::mutex mutex;
+        hooks::ticketwarmup::policy::WarmupMachine machine;
+        std::atomic<bool> done{false};
+    };
+    TicketWarmupState ticketWarmup;
 
     // ---- Achievement / Stats Store ----------------------------------------
     AchievementStore achievements;

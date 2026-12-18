@@ -30,6 +30,7 @@
 #include "hooks/wire/PersonaInject.h"
 #include "hooks/wire/SendOriginPolicy.h"
 #include "hooks/wire/ServiceJobTracker.h"
+#include "hooks/wire/TicketWarmup.h"
 #include "hooks/wire/WireDiag.h"
 #include "utils/PatternEngine.h"
 
@@ -421,7 +422,14 @@ std::int32_t DispatchRecv(const WireFrame& f) {
     }
     case emsg::kClientGetUserStatsResponse:
         return AchievementModule::HandleRecvClientGetUserStatsResponse(f, t_scratchBody.data(), kWireMaxBodyBytes);
+    case emsg::kClientAccountInfo:
+        TicketWarmup::RequestWarmup("account-info");
+        return kNoChange;
+    case emsg::kClientGetAppOwnershipTicketResponse:
+        TicketWarmup::OnRecvOwnershipTicketResponse(f);
+        return kNoChange;
     case emsg::kClientPersonaState:
+        TicketWarmup::RequestWarmup("persona-state");
         return PersonaInject::OnPersonaStateRecv(f, t_scratchBody.data(), kWireMaxBodyBytes);
     case emsg::kClientRequestEncryptedAppTicketResponse:
         return EticketModule::HandleRecv(f, t_scratchBody.data(), kWireMaxBodyBytes);

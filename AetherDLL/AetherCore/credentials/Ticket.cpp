@@ -10,6 +10,7 @@
 #include "core/Logger.h"
 #include "credentials/CredentialStore.h"
 #include "credentials/SteamId.h"
+#include "hooks/wire/TicketWarmup.h"
 
 namespace ac::ticket {
 namespace {
@@ -232,10 +233,12 @@ bool GetAppOwnershipTicket(steam::AppId appId, OwnershipTicket& ticketOut) {
     steam::AppId sourceAppId = 0;
     if (!FindBestForgeSource(appId, activeSteamId, sourceAppId)) {
         ++g_state.ticketForgeFailureCount;
-        AC_LOG_DEBUG(kModule, "No forge source for app %u.", appId);
+        AC_LOG_WARN(kModule, "No forge source available for app %u; requesting active ticket warmup.", appId);
+        hooks::TicketWarmup::RequestWarmup("forge-miss");
         ticketOut = {};
         return false;
     }
+    hooks::TicketWarmup::MarkReady();
 
     ticketOut.data = ForgeAppOwnershipTicket(sourceAppId, appId);
     inspection = InspectAppOwnershipTicket(ticketOut.data, appId, activeSteamId);

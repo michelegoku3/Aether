@@ -147,3 +147,4 @@ void CloudSyncTriggerTest();
 void StoreCdpTest();
 void StoreUiPolicyTest();
 void TicketReplyPolicyTest();
+void TicketWarmupPolicyTest();
