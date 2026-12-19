@@ -276,9 +276,11 @@ fn ini_version_proxy_auto_load_early_sdr_safe_and_require_steam() {
     assert!(!ini.contains("[VersionProxy]"));
 
     // Forcing SDR + RequireSteam=false writes [VersionProxy] with both.
-    let mut req2 = OnlineEnableRequest::default();
-    req2.sdr = true;
-    req2.require_steam = false;
+    let req2 = OnlineEnableRequest {
+        sdr: true,
+        require_steam: false,
+        ..OnlineEnableRequest::default()
+    };
     let ini2 = build_ini(&detection, &req2, &[]);
     assert!(ini2.contains("[VersionProxy]\r\nSdrSafe=true\r\nRequireSteam=false\r\n"));
 
@@ -287,8 +289,10 @@ fn ini_version_proxy_auto_load_early_sdr_safe_and_require_steam() {
     write(tmp_pf.path(), "PGame.exe", b"MZ");
     write(tmp_pf.path(), "PGame_Data/Managed/PlayFabAllSDK.dll", b"pf");
     let det_pf = GameInspector::inspect(tmp_pf.path()).unwrap();
-    let mut req3 = OnlineEnableRequest::default();
-    req3.load_dlls_early = Some(false);
+    let req3 = OnlineEnableRequest {
+        load_dlls_early: Some(false),
+        ..OnlineEnableRequest::default()
+    };
     let ini3 = build_ini(&det_pf, &req3, &[]);
     assert!(!ini3.contains("LoadDLLsEarly=true"));
 }
@@ -303,22 +307,36 @@ fn ini_eos_photon_playfab_coherence_v120_options_and_manual_dlc() {
     write(tmp.path(), "EOSSDK-Win64-Shipping.dll", b"eos");
 
     let det = GameInspector::inspect(tmp.path()).unwrap();
-    let mut req = OnlineEnableRequest::default();
-    req.deploy_photon = true;
-    req.photon.keep_game_app = true;
-    req.photon.verbose_log = true;
-    req.deploy_eos_custom = true;
-    req.eos.keep_game_app = true;
-    req.eos.no_presence = true;
-    req.eos.anon_auth = true;
-    req.eos.steam_accounts = true;
-    req.eos.verbose_log = true;
-    req.eos.display_name = "Alice".to_string();
-    req.playfab.keep_game_title = true;
-    req.playfab.verbose_log = true;
-    req.coherence.project_id = "proj-42".to_string();
-    req.coherence.launch_replication_server = true;
-    req.manual_dlc = "211=Custom Override\n; comment\n888\n999=Bonus Pack".to_string();
+    let req = OnlineEnableRequest {
+        deploy_photon: true,
+        photon: PhotonOptions {
+            keep_game_app: true,
+            verbose_log: true,
+            ..PhotonOptions::default()
+        },
+        deploy_eos_custom: true,
+        eos: crate::online::types::EosOptions {
+            keep_game_app: true,
+            no_presence: true,
+            anon_auth: true,
+            steam_accounts: true,
+            verbose_log: true,
+            display_name: "Alice".to_string(),
+            ..crate::online::types::EosOptions::default()
+        },
+        playfab: PlayfabOptions {
+            keep_game_title: true,
+            verbose_log: true,
+            ..PlayfabOptions::default()
+        },
+        coherence: crate::online::types::CoherenceOptions {
+            project_id: "proj-42".to_string(),
+            launch_replication_server: true,
+            ..crate::online::types::CoherenceOptions::default()
+        },
+        manual_dlc: "211=Custom Override\n; comment\n888\n999=Bonus Pack".to_string(),
+        ..OnlineEnableRequest::default()
+    };
 
     let harvested = vec![("211".to_string(), "Old Name".to_string())];
     let ini = build_ini(&det, &req, &harvested);
@@ -1064,7 +1082,7 @@ fn upgrade_from_v119_retires_legacy_xinput_proxy_and_backs_up_second_dll() {
                 steam_api_paths: vec![],
                 arch: crate::online::types::GameArch::X64,
                 backends_deployed: vec![],
-                backup_dir: backup_dir.clone(),
+                backup_dir,
                 overlay_proxy_path: Some(xinput_path.clone()),
             },
             &state_path,

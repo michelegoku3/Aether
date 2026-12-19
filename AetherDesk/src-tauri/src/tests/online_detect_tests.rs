@@ -569,7 +569,7 @@ fn minimal_pe64_with_imports(dll_names: &[&str]) -> Vec<u8> {
     let mut desc_off = 0x200;
     let mut name_off = 0x300;
     for dll in dll_names {
-        let name_rva = 0x1000u32 + (name_off - 0x200) as u32;
+        let name_rva = 0x1000u32 + u32::try_from(name_off - 0x200).unwrap();
         buf[desc_off + 12..desc_off + 16].copy_from_slice(&name_rva.to_le_bytes());
         buf[name_off..name_off + dll.len()].copy_from_slice(dll.as_bytes());
         buf[name_off + dll.len()] = 0;
