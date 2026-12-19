@@ -456,10 +456,11 @@ static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, pres
     } else if (d.spacewarMask) {
         // UCO2/OFME library launch: same 480 registration as AetherOnline, but
         // realAppId stays 0 so OnlinePayload/CreateProcessHooks never inject
-        // AetherPayload.dll into a process the foreign crack already owns.
-        // spoofedRealAppId still gives BuildSpawnEnvBlock (overlay), stats-scope
-        // GetAppIDForCurrentPipe, CallbackCopy and AchievementModule the real
-        // identity without touching 480's stats cache.
+        // AetherPayload.dll into a process the foreign crack already owns, and
+        // BuildSpawnEnvBlock keeps SteamOverlayGameId on 480 so Shift+Tab
+        // invites match the Spacewar lobby. spoofedRealAppId still gives
+        // stats-scope GetAppIDForCurrentPipe, CallbackCopy and AchievementModule
+        // the real identity without touching 480's stats cache.
         session.spoofedRealAppId = d.realApp;
         *gameId = (*gameId & ~constants::kGameIdAppIdMask) | constants::kSpacewarAppId;
         AC_LOG_INFO(kModule,
@@ -586,28 +587,36 @@ BuildSpawnEnvBlock_t o_BuildSpawnEnvBlock = nullptr;
 std::int64_t h_BuildSpawnEnvBlock(void* pThis, presence::SpawnEnvParams* params, void* env, void* a4, char* outBool1,
                                   char* outBool2) {
     g_state.hookTelemetry.RecordCall(telemetry::HookId::BuildSpawnEnvBlock);
-    const AppId realAppId = presence::SpoofedRealAppId();
+    const auto session = presence::Current();
+    const AppId overlayTarget = presence::OverlayPatchTarget(*session);
 
-    if (const char* reason = telemetry::ValidateBuildSpawnEnvParams(params, realAppId)) {
+    if (const char* reason = telemetry::ValidateBuildSpawnEnvParams(params, overlayTarget)) {
         const auto gameId = params ? static_cast<unsigned long long>(params->gameId) : 0ull;
         const auto overlayId = params ? static_cast<unsigned long long>(params->overlayGameId) : 0ull;
         AC_LOG_WARN_ONCE("ABI",
-                         "BuildSpawnEnvBlock: unexpected params layout (%s; real=%u game=%llu overlay=%llu) — "
+                         "BuildSpawnEnvBlock: unexpected params layout (%s; target=%u game=%llu overlay=%llu) — "
                          "check hook signature/struct offsets.",
-                         reason, realAppId, gameId, overlayId);
+                         reason, overlayTarget, gameId, overlayId);
         g_state.hookTelemetry.RecordAnomaly(telemetry::HookId::BuildSpawnEnvBlock, reason);
         diag::Record("abi_anomaly", std::string("BuildSpawnEnvBlock: ") + reason);
         status::Write();
     }
 
-    if (presence::PatchSpawnEnvOverlay(params, realAppId)) {
+    if (presence::PatchSpawnEnvOverlay(params, overlayTarget)) {
         g_state.hookTelemetry.RecordEffective(telemetry::HookId::BuildSpawnEnvBlock);
-        AC_LOG_INFO(kModule, "BuildSpawnEnvBlock: overlay %u -> %u.", constants::kSpacewarAppId, realAppId);
+        AC_LOG_INFO(kModule, "BuildSpawnEnvBlock: overlay %u -> %u (mode=%s).", constants::kSpacewarAppId,
+                    overlayTarget, session->ModeText());
         status::Write();
-    } else if (realAppId != 0 && params) {
+    } else if (session->spacewarSpoofExpected && session->spoofedRealAppId != 0 && params) {
         const AppId overlayAppId = static_cast<AppId>(params->overlayGameId & constants::kGameIdAppIdMask);
-        AC_LOG_DEBUG(kModule, "BuildSpawnEnvBlock: skipped overlay=%u (real=%u, game=%llu).", overlayAppId, realAppId,
-                     static_cast<unsigned long long>(params->gameId));
+        AC_LOG_INFO(kModule,
+                    "BuildSpawnEnvBlock: keeping overlay=%u for UCO2/OFME session (real=%u, game=%llu) so Shift+Tab "
+                    "invites match Spacewar.",
+                    overlayAppId, session->spoofedRealAppId, static_cast<unsigned long long>(params->gameId));
+    } else if (overlayTarget != 0 && params) {
+        const AppId overlayAppId = static_cast<AppId>(params->overlayGameId & constants::kGameIdAppIdMask);
+        AC_LOG_DEBUG(kModule, "BuildSpawnEnvBlock: skipped overlay=%u (target=%u, game=%llu).", overlayAppId,
+                     overlayTarget, static_cast<unsigned long long>(params->gameId));
     }
 
     return o_BuildSpawnEnvBlock(pThis, params, env, a4, outBool1, outBool2);

@@ -4,6 +4,7 @@
 
 #include "core/Constants.h"
 #include "core/SteamTypes.h"
+#include "hooks/aetheronline/PresenceSession.h"
 
 // ---------------------------------------------------------------------------
 // SpawnEnvPatch — parameter struct layout and pure overlay-CGameID rewriter
@@ -30,6 +31,18 @@ struct SpawnEnvParams {
 static_assert(offsetof(SpawnEnvParams, gameId) == 0x00);
 static_assert(offsetof(SpawnEnvParams, origGameId) == 0x08);
 static_assert(offsetof(SpawnEnvParams, overlayGameId) == 0x10);
+
+inline steam::AppId OverlayPatchTarget(const SessionSnapshot& session) {
+    // Foreign Spacewar spoofs (UCO2/OFME) own the game process, its DLC hooks,
+    // and its 480 lobbies. Keeping SteamOverlayGameId on 480 ensures
+    // gameoverlayui64.exe matches SELF PersonaState and the active 480 lobby,
+    // so Shift+Tab Friends List and overlay invite dialogs stay functional.
+    if (session.spacewarSpoofExpected)
+        return 0;
+    if (session.realAppId == 0 || session.realAppId == constants::kSpacewarAppId)
+        return 0;
+    return session.realAppId;
+}
 
 inline bool PatchSpawnEnvOverlay(SpawnEnvParams* params, steam::AppId realAppId) {
     if (!params || realAppId == 0 || realAppId == constants::kSpacewarAppId)

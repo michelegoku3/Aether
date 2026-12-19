@@ -83,4 +83,33 @@ void PresenceSessionTest() {
         CHECK(!ac::presence::PatchSpawnEnvOverlay(&params, 480u));
         CHECK_EQ(params.overlayGameId, 480u);
     }
+
+    // OverlayPatchTarget: UCO2/OFME keeps overlay on 480 so gameoverlayui64
+    // matches the Spacewar lobby and Shift+Tab invites work; AetherOnline
+    // keeps its realAppId overlay patch.
+    {
+        ac::presence::SessionSnapshot uco2;
+        uco2.spoofedRealAppId = 4001890u;
+        uco2.spacewarSpoofExpected = true;
+        CHECK_EQ(ac::presence::OverlayPatchTarget(uco2), 0u);
+
+        ac::presence::SessionSnapshot mixed;
+        mixed.realAppId = 4001890u;
+        mixed.spoofedRealAppId = 4001890u;
+        mixed.spacewarSpoofExpected = true;
+        CHECK_EQ(ac::presence::OverlayPatchTarget(mixed), 0u);
+
+        ac::presence::SessionSnapshot aetherOnline;
+        aetherOnline.realAppId = 4809710u;
+        aetherOnline.spoofedRealAppId = 4809710u;
+        CHECK_EQ(ac::presence::OverlayPatchTarget(aetherOnline), 4809710u);
+
+        ac::presence::SessionSnapshot showOnline;
+        showOnline.showOnlineAppId = 3164500u;
+        CHECK_EQ(ac::presence::OverlayPatchTarget(showOnline), 0u);
+
+        ac::presence::SessionSnapshot spacewar;
+        spacewar.realAppId = 480u;
+        CHECK_EQ(ac::presence::OverlayPatchTarget(spacewar), 0u);
+    }
 }
