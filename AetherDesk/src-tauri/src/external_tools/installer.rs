@@ -716,4 +716,42 @@ mod tests {
             "orphaned .bak-* must NOT be deleted before a new Ready tool exists"
         );
     }
+
+    #[test]
+    fn extracts_v1_20_release_folder_without_version_file_and_writes_marker() {
+        let tmp = TempDir::new().unwrap();
+        let zip_path = tmp.path().join("uc-online2-v1.20.23-release.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("uc-online2-release/x64/steam_api64.dll", b"x64-signed"),
+                ("uc-online2-release/x86/steam_api.dll", b"x86-signed"),
+                (
+                    "uc-online2-release/plugins/overlay_proxy.dll",
+                    b"overlay-winmm-version",
+                ),
+                ("uc-online2-release/plugins/EOS_custom.dll", b"eos"),
+                ("uc-online2-release/UCO2.Patcher.exe", b"patcher"),
+            ],
+        );
+
+        let staging = tmp.path().join(".tmp-uco2-v120");
+        fs::create_dir_all(&staging).unwrap();
+        let dest = tmp.path().join("UCOnline2");
+        let spec = fake_spec("v1.20.23", crate::online::bundle::Uco2Bundle::is_valid_dir);
+
+        let status = extract_and_swap_from_zip(&zip_path, &staging, &spec, &dest).unwrap();
+        assert_eq!(status.state, ExternalToolState::Ready);
+        assert_eq!(status.installed_version.as_deref(), Some("v1.20.23"));
+        assert!(dest.join("x64/steam_api64.dll").is_file());
+        assert!(dest.join("x86/steam_api.dll").is_file());
+        assert!(dest.join("plugins/overlay_proxy.dll").is_file());
+        assert_eq!(
+            crate::online::bundle::Uco2Bundle::open(dest)
+                .unwrap()
+                .version()
+                .as_deref(),
+            Some("v1.20.23")
+        );
+    }
 }

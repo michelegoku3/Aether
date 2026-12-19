@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! UCOnline2/
-//! ├── VERSION              ← release tag (e.g. "v1.19.8")
+//! ├── VERSION              ← release tag written on extraction (e.g. "v1.20.23")
 //! ├── x86/steam_api.dll
 //! ├── x64/steam_api64.dll
 //! └── plugins/*.dll        ← includes overlay_proxy.dll (NOT an ABI plugin)

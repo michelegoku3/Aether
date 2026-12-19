@@ -96,11 +96,11 @@ const STEAMLESS_SPEC: ExternalToolSpec = ExternalToolSpec {
 const UCO2_SPEC: ExternalToolSpec = ExternalToolSpec {
     id: ExternalToolId::Uco2,
     display_name: "UCOnline2",
-    expected_version: "v1.19.8",
+    expected_version: "v1.20.23",
     download_url:
-        "https://github.com/LukeWarmSodas/uc-online2/releases/download/v1.19.8/uc-online2-v1.19.8-release.zip",
-    sha256: "690c4b18e26181c3f3c2ad7616ab8ebce6529df057fe8d1f837f143183947701",
-    download_size_bytes: 1_107_149,
+        "https://github.com/LukeWarmSodas/uc-online2/releases/download/v1.20.23/uc-online2-v1.20.23-release.zip",
+    sha256: "8f51482be3b3eeb4bf4d5ab011b5c11179ed3ec15a9632f0e7eda48650892d94",
+    download_size_bytes: 69_027_684,
     install_dir_fn: LocalAppPaths::uco2_dir,
     validator: Uco2Bundle::is_valid_dir,
 };
@@ -268,5 +268,19 @@ mod tests {
         assert!(spec_for(ExternalToolId::Rclone)
             .download_url
             .starts_with("https://github.com/rclone/rclone/releases/download/"));
+    }
+
+    #[test]
+    fn uco2_spec_is_pinned_to_v1_20_23() {
+        let spec = spec_for(ExternalToolId::Uco2);
+        assert_eq!(spec.expected_version, "v1.20.23");
+        assert!(spec
+            .download_url
+            .ends_with("/v1.20.23/uc-online2-v1.20.23-release.zip"));
+        assert_eq!(spec.download_size_bytes, 69_027_684);
+        assert_eq!(
+            spec.sha256,
+            "8f51482be3b3eeb4bf4d5ab011b5c11179ed3ec15a9632f0e7eda48650892d94"
+        );
     }
 }
