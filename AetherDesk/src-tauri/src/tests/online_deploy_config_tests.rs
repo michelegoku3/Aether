@@ -916,3 +916,190 @@ fn locked_deployed_file_keeps_recovery_and_succeeds_after_unlock() {
     );
     assert_eq!(fs::read(&record.steam_api_path).unwrap(), b"original-dll");
 }
+
+#[test]
+fn deploy_replaces_every_steam_api64_copy_and_disable_restores_all() {
+    let game = tempfile::tempdir().unwrap();
+    write(game.path(), "MyGame.exe", b"MZthis-is-the-main-game");
+    write(game.path(), "steam_api64.dll", b"root-orig");
+    write(
+        game.path(),
+        "MyGame_Data/Managed/Assembly-CSharp.dll",
+        b"asm",
+    );
+    write(
+        game.path(),
+        "MyGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"plugins-orig",
+    );
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_fixture(bundle_dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let backup_root = data.path().join("backup");
+    let state_path = data.path().join("state/uc_online2.json");
+
+    let res = OnlineEngine::enable(
+        1144200,
+        game.path(),
+        &bundle,
+        &base_request(),
+        &backup_root,
+        &state_path,
+    )
+    .expect("multi-copy enable must succeed");
+    assert!(res.success);
+
+    let root_dll = game.path().join("steam_api64.dll");
+    let plugins_dll = game
+        .path()
+        .join("MyGame_Data/Plugins/x86_64/steam_api64.dll");
+    assert_eq!(fs::read(&root_dll).unwrap(), b"uco2-x64");
+    assert_eq!(fs::read(&plugins_dll).unwrap(), b"uco2-x64");
+
+    // Deleting a secondary copy makes status Broken.
+    fs::remove_file(&plugins_dll).unwrap();
+    let status = OnlineEngine::status(1144200, &state_path);
+    assert_eq!(
+        status.state,
+        crate::online::types::OnlineStateKind::Broken,
+        "missing secondary steam_api64.dll must mark status Broken"
+    );
+    fs::write(&plugins_dll, b"uco2-x64").unwrap();
+
+    // Disable restores every copy byte-for-byte.
+    OnlineEngine::disable(1144200, &backup_root, &state_path, Some(game.path()), false)
+        .expect("disable must succeed");
+    assert_eq!(fs::read(&root_dll).unwrap(), b"root-orig");
+    assert_eq!(fs::read(&plugins_dll).unwrap(), b"plugins-orig");
+}
+
+#[test]
+fn upgrade_from_v119_retires_legacy_xinput_proxy_and_backs_up_second_dll() {
+    use crate::online::deploy::JournalEntry;
+    let game = tempfile::tempdir().unwrap();
+    let shipping_dir = game.path().join("Game/Binaries/Win64");
+    let third_party_dir = game
+        .path()
+        .join("Engine/Binaries/ThirdParty/Steamworks/Win64");
+    write(
+        game.path(),
+        "Game/Binaries/Win64/Game-Win64-Shipping.exe",
+        b"MZshipping",
+    );
+    write(
+        game.path(),
+        "Game/Binaries/Win64/steam_api64.dll",
+        b"v119-dll",
+    );
+    write(
+        game.path(),
+        "Engine/Binaries/ThirdParty/Steamworks/Win64/steam_api64.dll",
+        b"untouched-second-dll",
+    );
+    write(
+        game.path(),
+        "Game/Binaries/Win64/XINPUT1_3.dll",
+        b"v119-proxy",
+    );
+    write(
+        game.path(),
+        "Game/Binaries/Win64/union-crax.ini",
+        b"[Settings]\r\nAppId=480\r\n",
+    );
+
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_fixture(bundle_dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let backup_root = data.path().join("backup");
+    let state_path = data.path().join("state/uc_online2.json");
+    let backup_dir = backup_dir_for(&backup_root, 1144200);
+
+    // Seed v1.19.8 backup, journal, and state record.
+    let orig_primary_backup = backup_dir.join("original/steam_api");
+    let orig_xinput_backup = backup_dir.join("original/XINPUT1_3.dll");
+    fs::create_dir_all(backup_dir.join("original")).unwrap();
+    fs::write(&orig_primary_backup, b"orig-primary-dll").unwrap();
+    fs::write(&orig_xinput_backup, b"orig-xinput").unwrap();
+
+    let primary_dll = shipping_dir.join("steam_api64.dll");
+    let second_dll = third_party_dir.join("steam_api64.dll");
+    let xinput_path = shipping_dir.join("XINPUT1_3.dll");
+    let ini_path = shipping_dir.join("union-crax.ini");
+
+    Journal {
+        entries: vec![
+            JournalEntry::BackedUp {
+                original: primary_dll.clone(),
+                backup: orig_primary_backup,
+            },
+            JournalEntry::Deployed {
+                path: primary_dll.clone(),
+            },
+            JournalEntry::BackedUp {
+                original: xinput_path.clone(),
+                backup: orig_xinput_backup,
+            },
+            JournalEntry::Deployed {
+                path: xinput_path.clone(),
+            },
+            JournalEntry::Deployed {
+                path: ini_path.clone(),
+            },
+        ],
+    }
+    .save(&backup_dir)
+    .unwrap();
+
+    let mut store = OnlineStateStore::default();
+    store
+        .upsert(
+            crate::online::types::OnlineRecord {
+                app_id: 1144200,
+                enabled_at: 1,
+                bundle_version: Some("v1.19.8".to_string()),
+                og_app_id: 1144200,
+                spoof_app_id: 480,
+                ini_path,
+                steam_api_path: primary_dll.clone(),
+                steam_api_paths: vec![],
+                arch: crate::online::types::GameArch::X64,
+                backends_deployed: vec![],
+                backup_dir: backup_dir.clone(),
+                overlay_proxy_path: Some(xinput_path.clone()),
+            },
+            &state_path,
+        )
+        .unwrap();
+
+    // Refresh/upgrade with v1.20.23 bundle.
+    let res = OnlineEngine::enable(
+        1144200,
+        game.path(),
+        &bundle,
+        &base_request(),
+        &backup_root,
+        &state_path,
+    )
+    .expect("upgrade refresh must succeed");
+    let record = res.record.expect("record");
+
+    // Legacy XINPUT1_3.dll was retired and its original restored; winmm.dll is installed.
+    assert_eq!(fs::read(&xinput_path).unwrap(), b"orig-xinput");
+    let winmm_path = shipping_dir.join("winmm.dll");
+    assert_eq!(fs::read(&winmm_path).unwrap(), b"overlay-proxy");
+    assert_eq!(
+        record.overlay_proxy_path.as_deref(),
+        Some(winmm_path.as_path())
+    );
+    // Both steam_api64.dll copies updated.
+    assert_eq!(fs::read(&primary_dll).unwrap(), b"uco2-x64");
+    assert_eq!(fs::read(&second_dll).unwrap(), b"uco2-x64");
+
+    // Full disable restores both DLLs, removes winmm.dll, and preserves orig-xinput.
+    OnlineEngine::disable(1144200, &backup_root, &state_path, Some(game.path()), false)
+        .expect("disable after upgrade must succeed");
+    assert!(!winmm_path.exists());
+    assert_eq!(fs::read(&xinput_path).unwrap(), b"orig-xinput");
+    assert_eq!(fs::read(&primary_dll).unwrap(), b"orig-primary-dll");
+    assert_eq!(fs::read(&second_dll).unwrap(), b"untouched-second-dll");
+}

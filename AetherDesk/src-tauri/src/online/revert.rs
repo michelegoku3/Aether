@@ -194,17 +194,30 @@ pub(crate) fn cleanup_online_files(root: &Path) -> Result<Vec<PathBuf>, String> 
     remove_targets(targets)
 }
 
-/// Files the UCOnline2 deployment owns: marker scan + the detected steam_api
-/// destination + the overlay proxy target.
+/// Files the UCOnline2 deployment owns: marker scan + every detected steam_api
+/// copy + the overlay proxy target (plus legacy `XINPUT1_3.dll` on Unreal).
 fn uco2_targets(root: &Path, report: &crate::online::foreign::ForeignOnlineReport) -> Vec<PathBuf> {
     let mut targets = report.uco2_files.clone();
 
     if let Ok(detection) = crate::online::detect::GameInspector::inspect(root) {
-        if let Some(dir) = detection.steam_api_dir.as_deref() {
-            targets.push(dir.join(detection.arch.steam_api_file_name()));
+        if detection.steam_api_paths.is_empty() {
+            if let Some(dir) = detection.steam_api_dir.as_deref() {
+                targets.push(dir.join(detection.arch.steam_api_file_name()));
+            }
+        } else {
+            targets.extend(detection.steam_api_paths.iter().cloned());
         }
         if let Ok(target) = crate::online::detect::overlay_target(&detection) {
             targets.push(target.path);
+        }
+        // Legacy Unreal installs used XINPUT1_3.dll next to the Shipping exe.
+        if report.uco2 && detection.engine == crate::online::types::Engine::Unreal {
+            let dir = detection
+                .game_exe
+                .as_deref()
+                .and_then(|exe| exe.parent())
+                .unwrap_or(&detection.ini_dir);
+            targets.push(dir.join("XINPUT1_3.dll"));
         }
     }
 
@@ -441,6 +454,17 @@ fn revert_from_journal(journal: &mut Journal, backup_dir: &Path) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// Restores a single journaled backup (used when retiring a legacy proxy
+/// during an in-place upgrade) and clears its checkpoint.
+pub(crate) fn restore_single_backup(
+    original: &Path,
+    backup: &Path,
+    backup_dir: &Path,
+) -> Result<(), String> {
+    restore_backup(original, backup, backup_dir)?;
+    remove_file_if_present(&backup_dir.join(RESTORE_CHECKPOINT))
 }
 
 fn restore_backup(original: &Path, backup: &Path, backup_dir: &Path) -> Result<(), String> {
@@ -703,6 +727,7 @@ mod tests {
                     spoof_app_id: 480,
                     ini_path: temp.path().join("missing/union-crax.ini"),
                     steam_api_path: temp.path().join("missing/steam_api64.dll"),
+                    steam_api_paths: vec![],
                     arch: crate::online::types::GameArch::X64,
                     backends_deployed: vec![],
                     backup_dir: backup_root.join("4242"),

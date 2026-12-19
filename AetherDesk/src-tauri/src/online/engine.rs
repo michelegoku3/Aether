@@ -31,11 +31,18 @@ impl OnlineEngine {
             Ok(bundle) => (true, bundle.version()),
             Err(_) => (false, None),
         };
-        let steam_api_dir_writable = detection
-            .steam_api_dir
-            .as_deref()
-            .map(probe_writable)
-            .unwrap_or(false);
+        let steam_api_dir_writable = if detection.steam_api_paths.is_empty() {
+            detection
+                .steam_api_dir
+                .as_deref()
+                .map(probe_writable)
+                .unwrap_or(false)
+        } else {
+            detection
+                .steam_api_paths
+                .iter()
+                .all(|path| path.parent().map(probe_writable).unwrap_or(false))
+        };
 
         let mut errors = Vec::new();
         if let Err(bundle_error) = bundle {
@@ -135,7 +142,11 @@ impl OnlineEngine {
         let state = match &record {
             None => OnlineStateKind::NotConfigured,
             Some(record) => {
-                if record.ini_path.is_file() && record.steam_api_path.is_file() {
+                let all_dlls_present = record
+                    .effective_steam_api_paths()
+                    .iter()
+                    .all(|path| path.is_file());
+                if record.ini_path.is_file() && all_dlls_present {
                     OnlineStateKind::Enabled
                 } else {
                     OnlineStateKind::Broken
@@ -179,16 +190,15 @@ fn build_notices(
 
     if detection.backends.eos {
         notices.push(
-            "Without at least the ProductId, EOS_custom will NOT be installed (avoids \
-             the game getting stuck on the EOS login)."
+            "EOS detected: EOS_custom ships built-in default Epic credentials and works \
+             out of the box. Custom Epic app credentials or KeepGameApp are optional."
                 .to_string(),
         );
     }
     if detection.backends.photon != PhotonFlavor::None {
         notices.push(
-            "Photon detected: your Photon app GUIDs (Realtime/Fusion and Voice when \
-             present) are required for Photon multiplayer if it doesn't work out of \
-             the box."
+            "Photon detected: enable KeepGameApp (anonymous auth on the game's own app) \
+             or provide your Photon app GUIDs (Realtime/Fusion and Voice when present)."
                 .to_string(),
         );
     }
@@ -200,8 +210,8 @@ fn build_notices(
         );
     } else if detection.backends.playfab {
         notices.push(
-            "PlayFab is the matchmaking backend: everyone must use the same TitleId \
-             (SHARED uses the community title 1D861F). Blank = game launches, no multiplayer."
+            "PlayFab is the matchmaking backend: enable KeepGameTitle, or use the same \
+             TitleId across players (SHARED uses community title 1D861F)."
                 .to_string(),
         );
     }
@@ -228,11 +238,17 @@ fn build_notices(
     }
 
     match overlay_target(detection) {
-        Ok(_) => {
+        Ok(target) => {
             if bundle.is_some_and(|item| item.overlay_proxy_dll().is_none()) {
                 notices.push(
                     "Early overlay proxy is not in this UCOnline2 bundle: Shift+Tab may \
                      be missing on engines that init graphics before steam_api."
+                        .to_string(),
+                );
+            } else if !target.inferred {
+                notices.push(
+                    "Executable imports could not confirm winmm.dll or version.dll (packed \
+                     or hidden); falling back to version.dll for the early overlay proxy."
                         .to_string(),
                 );
             }

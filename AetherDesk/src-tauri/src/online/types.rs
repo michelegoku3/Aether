@@ -345,14 +345,30 @@ pub struct OnlineRecord {
     pub ini_path: PathBuf,
     /// Path of the installed Steamworks DLL (for reconciliation/status).
     pub steam_api_path: PathBuf,
+    /// Every installed Steamworks DLL copy (primary first). Empty in legacy
+    /// records written before multi-copy deployment; use `effective_steam_api_paths`.
+    #[serde(default)]
+    pub steam_api_paths: Vec<PathBuf>,
     pub arch: GameArch,
     /// Deployed plugins (file names, e.g. "photon_universal").
     pub backends_deployed: Vec<String>,
     /// Deploy backup folder path (journal + originals).
     pub backup_dir: PathBuf,
-    /// Deployed overlay proxy (`version.dll` / `XINPUT1_3.dll`), when present.
+    /// Deployed overlay proxy (`version.dll` / `winmm.dll`), when present.
     #[serde(default)]
     pub overlay_proxy_path: Option<PathBuf>,
+}
+
+impl OnlineRecord {
+    /// All Steamworks DLL paths tracked by this record, falling back to the
+    /// single `steam_api_path` for legacy records.
+    pub fn effective_steam_api_paths(&self) -> Vec<&std::path::Path> {
+        if self.steam_api_paths.is_empty() {
+            vec![self.steam_api_path.as_path()]
+        } else {
+            self.steam_api_paths.iter().map(PathBuf::as_path).collect()
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

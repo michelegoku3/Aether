@@ -91,23 +91,31 @@ pub fn deploy(
         .ok_or_else(|| "Detection found no place for steam_api(64).dll.".to_string())?;
     let ini_dir = &detection.ini_dir;
     let steam_api_path = steam_api_dir.join(detection.arch.steam_api_file_name());
+    let steam_api_paths: Vec<PathBuf> = if detection.steam_api_paths.is_empty() {
+        vec![steam_api_path.clone()]
+    } else {
+        detection.steam_api_paths.clone()
+    };
     let ini_path = ini_dir.join("union-crax.ini");
     let plugins_dir = ini_dir.join("plugins");
 
     let mut store = OnlineStateStore::load(state_path);
-    let already_enabled = store.get(app_id).is_some();
+    let previous_record = store.get(app_id).cloned();
+    let already_enabled = previous_record.is_some();
+    let previous_proxy = previous_record
+        .as_ref()
+        .and_then(|record| record.overlay_proxy_path.clone());
 
     fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(backup_dir.join(ORIGINAL_SUBDIR)).map_err(|e| e.to_string())?;
     let mut journal = Journal::load(&backup_dir);
 
-    // UCO2 files already on disk are NOT game originals: backing them up
-    // would restore them on Disable (an ini that "never goes away").
-    let preexisting_uco2 = ini_path.is_file();
-    let steam_api_tracked = journal.entries.iter().any(|entry| match entry {
-        JournalEntry::Deployed { path } => path == &steam_api_path,
-        JournalEntry::BackedUp { original, .. } => original == &steam_api_path,
-    });
+    // Preexisting manual UCO2 files on disk (before Aether ever tracked this
+    // game) are NOT game originals: backing them up would restore them on
+    // Disable. Once `already_enabled` is true, Aether owns the journal and any
+    // untracked steam_api copy (e.g. discovered on upgrade to multi-copy) MUST
+    // still be backed up before being overwritten.
+    let preexisting_uco2 = !already_enabled && ini_path.is_file();
 
     // The phases run in a closure so a failure can be rolled back with the
     // journal still in memory: a journal save that fails must not strand a
@@ -115,16 +123,18 @@ pub fn deploy(
     let outcome = (|| -> Result<OnlineRecord, String> {
         if !already_enabled {
             // ---- Phase 1: original backups ----
-            if steam_api_path.is_file() && !preexisting_uco2 {
-                let target = unique_backup_path(&backup_dir, "steam_api");
-                move_path(&steam_api_path, &target)?;
-                journal.entries.push(JournalEntry::BackedUp {
-                    original: steam_api_path.clone(),
-                    backup: target,
-                });
-                // Persist each move: a cross-volume fallback is not atomic, so a
-                // crash must leave a journal entry that Disable can reconcile.
-                journal.save(&backup_dir)?;
+            for dll_path in &steam_api_paths {
+                if dll_path.is_file() && !preexisting_uco2 {
+                    let target = unique_backup_path(&backup_dir, "steam_api");
+                    move_path(dll_path, &target)?;
+                    journal.entries.push(JournalEntry::BackedUp {
+                        original: dll_path.clone(),
+                        backup: target,
+                    });
+                    // Persist each move: a cross-volume fallback is not atomic, so a
+                    // crash must leave a journal entry that Disable can reconcile.
+                    journal.save(&backup_dir)?;
+                }
             }
             if ini_path.is_file() {
                 // Already UCO2: keep a forensic copy outside the game tree
@@ -176,42 +186,56 @@ pub fn deploy(
                 journal.save(&backup_dir)?;
             }
             journal.save(&backup_dir)?;
-        } else if !steam_api_tracked && steam_api_path.is_file() && !preexisting_uco2 {
-            // The game moved to a new path (or was verified on another drive):
-            // back up the unbacked original steam_api(64).dll before overwriting.
-            let target = unique_backup_path(&backup_dir, "steam_api");
-            move_path(&steam_api_path, &target)?;
-            journal.entries.push(JournalEntry::BackedUp {
-                original: steam_api_path.clone(),
-                backup: target.clone(),
-            });
-            journal.save(&backup_dir)?;
-            crate::desk_log_debug!(
-                "online",
-                "Backed up unbacked original {} for app {} to {} (moved install)",
-                steam_api_path.display(),
-                app_id,
-                target.display()
-            );
+        } else {
+            // Refresh / upgrade: back up any newly discovered or moved steam_api
+            // copy that is not yet tracked in the journal before overwriting it.
+            for dll_path in &steam_api_paths {
+                if !is_tracked_in_journal(&journal, dll_path) && dll_path.is_file() {
+                    let target = unique_backup_path(&backup_dir, "steam_api");
+                    move_path(dll_path, &target)?;
+                    journal.entries.push(JournalEntry::BackedUp {
+                        original: dll_path.clone(),
+                        backup: target.clone(),
+                    });
+                    journal.save(&backup_dir)?;
+                    crate::desk_log_debug!(
+                        "online",
+                        "Backed up unbacked original {} for app {} to {} (refresh/upgrade)",
+                        dll_path.display(),
+                        app_id,
+                        target.display()
+                    );
+                }
+            }
         }
 
-        // ---- Phase 3: UCOnline2 DLL copy (also on refresh: bundle bump) ----
-        fs::create_dir_all(steam_api_dir).map_err(|e| e.to_string())?;
+        // ---- Phase 3: UCOnline2 DLL copy (every copy; also on refresh: bundle bump) ----
         let bundle_dll = bundle.steam_api_dll(detection.arch);
-        copy_atomic(&bundle_dll, &steam_api_path).map_err(|e| {
-            format!(
-                "Failed to copy {} -> {}: {}",
-                bundle_dll.display(),
-                steam_api_path.display(),
-                e
-            )
-        })?;
-        journal_deployed(&mut journal, &steam_api_path);
-        journal.save(&backup_dir)?;
+        for dll_path in &steam_api_paths {
+            if let Some(parent) = dll_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            copy_atomic(&bundle_dll, dll_path).map_err(|e| {
+                format!(
+                    "Failed to copy {} -> {}: {}",
+                    bundle_dll.display(),
+                    dll_path.display(),
+                    e
+                )
+            })?;
+            journal_deployed(&mut journal, dll_path);
+            journal.save(&backup_dir)?;
+        }
 
-        // ---- Phase 4: early overlay proxy ----
-        let overlay_proxy_path =
-            deploy_overlay_proxy(detection, bundle, request, &backup_dir, &mut journal)?;
+        // ---- Phase 4: early overlay proxy (retiring any legacy proxy path) ----
+        let overlay_proxy_path = deploy_overlay_proxy(
+            detection,
+            bundle,
+            request,
+            previous_proxy.as_deref(),
+            &backup_dir,
+            &mut journal,
+        )?;
         journal.save(&backup_dir)?;
 
         // ---- Phase 5: ini (always, even for refresh) ----
@@ -246,6 +270,7 @@ pub fn deploy(
             spoof_app_id: request.spoof_app_id,
             ini_path: ini_path.clone(),
             steam_api_path: steam_api_path.clone(),
+            steam_api_paths: steam_api_paths.clone(),
             arch: detection.arch,
             backends_deployed,
             backup_dir: backup_dir.clone(),
@@ -289,18 +314,65 @@ fn journal_deployed(journal: &mut Journal, path: &Path) {
     }
 }
 
+fn is_tracked_in_journal(journal: &Journal, target: &Path) -> bool {
+    journal.entries.iter().any(|entry| match entry {
+        JournalEntry::Deployed { path } => path == target,
+        JournalEntry::BackedUp { original, .. } => original == target,
+    })
+}
+
+/// Retires a previously deployed overlay proxy whose path changed (e.g.
+/// Unreal migrating from `XINPUT1_3.dll` to `winmm.dll`) or when the user
+/// disables the proxy on refresh. Restores any backed-up original file.
+fn retire_previous_overlay_proxy(
+    previous: &Path,
+    backup_dir: &Path,
+    journal: &mut Journal,
+) -> Result<(), String> {
+    if previous.is_file() {
+        fs::remove_file(previous)
+            .map_err(|e| format!("Remove retired overlay proxy {}: {e}", previous.display()))?;
+    }
+    journal
+        .entries
+        .retain(|entry| !matches!(entry, JournalEntry::Deployed { path } if path == previous));
+
+    if let Some(idx) = journal.entries.iter().rposition(
+        |entry| matches!(entry, JournalEntry::BackedUp { original, .. } if original == previous),
+    ) {
+        if let JournalEntry::BackedUp { original, backup } = journal.entries[idx].clone() {
+            revert::restore_single_backup(&original, &backup, backup_dir)?;
+            journal.entries.remove(idx);
+        }
+    }
+    journal.save(backup_dir)
+}
+
 /// Installs the early overlay proxy. Returns the deployed path, if any.
 fn deploy_overlay_proxy(
     detection: &DetectionReport,
     bundle: &Uco2Bundle,
     request: &OnlineEnableRequest,
+    previous_proxy: Option<&Path>,
     backup_dir: &Path,
     journal: &mut Journal,
 ) -> Result<Option<PathBuf>, String> {
-    if !request.deploy_overlay_proxy {
-        return Ok(None);
+    let planned_target = if request.deploy_overlay_proxy {
+        overlay_target(detection).ok()
+    } else {
+        None
+    };
+
+    if let Some(prev) = previous_proxy {
+        let same_target = planned_target
+            .as_ref()
+            .is_some_and(|target| target.path == prev);
+        if !same_target {
+            retire_previous_overlay_proxy(prev, backup_dir, journal)?;
+        }
     }
-    let Ok(target) = overlay_target(detection) else {
+
+    let Some(target) = planned_target else {
         return Ok(None);
     };
     let Some(source) = bundle.overlay_proxy_dll() else {
