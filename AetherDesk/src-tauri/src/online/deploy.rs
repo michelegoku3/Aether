@@ -116,6 +116,25 @@ pub fn deploy(
     // untracked steam_api copy (e.g. discovered on upgrade to multi-copy) MUST
     // still be backed up before being overwritten.
     let preexisting_uco2 = !already_enabled && ini_path.is_file();
+    let mode = if already_enabled {
+        "refresh"
+    } else if preexisting_uco2 {
+        "preexisting_uco2"
+    } else {
+        "fresh"
+    };
+    crate::desk_log_info!(
+        "online",
+        "sm=uco2_deploy app={} phase=start mode={} bundle={:?} prev_bundle={:?} arch={:?} steam_api_copies={} conflicts={} overlay_requested={}",
+        app_id,
+        mode,
+        bundle.version(),
+        previous_record.as_ref().and_then(|r| r.bundle_version.as_deref()),
+        detection.arch,
+        steam_api_paths.len(),
+        detection.conflicts.len(),
+        request.deploy_overlay_proxy
+    );
 
     // The phases run in a closure so a failure can be rolled back with the
     // journal still in memory: a journal save that fails must not strand a
@@ -225,6 +244,12 @@ pub fn deploy(
             })?;
             journal_deployed(&mut journal, dll_path);
             journal.save(&backup_dir)?;
+            crate::desk_log_debug!(
+                "online",
+                "sm=uco2_deploy app={} phase=steam_api copied={}",
+                app_id,
+                dll_path.display()
+            );
         }
 
         // ---- Phase 4: early overlay proxy (retiring any legacy proxy path) ----
@@ -244,6 +269,25 @@ pub fn deploy(
         write_atomic(&ini_path, ini_content.as_bytes())?;
         journal_deployed(&mut journal, &ini_path);
         journal.save(&backup_dir)?;
+        crate::desk_log_info!(
+            "online",
+            "sm=uco2_deploy app={} phase=ini path={} local_saves={} force_ownership={} passthrough_ticket={} emulate_ticket={} sdr={} load_overlay={} get_stubbed_lol={} dlc_harvested={} load_dlls_early={:?} require_steam={} eos_keep_app={} photon_keep_app={} playfab_keep_title={}",
+            app_id,
+            ini_path.display(),
+            request.local_saves,
+            request.force_ownership,
+            request.passthrough_ticket,
+            request.emulate_ticket,
+            request.sdr,
+            request.load_overlay,
+            request.get_stubbed_lol,
+            dlc_entries.len(),
+            request.load_dlls_early,
+            request.require_steam,
+            request.eos.keep_game_app,
+            request.photon.keep_game_app,
+            request.playfab.keep_game_title
+        );
 
         // ---- Phase 6: plugin ----
         let mut backends_deployed = Vec::new();
@@ -260,6 +304,12 @@ pub fn deploy(
             backends_deployed = list_plugins_in(&plugins_dir);
         }
         journal.save(&backup_dir)?;
+        crate::desk_log_info!(
+            "online",
+            "sm=uco2_deploy app={} phase=plugins deployed={:?}",
+            app_id,
+            backends_deployed
+        );
 
         // ---- Phase 7: record ----
         let record = OnlineRecord {
@@ -282,23 +332,61 @@ pub fn deploy(
     })();
 
     match outcome {
-        Ok(record) => Ok(record),
+        Ok(record) => {
+            crate::desk_log_info!(
+                "online",
+                "sm=uco2_deploy app={} phase=commit bundle={:?} steam_api_copies={} overlay_proxy={:?}",
+                app_id,
+                record.bundle_version,
+                record.steam_api_paths.len(),
+                record.overlay_proxy_path
+            );
+            Ok(record)
+        }
         // A first enable from a clean tree is rolled back: the game must not be
         // left without its original steam_api.dll. A refresh keeps the previous
         // deployment, and a tree that already had a manual UCO2 install keeps
         // its files: disabling either would cost a working setup.
         Err(error) if !already_enabled && !preexisting_uco2 => {
+            crate::desk_log_warn!(
+                "online",
+                "sm=uco2_deploy app={} phase=rollback_start err={}",
+                app_id,
+                error
+            );
             match revert::rollback_partial(&journal, &backup_dir) {
                 Ok(()) => {
                     revert::cleanup_rolled_back_backup(&backup_dir);
+                    crate::desk_log_info!(
+                        "online",
+                        "sm=uco2_deploy app={} phase=rollback_ok",
+                        app_id
+                    );
                     Err(format!("{error}. The partial deployment was rolled back."))
                 }
-                Err(rollback) => Err(format!(
-                    "{error}. Automatic rollback failed: {rollback}. Use Disable online."
-                )),
+                Err(rollback) => {
+                    crate::desk_log_warn!(
+                        "online",
+                        "sm=uco2_deploy app={} phase=rollback_failed rollback_err={}",
+                        app_id,
+                        rollback
+                    );
+                    Err(format!(
+                        "{error}. Automatic rollback failed: {rollback}. Use Disable online."
+                    ))
+                }
             }
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            crate::desk_log_warn!(
+                "online",
+                "sm=uco2_deploy app={} phase=failed mode={} err={}",
+                app_id,
+                mode,
+                error
+            );
+            Err(error)
+        }
     }
 }
 
@@ -337,14 +425,22 @@ fn retire_previous_overlay_proxy(
         .entries
         .retain(|entry| !matches!(entry, JournalEntry::Deployed { path } if path == previous));
 
+    let mut restored_original = false;
     if let Some(idx) = journal.entries.iter().rposition(
         |entry| matches!(entry, JournalEntry::BackedUp { original, .. } if original == previous),
     ) {
         if let JournalEntry::BackedUp { original, backup } = journal.entries[idx].clone() {
             revert::restore_single_backup(&original, &backup, backup_dir)?;
             journal.entries.remove(idx);
+            restored_original = true;
         }
     }
+    crate::desk_log_info!(
+        "online",
+        "sm=uco2_deploy phase=retire_legacy_proxy previous={} restored_original={}",
+        previous.display(),
+        restored_original
+    );
     journal.save(backup_dir)
 }
 
@@ -417,6 +513,12 @@ fn deploy_overlay_proxy(
         )
     })?;
     journal_deployed(journal, &target.path);
+    crate::desk_log_info!(
+        "online",
+        "sm=uco2_deploy phase=overlay_proxy target={} inferred={}",
+        target.path.display(),
+        target.inferred
+    );
     Ok(Some(target.path))
 }
 

@@ -90,27 +90,38 @@ pub struct GameInspector;
 
 impl GameInspector {
     pub fn inspect(root: &Path) -> Result<DetectionReport, DetectionError> {
-        if let Some(unity_data_dir) = Self::find_unity_data_dir(root) {
-            return Ok(Self::report_for_unity(root, &unity_data_dir));
-        }
+        let report = if let Some(unity_data_dir) = Self::find_unity_data_dir(root) {
+            Self::report_for_unity(root, &unity_data_dir)
+        } else if let Some(shipping_exe) = Self::find_unreal_shipping_exe(root) {
+            Self::report_for_unreal(root, &shipping_exe)
+        } else if let Some(steam_api_dir) = Self::steam_api_dir_for(root, None) {
+            // Generic: the Steamworks DLL can be x64 OR x86 (SpeedRunners and
+            // many other 32-bit titles ship only steam_api.dll, with no _Data
+            // or Shipping exe). steam_api_dir_for covers both.
+            Self::report_for_generic(root, &steam_api_dir)
+        } else {
+            return Err(DetectionError::UnrecognizedGame(format!(
+                "Could not identify the game in '{}': looked for a '<Game>_Data' folder \
+                 (Unity), a '*-Win64-Shipping.exe' (Unreal) and any steam_api(64).dll, \
+                 and found none of them.",
+                root.display()
+            )));
+        };
 
-        if let Some(shipping_exe) = Self::find_unreal_shipping_exe(root) {
-            return Ok(Self::report_for_unreal(root, &shipping_exe));
-        }
-
-        // Generic: the Steamworks DLL can be x64 OR x86 (SpeedRunners and
-        // many other 32-bit titles ship only steam_api.dll, with no _Data
-        // or Shipping exe). steam_api_dir_for covers both.
-        if let Some(steam_api_dir) = Self::steam_api_dir_for(root, None) {
-            return Ok(Self::report_for_generic(root, &steam_api_dir));
-        }
-
-        Err(DetectionError::UnrecognizedGame(format!(
-            "Could not identify the game in '{}': looked for a '<Game>_Data' folder \
-             (Unity), a '*-Win64-Shipping.exe' (Unreal) and any steam_api(64).dll, \
-             and found none of them.",
-            root.display()
-        )))
+        crate::desk_log_debug!(
+            "online",
+            "sm=uco2_detect event=done root={} engine={:?} arch={:?} steam_api_copies={} ini_dir={} overlay_proxy={:?} conflicts={} steamstub={} steamless={}",
+            report.game_root.display(),
+            report.engine,
+            report.arch,
+            report.steam_api_paths.len(),
+            report.ini_dir.display(),
+            report.overlay_proxy_name,
+            report.conflicts.len(),
+            report.steamstub_detected,
+            report.steamless_applied
+        );
+        Ok(report)
     }
 
     // ------------------------------------------------------------------
@@ -477,6 +488,13 @@ impl GameInspector {
         let has_local_uco2_ini = dir.join("union-crax.ini").is_file();
         for name in ["winmm.dll", "winmm.ini", "winmm.txt"] {
             if name == "winmm.dll" && has_local_uco2_ini {
+                if dir.join(name).is_file() {
+                    crate::desk_log_debug!(
+                        "online",
+                        "sm=uco2_detect event=skip_uco2_winmm path={}",
+                        dir.join(name).display()
+                    );
+                }
                 continue;
             }
             let path = dir.join(name);
@@ -877,6 +895,14 @@ pub fn overlay_target(detection: &DetectionReport) -> Result<OverlayTarget, &'st
             } else {
                 ("version.dll", false)
             };
+            crate::desk_log_debug!(
+                "online",
+                "sm=uco2_detect event=pe_import_proxy exe={:?} imports_count={} chosen={} inferred={}",
+                detection.game_exe,
+                imports.len(),
+                file_name,
+                inferred
+            );
             Ok(OverlayTarget {
                 file_name,
                 path: detection.ini_dir.join(file_name),

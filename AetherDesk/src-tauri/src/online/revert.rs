@@ -80,6 +80,13 @@ pub fn disable(
         }
     };
 
+    crate::desk_log_info!(
+        "online",
+        "sm=uco2_revert app={} phase=start journal_entries={} confirm_cleanup={}",
+        app_id,
+        journal.entries.len(),
+        confirm_cleanup
+    );
     revert_from_journal(&mut journal, &backup_dir)?;
     // The now-empty journal stays available if persisting the index fails.
     if store.get(app_id).is_some() {
@@ -87,6 +94,7 @@ pub fn disable(
     }
     remove_file_if_present(&journal_path)?;
     remove_empty_dir(&backup_dir)?;
+    crate::desk_log_info!("online", "sm=uco2_revert app={} phase=done", app_id);
     Ok(DisableOutcome::Done {
         message: "Online disabled: journaled files restored and state cleared.".into(),
         warning: None,
@@ -111,6 +119,16 @@ fn handle_missing_journal(
     let backup_has_content = backup_dir.exists() && backup_dir_has_content(backup_dir)?;
     let record_exists = store.get(app_id).is_some();
 
+    crate::desk_log_warn!(
+        "online",
+        "sm=uco2_revert app={} phase=missing_journal uco2_present={} backup_has_content={} record_exists={} confirm_cleanup={}",
+        app_id,
+        uco2_present,
+        backup_has_content,
+        record_exists,
+        confirm_cleanup
+    );
+
     if uco2_present {
         if !confirm_cleanup {
             return Ok(DisableOutcome::ConfirmationRequired {
@@ -121,6 +139,12 @@ fn handle_missing_journal(
             "The game folder is unknown; cannot remove UCOnline2 files safely.".to_string()
         })?;
         let removed = cleanup_orphaned_uco2(root)?;
+        crate::desk_log_info!(
+            "online",
+            "sm=uco2_revert app={} phase=orphaned_cleanup removed_count={}",
+            app_id,
+            removed.len()
+        );
         if record_exists {
             store.remove(app_id, state_path)?;
         }
@@ -299,6 +323,12 @@ pub(crate) fn clean_online_conflicts(
 ) -> Result<(String, Option<String>), String> {
     let backup_dir = backup_dir_for(backup_root, app_id);
     let removed = cleanup_online_files(game_root)?;
+    crate::desk_log_info!(
+        "online",
+        "sm=uco2_clean app={} removed_count={}",
+        app_id,
+        removed.len()
+    );
 
     // UCO2 is gone: drop the record so the UI reports NotConfigured.
     if let Ok(content) = fs::read_to_string(state_path) {
@@ -483,6 +513,11 @@ fn restore_backup(original: &Path, backup: &Path, backup_dir: &Path) -> Result<(
             && saved_backup == backup
             && fingerprint(original)? == expected
         {
+            crate::desk_log_warn!(
+                "online",
+                "sm=uco2_revert event=checkpoint_recovered original={}",
+                original.display()
+            );
             return Ok(());
         }
         return Err(format!(

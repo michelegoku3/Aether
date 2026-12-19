@@ -136,10 +136,12 @@ pub async fn plan_online(app: tauri::AppHandle, app_id: u32) -> Result<OnlinePla
 
     crate::desk_log_debug!(
         "online",
-        "plan_online: app={} engine={:?} arch={:?} backends={:?} bundle_ok={} errors={:?}",
+        "plan_online: app={} engine={:?} arch={:?} steam_api_copies={} overlay_proxy={:?} backends={:?} bundle_ok={} errors={:?}",
         app_id,
         plan.detection.engine,
         plan.detection.arch,
+        plan.detection.steam_api_paths.len(),
+        plan.detection.overlay_proxy_name,
         plan.detection.backends,
         plan.prerequisites.bundle_ok,
         plan.prerequisites.errors
@@ -198,11 +200,17 @@ pub async fn enable_online(
 
     crate::desk_log_debug!(
         "online",
-        "enable_online: app={} ogAppId={} spoof={} eos_deploy={}",
+        "enable_online: app={} ogAppId={} spoof={} eos_deploy={} photon_deploy={} overlay_proxy={} local_saves={} force_ownership={} load_dlls_early={:?} require_steam={}",
         app_id,
         request.og_app_id,
         request.spoof_app_id,
-        request.deploy_eos_custom
+        request.deploy_eos_custom,
+        request.deploy_photon,
+        request.deploy_overlay_proxy,
+        request.local_saves,
+        request.force_ownership,
+        request.load_dlls_early,
+        request.require_steam
     );
 
     // Preferences have a longer lifecycle than the deployment journal. Save

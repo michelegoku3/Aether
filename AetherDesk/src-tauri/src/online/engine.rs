@@ -62,6 +62,18 @@ impl OnlineEngine {
 
         let notices = build_notices(&detection, bundle.as_ref().ok(), current.as_ref());
 
+        crate::desk_log_debug!(
+            "online",
+            "sm=uco2_plan app={} bundle_ok={} bundle_ver={:?} deployed_ver={:?} writable={} notices={} errors={}",
+            app_id,
+            bundle_ok,
+            bundle_version,
+            current.as_ref().and_then(|r| r.bundle_version.as_deref()),
+            steam_api_dir_writable,
+            notices.len(),
+            errors.len()
+        );
+
         Ok(OnlinePlan {
             detection,
             prerequisites: Prerequisites {
@@ -142,13 +154,22 @@ impl OnlineEngine {
         let state = match &record {
             None => OnlineStateKind::NotConfigured,
             Some(record) => {
-                let all_dlls_present = record
+                let ini_exists = record.ini_path.is_file();
+                let missing_dlls: Vec<&Path> = record
                     .effective_steam_api_paths()
-                    .iter()
-                    .all(|path| path.is_file());
-                if record.ini_path.is_file() && all_dlls_present {
+                    .into_iter()
+                    .filter(|path| !path.is_file())
+                    .collect();
+                if ini_exists && missing_dlls.is_empty() {
                     OnlineStateKind::Enabled
                 } else {
+                    crate::desk_log_warn!(
+                        "online",
+                        "sm=uco2_status app={} state=broken ini_exists={} missing_dlls={:?}",
+                        app_id,
+                        ini_exists,
+                        missing_dlls
+                    );
                     OnlineStateKind::Broken
                 }
             }
