@@ -112,8 +112,11 @@ bool DecodeFrame(const std::uint8_t* data, std::uint32_t len, WireFrame& out) {
 // ServiceJobTracker, diagnostics in WireDiag, connection capture in
 // FrameOrigin.
 
+thread_local std::int32_t t_sendHeaderLen = kNoChange;
+
 std::int32_t DispatchSend(const WireFrame& f) {
     EnsureScratch();
+    t_sendHeaderLen = kNoChange;
     TraceFrame("send", f);
     switch (f.eMsg) {
     case emsg::kClientPICSProductInfoRequest:
@@ -130,15 +133,29 @@ std::int32_t DispatchSend(const WireFrame& f) {
     case invite::kClientMMSInviteToLobby: {
         const steam::AppId real = presence::SpoofedRealAppId();
         if (real != 0 && real != constants::kSpacewarAppId) {
-            AC_LOG_DEBUG(kModule, "Outbound MMSInviteToLobby (eMsg=%u, bodyLen=%u, spoofed_real=%u).", f.eMsg,
-                         f.bodyLen, real);
-            std::vector<std::uint8_t> rewritten;
-            if (invite::RewriteVarintAppIdInProto(f.body, f.bodyLen, 1u, real, rewritten) &&
-                rewritten.size() <= kWireMaxBodyBytes) {
-                std::memcpy(t_scratchBody.data(), rewritten.data(), rewritten.size());
-                AC_LOG_INFO(kModule, "Remapped outbound MMSInviteToLobby app_id %u -> %u.", real,
-                            constants::kSpacewarAppId);
-                return static_cast<std::int32_t>(rewritten.size());
+            AC_LOG_DEBUG(kModule, "Outbound MMSInviteToLobby (eMsg=%u, bodyLen=%u, headerLen=%u, spoofed_real=%u).",
+                         f.eMsg, f.bodyLen, f.headerLen, real);
+            std::vector<std::uint8_t> rewrittenBody;
+            const bool bodyChanged = invite::RewriteVarintAppIdInProto(f.body, f.bodyLen, 1u, real, rewrittenBody) &&
+                                     rewrittenBody.size() <= kWireMaxBodyBytes;
+            std::vector<std::uint8_t> rewrittenHdr;
+            const bool hdrChanged = invite::RewriteRoutingAppIdInHeader(f.header, f.headerLen, real, rewrittenHdr) &&
+                                    rewrittenHdr.size() <= kWireMaxHeaderBytes;
+            if (bodyChanged || hdrChanged) {
+                const std::uint8_t* srcBody = bodyChanged ? rewrittenBody.data() : f.body;
+                const std::size_t srcBodyLen = bodyChanged ? rewrittenBody.size() : f.bodyLen;
+                if (srcBodyLen > kWireMaxBodyBytes)
+                    return kNoChange;
+                if (srcBodyLen > 0)
+                    std::memcpy(t_scratchBody.data(), srcBody, srcBodyLen);
+                if (hdrChanged) {
+                    if (!rewrittenHdr.empty())
+                        std::memcpy(t_scratchHeader.data(), rewrittenHdr.data(), rewrittenHdr.size());
+                    t_sendHeaderLen = static_cast<std::int32_t>(rewrittenHdr.size());
+                }
+                AC_LOG_INFO(kModule, "Remapped outbound MMSInviteToLobby %u -> %u (body=%d header_routing=%d).", real,
+                            constants::kSpacewarAppId, bodyChanged ? 1 : 0, hdrChanged ? 1 : 0);
+                return static_cast<std::int32_t>(srcBodyLen);
             }
         }
         return kNoChange;
@@ -277,16 +294,23 @@ bool PrepareOutboundRewrite(std::uint32_t hConnection, void* wsObj, const std::u
         return false;
     }
 
-    const std::uint32_t newSize = sizeof(MsgHdr) + f.headerLen + static_cast<std::uint32_t>(newBodyLen);
+    const bool useRewrittenHeader =
+        t_sendHeaderLen >= 0 && static_cast<std::uint32_t>(t_sendHeaderLen) <= kWireMaxHeaderBytes;
+    const std::uint8_t* finalHeader = useRewrittenHeader ? t_scratchHeader.data() : f.header;
+    const std::uint32_t finalHeaderLen = useRewrittenHeader ? static_cast<std::uint32_t>(t_sendHeaderLen) : f.headerLen;
+
+    const std::uint32_t newSize = sizeof(MsgHdr) + finalHeaderLen + static_cast<std::uint32_t>(newBodyLen);
     std::uint8_t* buf = PoolSlot(newSize);
     if (!buf) {
         return false;
     }
     std::memcpy(buf, data, sizeof(MsgHdr));
-    reinterpret_cast<MsgHdr*>(buf)->headerLength = f.headerLen;
-    std::memcpy(buf + sizeof(MsgHdr), f.header, f.headerLen);
+    reinterpret_cast<MsgHdr*>(buf)->headerLength = finalHeaderLen;
+    if (finalHeaderLen > 0) {
+        std::memcpy(buf + sizeof(MsgHdr), finalHeader, finalHeaderLen);
+    }
     if (newBodyLen > 0) {
-        std::memcpy(buf + sizeof(MsgHdr) + f.headerLen, t_scratchBody.data(), static_cast<std::size_t>(newBodyLen));
+        std::memcpy(buf + sizeof(MsgHdr) + finalHeaderLen, t_scratchBody.data(), static_cast<std::size_t>(newBodyLen));
     }
     outBuf = buf;
     outLen = newSize;

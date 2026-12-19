@@ -52,6 +52,8 @@ void InviteRewriterTest() {
 
     // 4. Protobuf varint app_id rewrite (e.g. CMsgClientMMSInviteToLobby field 1).
     {
+        CHECK_EQ(inv::kClientMMSInviteToLobby, 6621u);
+
         std::vector<std::uint8_t> raw;
         inv::detail::AppendVarint(raw, (1u << 3) | 0u);
         inv::detail::AppendVarint(raw, 3164500u);
@@ -62,6 +64,27 @@ void InviteRewriterTest() {
         std::vector<std::uint8_t> out;
         CHECK(inv::RewriteVarintAppIdInProto(raw.data(), raw.size(), 1u, 3164500u, out));
         CHECK(!inv::RewriteVarintAppIdInProto(raw.data(), raw.size(), 1u, 999999u, out));
+    }
+
+    // 4b. CMsgProtoBufHeader routing_appid (field 3) rewrite preserves surrounding fields.
+    {
+        std::vector<std::uint8_t> hdr;
+        inv::detail::AppendVarint(hdr, (1u << 3) | 1u); // fixed64 steamid
+        for (int i = 0; i < 8; ++i)
+            hdr.push_back(static_cast<std::uint8_t>(0x10 + i));
+        inv::detail::AppendVarint(hdr, (2u << 3) | 0u); // int32 client_sessionid
+        inv::detail::AppendVarint(hdr, 12345u);
+        inv::detail::AppendVarint(hdr, (3u << 3) | 0u); // uint32 routing_appid
+        inv::detail::AppendVarint(hdr, 4001890u);
+        inv::detail::AppendVarint(hdr, (10u << 3) | 1u); // fixed64 jobid_source
+        for (int i = 0; i < 8; ++i)
+            hdr.push_back(static_cast<std::uint8_t>(0x20 + i));
+
+        std::vector<std::uint8_t> out;
+        CHECK(inv::RewriteRoutingAppIdInHeader(hdr.data(), hdr.size(), 4001890u, out));
+        std::vector<std::uint8_t> second;
+        CHECK(!inv::RewriteRoutingAppIdInHeader(out.data(), out.size(), 4001890u, second));
+        CHECK(!inv::RewriteRoutingAppIdInHeader(hdr.data(), hdr.size(), 999999u, second));
     }
 
     // 5. Truncated/corrupt protobuf returns false safely.

@@ -24,13 +24,15 @@
 //      and `steam://joinlobby/<realAppId>/` inside length-delimited string
 //      fields of `FriendMessages.SendMessage#1` / `ChatRoom.SendChatMessage#1`
 //      (leaving ordinary chat messages completely untouched).
-//   2. Rewrite varint field `app_id` (field 1) from `realAppId` -> 480 in
-//      `CMsgClientMMSInviteToLobby` (eMsg 6612).
+//   2. Rewrite varint field `app_id` (field 1) and header `routing_appid`
+//      (field 3) from `realAppId` -> 480 in `CMsgClientMMSInviteToLobby`
+//      (eMsg 6621).
 // ---------------------------------------------------------------------------
 namespace ac::hooks::invite {
 
 inline constexpr std::uint32_t kClientFriendMsg = 791;
-inline constexpr std::uint32_t kClientMMSInviteToLobby = 6612;
+inline constexpr std::uint32_t kClientMMSInviteToLobby = 6621;
+inline constexpr std::uint32_t kProtoHeaderRoutingAppIdField = 3u;
 
 namespace detail {
 
@@ -232,6 +234,12 @@ inline bool RewriteVarintAppIdInProto(const std::uint8_t* data, std::size_t len,
         }
     }
     return changed;
+}
+
+// Rewrites CMsgProtoBufHeader.routing_appid (field 3) from `realAppId` -> 480.
+inline bool RewriteRoutingAppIdInHeader(const std::uint8_t* data, std::size_t len, steam::AppId realAppId,
+                                        std::vector<std::uint8_t>& out) {
+    return RewriteVarintAppIdInProto(data, len, kProtoHeaderRoutingAppIdField, realAppId, out);
 }
 
 } // namespace ac::hooks::invite
