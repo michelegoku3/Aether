@@ -1,19 +1,21 @@
 //! `union-crax.ini` generation (UCOnline2 configuration).
 //!
-//! Typed builder, faithfully mirroring the sections written by `patch.bat`
-//! (v1.19.8). Project rules:
+//! Typed builder mirroring the sections read by UCOnline2 v1.20.x.
+//! Project rules:
 //!   * the ini is ALWAYS written next to the running exe (`ini_dir`
 //!     computed by detection) — an ini in Unreal game roots would be
 //!     silently ignored;
-//!   * backend credentials go in the ini ONLY when the user provided them
-//!     (stub sections otherwise);
-//!   * `UnlockAll=true` always + DLC harvest from `configs.app.ini`
-//!     (Goldberg) or from the numbered folders in the game dir.
+//!   * `[VersionProxy]` auto-enables `LoadDLLsEarly=true` whenever a plugin is
+//!     deployed so plugin hooks land before the engine initializes its backend;
+//!   * `UnlockAll=true` by default + DLC harvest from `configs.app.ini`
+//!     (Goldberg) or numbered folders, with manual `[DLC]` entries merged on top.
 
 use crate::external_tools::fs::walk_files;
+use crate::online::deploy::required_plugins;
 use crate::online::types::{
     CoherenceOptions, DetectionReport, OnlineEnableRequest, PhotonFlavor, PlayfabOptions,
 };
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Runtime key of the shared community coherence project (patch.bat):
@@ -43,6 +45,14 @@ pub fn build_ini(
     );
     push_line(
         &mut out,
+        &format!("ForceOwnership={}", bool_str(request.force_ownership)),
+    );
+    push_line(
+        &mut out,
+        &format!("PassthroughTicket={}", bool_str(request.passthrough_ticket)),
+    );
+    push_line(
+        &mut out,
         &format!("EmulateTicket={}", bool_str(request.emulate_ticket)),
     );
     push_line(
@@ -65,13 +75,27 @@ pub fn build_ini(
         &mut out,
         &format!("GetStubbedLol={}", bool_str(request.get_stubbed_lol)),
     );
+    push_line(
+        &mut out,
+        &format!(
+            "InventoryAutoGrant={}",
+            bool_str(request.inventory_auto_grant)
+        ),
+    );
+    push_line(
+        &mut out,
+        &format!("RealAppIdEnv={}", bool_str(request.real_app_id_env)),
+    );
+    push_line(
+        &mut out,
+        &format!("LocalSaves={}", bool_str(request.local_saves)),
+    );
     let client = normalize_client(&request.client);
     if !client.is_empty() {
-        push_line(&mut out, &format!("Client={client}"));
+        push_line(&mut out, &format!("Client={}", single_line(&client)));
     }
 
-    // [DLC] — UnlockAll (UI toggle) + harvested entries for games
-    // that ENUMERATE DLC via GetDLCCount/BGetDLCDataByIndex.
+    // [DLC] — UnlockAll (UI toggle) + harvested entries + manual overrides.
     push_line(&mut out, "");
     push_line(&mut out, "[DLC]");
     push_line(
@@ -91,38 +115,90 @@ pub fn build_ini(
         &mut out,
         &format!("UnlockAll={}", bool_str(request.unlock_all_dlc)),
     );
-    for (id, name) in dlc_entries {
-        push_line(&mut out, &format!("{id}={name}"));
+    for (id, name) in merge_dlc_entries(dlc_entries, &request.manual_dlc) {
+        push_line(&mut out, &format!("{id}={}", single_line(&name)));
+    }
+
+    // [VersionProxy] — early-load proxy config (version.dll / winmm.dll).
+    let any_plugin = !required_plugins(detection, request).is_empty();
+    let load_early = request.load_dlls_early.unwrap_or(any_plugin);
+    let sdr_safe = request.sdr;
+    if load_early || sdr_safe || !request.require_steam {
+        push_line(&mut out, "");
+        push_line(&mut out, "[VersionProxy]");
+        if load_early {
+            push_line(&mut out, "LoadDLLsEarly=true");
+        }
+        if sdr_safe {
+            push_line(&mut out, "SdrSafe=true");
+        }
+        if !request.require_steam {
+            push_line(&mut out, "RequireSteam=false");
+        }
     }
 
     // Photon — only when the plugin was requested (deploy_photon).
-    // Realtime or Fusion (never both — patch.bat picks the flavor).
     if request.deploy_photon {
         match detection.backends.photon {
             PhotonFlavor::None => {}
             PhotonFlavor::Fusion => {
                 push_line(&mut out, "");
                 push_line(&mut out, "[Fusion]");
-                push_line(
-                    &mut out,
-                    &format!("PhotonAppIdFusion={}", request.photon.fusion_guid),
-                );
-                push_line(&mut out, "ForcedAuthType=0");
+                if request.photon.keep_game_app {
+                    push_line(&mut out, "KeepGameApp=1");
+                } else {
+                    push_line(
+                        &mut out,
+                        &format!(
+                            "PhotonAppIdFusion={}",
+                            single_line(&request.photon.fusion_guid)
+                        ),
+                    );
+                    if !request.photon.nickname.trim().is_empty() {
+                        push_line(
+                            &mut out,
+                            &format!("Nickname={}", single_line(&request.photon.nickname)),
+                        );
+                    }
+                    push_line(&mut out, "ForcedAuthType=0");
+                }
+                if request.photon.verbose_log {
+                    push_line(&mut out, "VerboseLog=1");
+                }
             }
             PhotonFlavor::Realtime => {
                 push_line(&mut out, "");
                 push_line(&mut out, "[Realtime]");
-                push_line(
-                    &mut out,
-                    &format!("PhotonAppIdRealtime={}", request.photon.realtime_guid),
-                );
-                if detection.backends.photon_voice {
+                if request.photon.keep_game_app {
+                    push_line(&mut out, "KeepGameApp=1");
+                } else {
                     push_line(
                         &mut out,
-                        &format!("PhotonAppIdVoice={}", request.photon.voice_guid),
+                        &format!(
+                            "PhotonAppIdRealtime={}",
+                            single_line(&request.photon.realtime_guid)
+                        ),
                     );
+                    if detection.backends.photon_voice {
+                        push_line(
+                            &mut out,
+                            &format!(
+                                "PhotonAppIdVoice={}",
+                                single_line(&request.photon.voice_guid)
+                            ),
+                        );
+                    }
+                    if !request.photon.nickname.trim().is_empty() {
+                        push_line(
+                            &mut out,
+                            &format!("Nickname={}", single_line(&request.photon.nickname)),
+                        );
+                    }
+                    push_line(&mut out, "ForcedAuthType=0");
                 }
-                push_line(&mut out, "ForcedAuthType=0");
+                if request.photon.verbose_log {
+                    push_line(&mut out, "VerboseLog=1");
+                }
             }
         }
     }
@@ -131,18 +207,48 @@ pub fn build_ini(
     if detection.backends.eos && request.deploy_eos_custom {
         push_line(&mut out, "");
         push_line(&mut out, "[EOS]");
-        push_line(&mut out, &format!("ProductId={}", request.eos.product_id));
-        push_line(&mut out, &format!("SandboxId={}", request.eos.sandbox_id));
-        push_line(
-            &mut out,
-            &format!("DeploymentId={}", request.eos.deployment_id),
-        );
-        push_line(&mut out, &format!("ClientId={}", request.eos.client_id));
-        push_line(
-            &mut out,
-            &format!("ClientSecret={}", request.eos.client_secret),
-        );
-        push_line(&mut out, "DisplayName=Player");
+        if request.eos.keep_game_app {
+            push_line(&mut out, "KeepGameApp=1");
+        } else {
+            push_line(
+                &mut out,
+                &format!("ProductId={}", single_line(&request.eos.product_id)),
+            );
+            push_line(
+                &mut out,
+                &format!("SandboxId={}", single_line(&request.eos.sandbox_id)),
+            );
+            push_line(
+                &mut out,
+                &format!("DeploymentId={}", single_line(&request.eos.deployment_id)),
+            );
+            push_line(
+                &mut out,
+                &format!("ClientId={}", single_line(&request.eos.client_id)),
+            );
+            push_line(
+                &mut out,
+                &format!("ClientSecret={}", single_line(&request.eos.client_secret)),
+            );
+        }
+        if request.eos.no_presence {
+            push_line(&mut out, "NoPresence=1");
+        }
+        if request.eos.anon_auth {
+            push_line(&mut out, "AnonAuth=1");
+        }
+        if request.eos.steam_accounts {
+            push_line(&mut out, "SteamAccounts=1");
+        }
+        if request.eos.verbose_log {
+            push_line(&mut out, "VerboseLog=1");
+        }
+        if !request.eos.display_name.trim().is_empty() {
+            push_line(
+                &mut out,
+                &format!("DisplayName={}", single_line(&request.eos.display_name)),
+            );
+        }
     }
 
     // coherence — ForceGuestLogin + runtime key (own or SHARED).
@@ -151,21 +257,77 @@ pub fn build_ini(
         push_line(&mut out, "[Coherence]");
         push_line(&mut out, "ForceGuestLogin=true");
         let key = coherence_key(&request.coherence);
-        push_line(&mut out, &format!("RuntimeKey={key}"));
+        push_line(&mut out, &format!("RuntimeKey={}", single_line(&key)));
+        if !request.coherence.project_id.trim().is_empty() {
+            push_line(
+                &mut out,
+                &format!("ProjectId={}", single_line(&request.coherence.project_id)),
+            );
+        }
         push_line(&mut out, "LocalMode=false");
+        if request.coherence.launch_replication_server {
+            push_line(&mut out, "LaunchReplicationServer=true");
+        }
     }
 
     // PlayFab.
     if detection.backends.playfab {
         push_line(&mut out, "");
         push_line(&mut out, "[PlayFab]");
-        push_line(
-            &mut out,
-            &format!("TitleId={}", playfab_title(&request.playfab)),
-        );
+        if request.playfab.keep_game_title {
+            push_line(&mut out, "KeepGameTitle=1");
+        }
+        let title = playfab_title(&request.playfab);
+        if !title.trim().is_empty() || !request.playfab.keep_game_title {
+            push_line(&mut out, &format!("TitleId={}", single_line(&title)));
+        }
+        if request.playfab.verbose_log {
+            push_line(&mut out, "VerboseLog=1");
+        }
     }
 
     out
+}
+
+/// Parses manual `[DLC]` text (`appid=name` per line; name optional -> `DLC <id>`)
+/// and merges it on top of harvested entries so manual values win on conflict.
+pub fn merge_dlc_entries(harvested: &[DlcEntry], manual_dlc: &str) -> Vec<DlcEntry> {
+    let mut merged: BTreeMap<u32, String> = BTreeMap::new();
+    for (id, name) in harvested {
+        if let Ok(parsed) = id.trim().parse::<u32>() {
+            if parsed > 0 {
+                merged.insert(parsed, name.clone());
+            }
+        }
+    }
+    for raw in manual_dlc.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        let (id_part, name_part) = match line.split_once('=') {
+            Some((id, name)) => (id.trim(), name.trim()),
+            None => (line, ""),
+        };
+        if let Ok(parsed) = id_part.parse::<u32>() {
+            if parsed > 0 {
+                let name = if name_part.is_empty() {
+                    format!("DLC {parsed}")
+                } else {
+                    name_part.to_string()
+                };
+                merged.insert(parsed, name);
+            }
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(id, name)| (id.to_string(), name))
+        .collect()
+}
+
+fn single_line(value: &str) -> String {
+    value.replace(['\r', '\n'], "").trim().to_string()
 }
 
 /// Final coherence runtime key: the user's own key, or the shared community

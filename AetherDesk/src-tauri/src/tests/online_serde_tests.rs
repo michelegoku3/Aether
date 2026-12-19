@@ -132,7 +132,18 @@ fn enable_request_deserializes_from_camel_case() {
     assert!(!request.get_stubbed_lol);
     assert!(request.client.is_empty());
     assert!(request.deploy_overlay_proxy);
+    assert!(request.local_saves);
+    assert!(request.force_ownership);
+    assert!(!request.passthrough_ticket);
+    assert!(!request.inventory_auto_grant);
+    assert!(!request.real_app_id_env);
+    assert!(request.require_steam);
+    assert_eq!(request.load_dlls_early, None);
+    assert!(request.manual_dlc.is_empty());
     assert!(!request.playfab.use_shared);
+    assert!(!request.playfab.keep_game_title);
+    assert!(!request.photon.keep_game_app);
+    assert!(!request.eos.keep_game_app);
     assert_eq!(request.og_app_id, 1144200);
     assert_eq!(request.spoof_app_id, 480);
     assert!(request.verbose_log);

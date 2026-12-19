@@ -138,18 +138,28 @@ pub struct DetectionReport {
 // Configuration options (UI payload → enable_online)
 // ---------------------------------------------------------------------------
 
-/// Photon options: the user's Photon app GUIDs. Empty = unconfigured
-/// (the plugin stays deployed but inert until the ini has the GUIDs).
+/// Photon options: custom app GUIDs or `keep_game_app` (anonymous auth on
+/// the game's own Photon app).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotonOptions {
     pub realtime_guid: String,
     pub voice_guid: String,
     pub fusion_guid: String,
+    /// Anonymous auth on the game's own Photon app (overrides custom GUIDs).
+    #[serde(default)]
+    pub keep_game_app: bool,
+    /// Optional Photon nickname override (empty = Steam persona name).
+    #[serde(default)]
+    pub nickname: String,
+    /// Detailed Photon plugin logging (`VerboseLog=1`).
+    #[serde(default)]
+    pub verbose_log: bool,
 }
 
-/// Credentials of an Epic app (dev.epicgames.com) for EOS_custom.
-/// Empty = plugin not deployed (like patch.bat: "detected but not configured").
+/// EOS_custom options. Release builds ship baked-in default Epic credentials,
+/// so all five credential fields are optional; `keep_game_app` keeps the game's
+/// own Epic app with Device ID login.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EosOptions {
@@ -158,9 +168,28 @@ pub struct EosOptions {
     pub deployment_id: String,
     pub client_id: String,
     pub client_secret: String,
+    /// Device ID login on the game's own Epic app (ignores custom credentials).
+    #[serde(default)]
+    pub keep_game_app: bool,
+    /// Non-presence lobbies + integrated-platform off (`NoPresence=1`).
+    #[serde(default)]
+    pub no_presence: bool,
+    /// Anonymous/DeviceId auth (`AnonAuth=1`).
+    #[serde(default)]
+    pub anon_auth: bool,
+    /// Steam account auth passthrough (`SteamAccounts=1`).
+    #[serde(default)]
+    pub steam_accounts: bool,
+    /// Detailed EOS plugin logging (`VerboseLog=1`).
+    #[serde(default)]
+    pub verbose_log: bool,
+    /// Optional display name override (empty = Steam persona name).
+    #[serde(default)]
+    pub display_name: String,
 }
 
-/// The user's PlayFab TitleId. Empty = deployed but inert plugin.
+/// PlayFab options: custom TitleId, community SHARED TitleId, or
+/// `keep_game_title` (anonymous login on the game's own PlayFab title).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayfabOptions {
@@ -168,6 +197,12 @@ pub struct PlayfabOptions {
     /// Shared community TitleId (`1D861F`), same pattern as coherence SHARED.
     #[serde(default)]
     pub use_shared: bool,
+    /// Anonymous login on the game's own PlayFab title (`KeepGameTitle=1`).
+    #[serde(default)]
+    pub keep_game_title: bool,
+    /// Detailed PlayFab plugin logging (`VerboseLog=1`).
+    #[serde(default)]
+    pub verbose_log: bool,
 }
 
 /// Coherence runtime key: your own (project with uploaded schema) or
@@ -177,6 +212,12 @@ pub struct PlayfabOptions {
 pub struct CoherenceOptions {
     pub runtime_key: String,
     pub use_shared: bool,
+    /// Optional coherence ProjectId (`ProjectId=...`).
+    #[serde(default)]
+    pub project_id: String,
+    /// Launch local replication server (`LaunchReplicationServer=true`).
+    #[serde(default)]
+    pub launch_replication_server: bool,
 }
 
 /// Full online activation request (from the UI panel).
@@ -189,11 +230,17 @@ pub struct OnlineEnableRequest {
     pub spoof_app_id: u32,
     /// [Settings] VerboseLog: detailed UCO2 logs (default false).
     pub verbose_log: bool,
+    /// [Settings] ForceOwnership: report the game as owned (default true).
+    #[serde(default = "default_true")]
+    pub force_ownership: bool,
+    /// [Settings] PassthroughTicket: forward Steam auth tickets unmodified.
+    #[serde(default)]
+    pub passthrough_ticket: bool,
     /// [Settings] EmulateTicket: ticket emulation with ogAppId.
     pub emulate_ticket: bool,
     /// [Settings] WarnOverlayDisabled: warning when the overlay is disabled.
     pub warn_overlay_disabled: bool,
-    /// [Settings] SDR: Steam Datagram Relay context for games using it.
+    /// [Settings] SDR: Steam Datagram Relay context (deprecated in UCO2).
     pub sdr: bool,
     /// [Settings] LoadOverlay. Default true (UCO2 loads GameOverlayRenderer).
     #[serde(default = "default_true")]
@@ -204,11 +251,30 @@ pub struct OnlineEnableRequest {
     /// [Settings] GetStubbedLol: runtime SteamStub patch.
     #[serde(default)]
     pub get_stubbed_lol: bool,
+    /// [Settings] InventoryAutoGrant: auto-grant Steam inventory items.
+    #[serde(default)]
+    pub inventory_auto_grant: bool,
+    /// [Settings] RealAppIdEnv: expose real AppId in SteamAppId env var.
+    #[serde(default)]
+    pub real_app_id_env: bool,
+    /// [Settings] LocalSaves: isolate ISteamRemoteStorage into `<game>\uco_cloud\`.
+    #[serde(default = "default_true")]
+    pub local_saves: bool,
     /// [Settings] Client: SteamClient() pin for old SDKs (e.g. "017"). Empty = unset.
     #[serde(default)]
     pub client: String,
     /// [DLC] UnlockAll: unlocks every DLC (default true in the UI).
     pub unlock_all_dlc: bool,
+    /// Manual [DLC] lines (`appid=name` per line), merged on top of harvested DLC.
+    #[serde(default)]
+    pub manual_dlc: String,
+    /// [VersionProxy] LoadDLLsEarly override: `None` = auto (`true` when any
+    /// plugin is deployed), `Some(bool)` = forced on/off.
+    #[serde(default)]
+    pub load_dlls_early: Option<bool>,
+    /// [VersionProxy] RequireSteam: abort launch if Steam is not running (default true).
+    #[serde(default = "default_true")]
+    pub require_steam: bool,
     /// Photon plugin deploy (UI toggle, default off like EOS).
     pub deploy_photon: bool,
     pub photon: PhotonOptions,
@@ -217,7 +283,7 @@ pub struct OnlineEnableRequest {
     pub coherence: CoherenceOptions,
     /// EOS_custom deploy (default: true when EOS detected).
     pub deploy_eos_custom: bool,
-    /// Early overlay proxy deploy (version.dll / XINPUT1_3.dll).
+    /// Early overlay proxy deploy (`version.dll` / `winmm.dll`).
     #[serde(default = "default_true")]
     pub deploy_overlay_proxy: bool,
 }
@@ -232,14 +298,22 @@ impl Default for OnlineEnableRequest {
             og_app_id: 0,
             spoof_app_id: 480,
             verbose_log: false,
+            force_ownership: true,
+            passthrough_ticket: false,
             emulate_ticket: false,
             warn_overlay_disabled: false,
             sdr: false,
             load_overlay: true,
             log_overlay: false,
             get_stubbed_lol: false,
+            inventory_auto_grant: false,
+            real_app_id_env: false,
+            local_saves: true,
             client: String::new(),
             unlock_all_dlc: true,
+            manual_dlc: String::new(),
+            load_dlls_early: None,
+            require_steam: true,
             deploy_photon: false,
             photon: PhotonOptions::default(),
             eos: EosOptions::default(),

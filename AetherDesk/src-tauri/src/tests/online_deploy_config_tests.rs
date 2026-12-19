@@ -70,10 +70,11 @@ fn base_request() -> OnlineEnableRequest {
             realtime_guid: "rt-guid".to_string(),
             voice_guid: "vo-guid".to_string(),
             fusion_guid: String::new(),
+            ..PhotonOptions::default()
         },
         playfab: PlayfabOptions {
             title_id: "TITLEID".to_string(),
-            use_shared: false,
+            ..PlayfabOptions::default()
         },
         ..OnlineEnableRequest::default()
     }
@@ -105,12 +106,17 @@ AppId=480\r\n\
 ogAppId=1144200\r\n\
 PluginsFolder=plugins\r\n\
 VerboseLog=false\r\n\
+ForceOwnership=true\r\n\
+PassthroughTicket=false\r\n\
 EmulateTicket=false\r\n\
 WarnOverlayDisabled=false\r\n\
 SDR=false\r\n\
 LoadOverlay=true\r\n\
 LogOverlay=false\r\n\
 GetStubbedLol=false\r\n\
+InventoryAutoGrant=false\r\n\
+RealAppIdEnv=false\r\n\
+LocalSaves=true\r\n\
 \r\n\
 [DLC]\r\n\
 ; UnlockAll answers any \"do I own this DLC?\" check, for any id, so DLC\r\n\
@@ -120,6 +126,9 @@ GetStubbedLol=false\r\n\
 UnlockAll=true\r\n\
 211=Half-Life 2: Deathmatch\r\n\
 212=Half-Life 2: Lost Coast\r\n\
+\r\n\
+[VersionProxy]\r\n\
+LoadDLLsEarly=true\r\n\
 \r\n\
 [Realtime]\r\n\
 PhotonAppIdRealtime=rt-guid\r\n\
@@ -253,6 +262,78 @@ fn ini_photon_section_requires_deploy_photon() {
     request.deploy_photon = true;
     let ini = build_ini(&detection, &request, &[]);
     assert!(ini.contains("[Realtime]\r\nPhotonAppIdRealtime=rt-guid"));
+}
+
+#[test]
+fn ini_version_proxy_auto_load_early_sdr_safe_and_require_steam() {
+    // Steam-only game: no plugins -> no [VersionProxy] by default.
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "SGame.exe", b"MZ");
+    write(tmp.path(), "SGame_Data/Managed/Assembly-CSharp.dll", b"asm");
+    let detection = GameInspector::inspect(tmp.path()).unwrap();
+    let req = OnlineEnableRequest::default();
+    let ini = build_ini(&detection, &req, &[]);
+    assert!(!ini.contains("[VersionProxy]"));
+
+    // Forcing SDR + RequireSteam=false writes [VersionProxy] with both.
+    let mut req2 = OnlineEnableRequest::default();
+    req2.sdr = true;
+    req2.require_steam = false;
+    let ini2 = build_ini(&detection, &req2, &[]);
+    assert!(ini2.contains("[VersionProxy]\r\nSdrSafe=true\r\nRequireSteam=false\r\n"));
+
+    // Explicit load_dlls_early=Some(false) overrides auto on plugin games.
+    let tmp_pf = tempfile::tempdir().unwrap();
+    write(tmp_pf.path(), "PGame.exe", b"MZ");
+    write(tmp_pf.path(), "PGame_Data/Managed/PlayFabAllSDK.dll", b"pf");
+    let det_pf = GameInspector::inspect(tmp_pf.path()).unwrap();
+    let mut req3 = OnlineEnableRequest::default();
+    req3.load_dlls_early = Some(false);
+    let ini3 = build_ini(&det_pf, &req3, &[]);
+    assert!(!ini3.contains("LoadDLLsEarly=true"));
+}
+
+#[test]
+fn ini_eos_photon_playfab_coherence_v120_options_and_manual_dlc() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "All.exe", b"MZ");
+    write(tmp.path(), "All_Data/Managed/PhotonRealtime.dll", b"ph");
+    write(tmp.path(), "All_Data/Managed/PlayFabAllSDK.dll", b"pf");
+    write(tmp.path(), "All_Data/Managed/Coherence.Toolkit.dll", b"coh");
+    write(tmp.path(), "EOSSDK-Win64-Shipping.dll", b"eos");
+
+    let det = GameInspector::inspect(tmp.path()).unwrap();
+    let mut req = OnlineEnableRequest::default();
+    req.deploy_photon = true;
+    req.photon.keep_game_app = true;
+    req.photon.verbose_log = true;
+    req.deploy_eos_custom = true;
+    req.eos.keep_game_app = true;
+    req.eos.no_presence = true;
+    req.eos.anon_auth = true;
+    req.eos.steam_accounts = true;
+    req.eos.verbose_log = true;
+    req.eos.display_name = "Alice".to_string();
+    req.playfab.keep_game_title = true;
+    req.playfab.verbose_log = true;
+    req.coherence.project_id = "proj-42".to_string();
+    req.coherence.launch_replication_server = true;
+    req.manual_dlc = "211=Custom Override\n; comment\n888\n999=Bonus Pack".to_string();
+
+    let harvested = vec![("211".to_string(), "Old Name".to_string())];
+    let ini = build_ini(&det, &req, &harvested);
+
+    assert!(ini.contains("211=Custom Override\r\n888=DLC 888\r\n999=Bonus Pack\r\n"));
+    assert!(ini.contains("[Realtime]\r\nKeepGameApp=1\r\nVerboseLog=1\r\n"));
+    assert!(!ini.contains("PhotonAppIdRealtime="));
+    assert!(ini.contains(
+        "[EOS]\r\nKeepGameApp=1\r\nNoPresence=1\r\nAnonAuth=1\r\nSteamAccounts=1\r\nVerboseLog=1\r\nDisplayName=Alice\r\n"
+    ));
+    assert!(!ini.contains("ProductId="));
+    assert!(ini.contains("[PlayFab]\r\nKeepGameTitle=1\r\nVerboseLog=1\r\n"));
+    assert!(!ini.contains("TitleId="));
+    assert!(ini.contains("ProjectId=proj-42\r\n"));
+    assert!(ini.contains("LaunchReplicationServer=true\r\n"));
 }
 
 #[test]
