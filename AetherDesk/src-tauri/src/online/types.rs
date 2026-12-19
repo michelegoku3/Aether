@@ -110,9 +110,18 @@ pub struct DetectionReport {
     /// Where the UCOnline2 DLL will be installed (where the game already keeps
     /// its `steam_api(64).dll`, falling back to engine conventions).
     pub steam_api_dir: Option<PathBuf>,
+    /// Every `steam_api(64).dll` copy found for the detected architecture, with
+    /// the primary copy (inside `steam_api_dir`) first. Games that ship both a
+    /// root copy and a `<Data>/Plugins/x86_64/` copy need all copies replaced.
+    #[serde(default)]
+    pub steam_api_paths: Vec<PathBuf>,
     /// Where `union-crax.ini` goes: the running exe's directory (for Unreal
     /// NOT the game root — an ini there would be ignored).
     pub ini_dir: PathBuf,
+    /// Planned early overlay proxy filename (`version.dll` or `winmm.dll`),
+    /// or `None` when the proxy is unsupported or denylisted for this game.
+    #[serde(default)]
+    pub overlay_proxy_name: Option<String>,
     pub backends: BackendReport,
     pub conflicts: Vec<Conflict>,
     /// True when Steamless already processed a game executable (Steamless

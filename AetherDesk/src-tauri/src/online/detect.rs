@@ -25,10 +25,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// File name of the early overlay proxy by engine (x64 only).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayTarget {
     pub file_name: &'static str,
     pub path: PathBuf,
+    /// True when the proxy name is confirmed by engine rules (Unity/Unreal) or
+    /// the executable's PE import table; false when Generic fell back to
+    /// `version.dll` because imports were hidden or packed.
+    pub inferred: bool,
 }
 
 /// Why the game inspection failed.
@@ -60,12 +64,13 @@ const EOS_DLL_SHIPPING: &str = "EOSSDK-Win64-Shipping.dll";
 const EOS_DLL: &str = "EOSSDK.dll";
 
 /// Generic proxy DLLs that a fix may hide behind (only when small).
-/// `version.dll` and `XINPUT1_3.dll` are NOT here: they are the UCO2 overlay
-/// proxy names and the deployer owns them, not the quarantine.
+/// `version.dll`, `winmm.dll`, and legacy `XINPUT1_3.dll` are NOT here:
+/// `version.dll`/`winmm.dll` are UCO2 overlay proxy names and the deployer
+/// manages them (while OFME-paired `winmm.dll` is caught by `foreign::scan`).
 const PROXY_DLLS: &[&str] = &["dxgi.dll", "dsound.dll", "winhttp.dll"];
 
-/// Names reserved for the early overlay proxy (never treated as conflicts).
-const OVERLAY_PROXY_NAMES: &[&str] = &["version.dll", "xinput1_3.dll"];
+/// Names reserved for the early overlay proxy (never treated as generic ProxyDll conflicts).
+const OVERLAY_PROXY_NAMES: &[&str] = &["version.dll", "winmm.dll", "xinput1_3.dll"];
 
 /// ANSI strings in IL2CPP metadata / in Unreal exes.
 const STR_FUSION: &[u8] = b"NetworkRunner";
@@ -73,6 +78,7 @@ const STR_LOAD_BALANCING: &[u8] = b"LoadBalancingClient";
 const STR_PHOTON_NETWORK: &[u8] = b"PhotonNetwork";
 const STR_PHOTON_VOICE: &[u8] = b"PhotonVoice";
 const STR_PLAYFAB_SETTINGS: &[u8] = b"PlayFabSettings";
+const STR_PLAYFAB_CLIENT_API: &[u8] = b"PlayFabClientAPI";
 const STR_COHERENCE_BRIDGE: &[u8] = b"CoherenceBridge";
 const STR_EOS_SUBSYSTEM: &[u8] = b"OnlineSubsystemEOS";
 const STR_PLAYFAB_SUBSYSTEM: &[u8] = b"OnlineSubsystemPlayFab";
@@ -162,6 +168,7 @@ impl GameInspector {
             // Unity convention fallback: <Data>\Plugins\x86_64\
             Some(data_dir.join("Plugins").join("x86_64")),
         );
+        let steam_api_paths = Self::steam_api_paths_for(root, arch, steam_api_dir.as_deref());
 
         let mut backends = Self::detect_backends_unity(data_dir);
         Self::merge_common_backends(&mut backends, root, steam_api_dir.as_deref());
@@ -182,20 +189,26 @@ impl GameInspector {
         let game_exe = Self::pick_game_exe(&ini_dir, &game_name);
         let steamstub_detected = game_exe.as_deref().map(detect_steamstub).unwrap_or(false);
 
-        DetectionReport {
+        let mut report = DetectionReport {
             game_root: root.to_path_buf(),
             engine: Engine::Unity,
             arch,
             game_exe,
             unity_data_dir: Some(data_dir.to_path_buf()),
             steam_api_dir,
+            steam_api_paths,
             ini_dir,
+            overlay_proxy_name: None,
             backends,
             conflicts,
             steamless_applied,
             steamstub_detected,
             warnings,
-        }
+        };
+        report.overlay_proxy_name = overlay_target(&report)
+            .ok()
+            .map(|t| t.file_name.to_string());
+        report
     }
 
     fn report_for_unreal(root: &Path, shipping_exe: &Path) -> DetectionReport {
@@ -206,15 +219,20 @@ impl GameInspector {
             .unwrap_or_else(|| root.to_path_buf());
         // Unreal-convention fallback: the Shipping exe's dir.
         let steam_api_dir = Self::steam_api_dir_for(root, Some(exe_dir.clone()));
+        let steam_api_paths = Self::steam_api_paths_for(root, arch, steam_api_dir.as_deref());
 
         let mut backends = BackendReport::default();
         // ANSI strings of the online modules in the exe (URL literals are
-        // UTF-16 and never match — same note as patch.bat).
+        // UTF-16 and never match). Unreal monoliths may compile in the
+        // marketplace PlayFab SDK without OnlineSubsystemPlayFab.
         if let Ok(scan) = read_for_scan(shipping_exe) {
             if contains_bytes(&scan, STR_EOS_SUBSYSTEM) {
                 backends.eos = true;
             }
-            if contains_bytes(&scan, STR_PLAYFAB_SUBSYSTEM) {
+            if contains_bytes(&scan, STR_PLAYFAB_SUBSYSTEM)
+                || contains_bytes(&scan, STR_PLAYFAB_CLIENT_API)
+                || contains_bytes(&scan, STR_PLAYFAB_SETTINGS)
+            {
                 backends.playfab = true;
             }
             if contains_bytes(&scan, STR_PHOTON_UNITY_NETWORKING) {
@@ -228,24 +246,31 @@ impl GameInspector {
         let steamless_applied = has_steamless_markers(root);
         let steamstub_detected = detect_steamstub(shipping_exe);
 
-        DetectionReport {
+        let mut report = DetectionReport {
             game_root: root.to_path_buf(),
             engine: Engine::Unreal,
             arch,
             game_exe: Some(shipping_exe.to_path_buf()),
             unity_data_dir: None,
             steam_api_dir,
+            steam_api_paths,
             ini_dir: exe_dir,
+            overlay_proxy_name: None,
             backends,
             conflicts,
             steamless_applied,
             steamstub_detected,
             warnings,
-        }
+        };
+        report.overlay_proxy_name = overlay_target(&report)
+            .ok()
+            .map(|t| t.file_name.to_string());
+        report
     }
 
     fn report_for_generic(root: &Path, steam_api_dir: &Path) -> DetectionReport {
         let arch = Self::arch_for(root);
+        let steam_api_paths = Self::steam_api_paths_for(root, arch, Some(steam_api_dir));
         let mut backends = BackendReport::default();
         Self::merge_common_backends(&mut backends, root, Some(steam_api_dir));
 
@@ -260,20 +285,26 @@ impl GameInspector {
         let game_exe = Self::pick_game_exe(steam_api_dir, game_name);
         let steamstub_detected = game_exe.as_deref().map(detect_steamstub).unwrap_or(false);
 
-        DetectionReport {
+        let mut report = DetectionReport {
             game_root: root.to_path_buf(),
             engine: Engine::Generic,
             arch,
             game_exe,
             unity_data_dir: None,
             steam_api_dir: Some(steam_api_dir.to_path_buf()),
+            steam_api_paths,
             ini_dir: steam_api_dir.to_path_buf(),
+            overlay_proxy_name: None,
             backends,
             conflicts,
             steamless_applied,
             steamstub_detected,
             warnings,
-        }
+        };
+        report.overlay_proxy_name = overlay_target(&report)
+            .ok()
+            .map(|t| t.file_name.to_string());
+        report
     }
 
     // ------------------------------------------------------------------
@@ -302,6 +333,38 @@ impl GameInspector {
             return Some(first.clone());
         }
         convention_fallback
+    }
+
+    /// Every `steam_api(64).dll` copy in the game tree for `arch`, deduplicated
+    /// with the primary `steam_api_dir` copy placed first. Falls back to the
+    /// convention target path when no copy exists on disk yet.
+    fn steam_api_paths_for(
+        root: &Path,
+        arch: GameArch,
+        primary_dir: Option<&Path>,
+    ) -> Vec<PathBuf> {
+        let dll_name = arch.steam_api_file_name();
+        let dirs = match arch {
+            GameArch::X64 => Self::steam_api64_dirs(root),
+            GameArch::X86 => Self::steam_api32_dirs(root),
+        };
+        let mut paths = Vec::new();
+        let push_unique = |list: &mut Vec<PathBuf>, candidate: PathBuf| {
+            let key = candidate.to_string_lossy().to_ascii_lowercase();
+            if !list
+                .iter()
+                .any(|existing| existing.to_string_lossy().to_ascii_lowercase() == key)
+            {
+                list.push(candidate);
+            }
+        };
+        if let Some(dir) = primary_dir {
+            push_unique(&mut paths, dir.join(dll_name));
+        }
+        for dir in dirs {
+            push_unique(&mut paths, dir.join(dll_name));
+        }
+        paths
     }
 
     // ------------------------------------------------------------------
@@ -408,7 +471,14 @@ impl GameInspector {
 
         // winmm next to steam_api is a competing loader to quarantine at
         // deploy, even with no OFME sibling (which alone is not OFME).
+        // Skip standalone winmm.dll when union-crax.ini is already in the same
+        // directory (UCO2 deploys winmm.dll as its own overlay proxy; OFME
+        // packs with winmm.dll + OFME sibling were already flagged above).
+        let has_local_uco2_ini = dir.join("union-crax.ini").is_file();
         for name in ["winmm.dll", "winmm.ini", "winmm.txt"] {
+            if name == "winmm.dll" && has_local_uco2_ini {
+                continue;
+            }
             let path = dir.join(name);
             if path.is_file()
                 && !conflicts
@@ -666,10 +736,107 @@ fn looks_like_phasmophobia(detection: &DetectionReport) -> bool {
             .unwrap_or(false)
 }
 
+/// Reads the DLL names statically imported by a Windows PE executable.
+///
+/// Best-effort: packed or malformed executables return an empty list, which
+/// callers treat as "unknown" rather than "imports nothing".
+pub fn read_pe_imports(exe_path: &Path) -> Vec<String> {
+    let Ok(data) = fs::read(exe_path) else {
+        return Vec::new();
+    };
+    parse_pe_imports(&data)
+}
+
+fn parse_pe_imports(data: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    let read_u16 = |off: usize| -> Option<u16> {
+        let bytes: [u8; 2] = data.get(off..off + 2)?.try_into().ok()?;
+        Some(u16::from_le_bytes(bytes))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes))
+    };
+
+    let Some(pe_off_u32) = read_u32(0x3C) else {
+        return names;
+    };
+    let pe = pe_off_u32 as usize;
+    if pe == 0 || read_u32(pe) != Some(0x0000_4550) {
+        return names;
+    }
+    let opt = pe + 24;
+    let Some(magic) = read_u16(opt) else {
+        return names;
+    };
+    let data_dirs = match magic {
+        0x020B => opt + 112, // PE32+
+        0x010B => opt + 96,  // PE32
+        _ => return names,
+    };
+    let Some(import_rva) = read_u32(data_dirs + 8) else {
+        return names;
+    };
+    if import_rva == 0 {
+        return names;
+    }
+    let Some(section_count) = read_u16(pe + 6) else {
+        return names;
+    };
+    let Some(opt_size) = read_u16(pe + 20) else {
+        return names;
+    };
+    let sections = opt + opt_size as usize;
+
+    let rva_to_offset = |rva: u32| -> Option<usize> {
+        for i in 0..section_count as usize {
+            let s = sections.checked_add(i.checked_mul(40)?)?;
+            let vsize = read_u32(s + 8)?;
+            let va = read_u32(s + 12)?;
+            let rsize = read_u32(s + 16)?;
+            let raw = read_u32(s + 20)?;
+            let span = vsize.max(rsize);
+            if rva >= va && rva < va.saturating_add(span) {
+                return (rva - va).checked_add(raw).map(|v| v as usize);
+            }
+        }
+        None
+    };
+
+    let Some(mut desc) = rva_to_offset(import_rva) else {
+        return names;
+    };
+    // IMAGE_IMPORT_DESCRIPTOR is 20 bytes; list ends with an all-zero entry.
+    for _ in 0..4096 {
+        let Some(first_thunk) = read_u32(desc) else {
+            break;
+        };
+        let Some(name_rva) = read_u32(desc + 12) else {
+            break;
+        };
+        if name_rva == 0 && first_thunk == 0 {
+            break;
+        }
+        if let Some(name_off) = rva_to_offset(name_rva) {
+            if let Some(slice) = data.get(name_off..) {
+                if let Some(end) = slice.iter().position(|&b| b == 0) {
+                    if end > 0 {
+                        names.push(String::from_utf8_lossy(&slice[..end]).into_owned());
+                    }
+                }
+            }
+        }
+        desc += 20;
+    }
+    names
+}
+
 /// Early overlay proxy destination, or the reason for skipping.
 ///
-/// Unity → `version.dll` next to the exe; Unreal → `XINPUT1_3.dll` next to
-/// the Shipping exe. x64 only. Phasmophobia is denylisted (it inventories files).
+/// Unity → `version.dll` next to the exe; Unreal → `winmm.dll` next to
+/// the Shipping exe; Generic → inspect PE imports (`winmm.dll` first, then
+/// `version.dll`, falling back to `version.dll` when packed/hidden). x64 only.
+/// Phasmophobia is denylisted (it inventories files).
 pub fn overlay_target(detection: &DetectionReport) -> Result<OverlayTarget, &'static str> {
     if detection.arch != GameArch::X64 {
         return Err("Overlay proxy is x64-only.");
@@ -681,6 +848,7 @@ pub fn overlay_target(detection: &DetectionReport) -> Result<OverlayTarget, &'st
         Engine::Unity => Ok(OverlayTarget {
             file_name: "version.dll",
             path: detection.ini_dir.join("version.dll"),
+            inferred: true,
         }),
         Engine::Unreal => {
             let dir = detection
@@ -689,10 +857,31 @@ pub fn overlay_target(detection: &DetectionReport) -> Result<OverlayTarget, &'st
                 .and_then(|exe| exe.parent())
                 .unwrap_or(&detection.ini_dir);
             Ok(OverlayTarget {
-                file_name: "XINPUT1_3.dll",
-                path: dir.join("XINPUT1_3.dll"),
+                file_name: "winmm.dll",
+                path: dir.join("winmm.dll"),
+                inferred: true,
             })
         }
-        Engine::Generic => Err("No early overlay proxy rule for generic games."),
+        Engine::Generic => {
+            let imports = detection
+                .game_exe
+                .as_deref()
+                .map(read_pe_imports)
+                .unwrap_or_default();
+            let imports_dll =
+                |wanted: &str| imports.iter().any(|name| name.eq_ignore_ascii_case(wanted));
+            let (file_name, inferred) = if imports_dll("winmm.dll") {
+                ("winmm.dll", true)
+            } else if imports_dll("version.dll") {
+                ("version.dll", true)
+            } else {
+                ("version.dll", false)
+            };
+            Ok(OverlayTarget {
+                file_name,
+                path: detection.ini_dir.join(file_name),
+                inferred,
+            })
+        }
     }
 }

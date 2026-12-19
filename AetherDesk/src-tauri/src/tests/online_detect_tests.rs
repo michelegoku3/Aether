@@ -534,3 +534,170 @@ fn overlay_target_skipped_for_phasmophobia() {
     let err = crate::online::detect::overlay_target(&report).unwrap_err();
     assert!(err.contains("Phasmophobia"));
 }
+
+/// Builds a minimal valid PE32+ (64-bit) image whose single `.rdata` section
+/// contains an import directory listing `dll_names`.
+fn minimal_pe64_with_imports(dll_names: &[&str]) -> Vec<u8> {
+    // Layout:
+    // 0x000..0x040: DOS header (e_lfanew = 0x80)
+    // 0x080..0x188: PE signature (4) + COFF header (20) + Optional header PE32+ (240)
+    // 0x188..0x1B0: 1 section header (40 bytes): VA = 0x1000, RawOffset = 0x200, Size = 0x400
+    // 0x200..0x600: .rdata: import descriptors at RVA 0x1000, ASCII names at RVA 0x1100+
+    let mut buf = vec![0u8; 0x600];
+    buf[0] = b'M';
+    buf[1] = b'Z';
+    buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+
+    let pe = 0x80;
+    buf[pe..pe + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes()); // "PE\0\0"
+    buf[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
+    buf[pe + 20..pe + 22].copy_from_slice(&240u16.to_le_bytes()); // SizeOfOptionalHeader = 240
+
+    let opt = pe + 24;
+    buf[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+    let data_dirs = opt + 112;
+    buf[data_dirs + 8..data_dirs + 12].copy_from_slice(&0x1000u32.to_le_bytes()); // Import RVA
+    buf[data_dirs + 12..data_dirs + 16].copy_from_slice(&0x100u32.to_le_bytes()); // Import Size
+
+    let sec = opt + 240;
+    buf[sec..sec + 6].copy_from_slice(b".rdata");
+    buf[sec + 8..sec + 12].copy_from_slice(&0x400u32.to_le_bytes()); // VirtualSize
+    buf[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+    buf[sec + 16..sec + 20].copy_from_slice(&0x400u32.to_le_bytes()); // SizeOfRawData
+    buf[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+
+    let mut desc_off = 0x200;
+    let mut name_off = 0x300;
+    for dll in dll_names {
+        let name_rva = 0x1000u32 + (name_off - 0x200) as u32;
+        buf[desc_off + 12..desc_off + 16].copy_from_slice(&name_rva.to_le_bytes());
+        buf[name_off..name_off + dll.len()].copy_from_slice(dll.as_bytes());
+        buf[name_off + dll.len()] = 0;
+        desc_off += 20;
+        name_off += dll.len() + 1;
+    }
+    buf
+}
+
+#[test]
+fn unreal_overlay_target_is_winmm_dll() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Game/Binaries/Win64/Game-Win64-Shipping.exe",
+        b"MZshipping",
+    );
+    write(
+        tmp.path(),
+        "Engine/Binaries/ThirdParty/Steamworks/Win64/steam_api64.dll",
+        b"dll",
+    );
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    let target = crate::online::detect::overlay_target(&report).expect("Unreal overlay target");
+    assert_eq!(target.file_name, "winmm.dll");
+    assert!(ends_with_components(
+        &target.path,
+        &["Game", "Binaries", "Win64", "winmm.dll"]
+    ));
+}
+
+#[test]
+fn generic_overlay_target_uses_pe_imports_with_version_fallback() {
+    // Imports WINMM.dll -> picks winmm.dll.
+    let tmp_winmm = tempfile::tempdir().unwrap();
+    write(
+        tmp_winmm.path(),
+        "Game.exe",
+        &minimal_pe64_with_imports(&["KERNEL32.dll", "WINMM.dll", "VERSION.dll"]),
+    );
+    write(tmp_winmm.path(), "steam_api64.dll", b"dll");
+    let report = GameInspector::inspect(tmp_winmm.path()).unwrap();
+    let target = crate::online::detect::overlay_target(&report).expect("generic winmm");
+    assert_eq!(target.file_name, "winmm.dll");
+
+    // Imports only version.dll -> picks version.dll.
+    let tmp_ver = tempfile::tempdir().unwrap();
+    write(
+        tmp_ver.path(),
+        "Game.exe",
+        &minimal_pe64_with_imports(&["KERNEL32.dll", "version.dll"]),
+    );
+    write(tmp_ver.path(), "steam_api64.dll", b"dll");
+    let report = GameInspector::inspect(tmp_ver.path()).unwrap();
+    let target = crate::online::detect::overlay_target(&report).expect("generic version");
+    assert_eq!(target.file_name, "version.dll");
+
+    // Packed/non-PE exe -> falls back to version.dll (never errors).
+    let tmp_packed = tempfile::tempdir().unwrap();
+    write(tmp_packed.path(), "Game.exe", b"MZnot-a-real-pe");
+    write(tmp_packed.path(), "steam_api64.dll", b"dll");
+    let report = GameInspector::inspect(tmp_packed.path()).unwrap();
+    let target = crate::online::detect::overlay_target(&report).expect("generic fallback");
+    assert_eq!(target.file_name, "version.dll");
+}
+
+#[test]
+fn uco2_owned_winmm_beside_union_crax_ini_is_not_a_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Game.exe", b"MZ");
+    write(tmp.path(), "steam_api64.dll", b"uco2");
+    write(tmp.path(), "union-crax.ini", b"[Settings]\nAppId=480\n");
+    write(tmp.path(), "winmm.dll", b"uco2-overlay-proxy");
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert!(
+        !report.conflicts.iter().any(|c| matches!(
+            c,
+            Conflict::NamedFixFile(p)
+                if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("winmm.dll"))
+        )),
+        "UCO2's own winmm.dll next to union-crax.ini must not be flagged as a conflict: {:?}",
+        report.conflicts
+    );
+}
+
+#[test]
+fn unreal_playfab_client_api_and_settings_markers_are_detected() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Game/Binaries/Win64/Game-Win64-Shipping.exe",
+        b"header PlayFabClientAPI footer",
+    );
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert!(report.backends.playfab);
+}
+
+#[test]
+fn multi_copy_steam_api64_lists_all_copies_with_primary_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "MyGame.exe", b"MZthis-is-the-main-game");
+    write(tmp.path(), "steam_api64.dll", b"root-copy");
+    write(
+        tmp.path(),
+        "MyGame_Data/Managed/Assembly-CSharp.dll",
+        b"asm",
+    );
+    write(
+        tmp.path(),
+        "MyGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"plugins-copy",
+    );
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert_eq!(report.steam_api_paths.len(), 2);
+    assert_eq!(
+        report.steam_api_paths[0],
+        report
+            .steam_api_dir
+            .as_ref()
+            .unwrap()
+            .join("steam_api64.dll")
+    );
+    assert!(report.steam_api_paths.iter().any(|p| ends_with_components(
+        p,
+        &["MyGame_Data", "Plugins", "x86_64", "steam_api64.dll"]
+    )));
+    assert_eq!(report.overlay_proxy_name.as_deref(), Some("version.dll"));
+}

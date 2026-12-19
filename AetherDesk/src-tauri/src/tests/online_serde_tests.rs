@@ -24,7 +24,11 @@ fn detection_sample() -> DetectionReport {
         steam_api_dir: Some(PathBuf::from(
             "C:\\Games\\MyGame\\MyGame_Data\\Plugins\\x86_64",
         )),
+        steam_api_paths: vec![PathBuf::from(
+            "C:\\Games\\MyGame\\MyGame_Data\\Plugins\\x86_64\\steam_api64.dll",
+        )],
         ini_dir: PathBuf::from("C:\\Games\\MyGame"),
+        overlay_proxy_name: Some("version.dll".to_string()),
         backends: BackendReport {
             photon: PhotonFlavor::Realtime,
             photon_voice: true,
@@ -68,7 +72,9 @@ fn detection_report_serializes_camel_case() {
         "gameExe",
         "unityDataDir",
         "steamApiDir",
+        "steamApiPaths",
         "iniDir",
+        "overlayProxyName",
         "steamlessApplied",
         "steamstubDetected",
         "warnings",
