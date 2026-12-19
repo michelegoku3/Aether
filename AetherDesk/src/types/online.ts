@@ -25,7 +25,9 @@ export interface OnlineDetectionReport {
   gameExe: string | null;
   unityDataDir: string | null;
   steamApiDir: string | null;
+  steamApiPaths?: string[];
   iniDir: string;
+  overlayProxyName?: string | null;
   backends: OnlineBackendReport;
   conflicts: OnlineConflict[];
   steamlessApplied: boolean;
@@ -48,6 +50,7 @@ export interface OnlineRecord {
   spoofAppId: number;
   iniPath: string;
   steamApiPath: string;
+  steamApiPaths?: string[];
   arch: ArchKind;
   backendsDeployed: string[];
   backupDir: string;
@@ -80,19 +83,56 @@ export interface OnlineEnableRequest {
   ogAppId: number;
   spoofAppId: number;
   verboseLog: boolean;
+  forceOwnership: boolean;
+  passthroughTicket: boolean;
   emulateTicket: boolean;
   warnOverlayDisabled: boolean;
   sdr: boolean;
   loadOverlay: boolean;
   logOverlay: boolean;
   getStubbedLol: boolean;
+  inventoryAutoGrant: boolean;
+  realAppIdEnv: boolean;
+  localSaves: boolean;
   client: string;
   unlockAllDlc: boolean;
+  manualDlc: string;
+  loadDllsEarly: boolean | null;
+  requireSteam: boolean;
   deployPhoton: boolean;
-  photon: { realtimeGuid: string; voiceGuid: string; fusionGuid: string };
-  eos: { productId: string; sandboxId: string; deploymentId: string; clientId: string; clientSecret: string };
-  playfab: { titleId: string; useShared: boolean };
-  coherence: { runtimeKey: string; useShared: boolean };
+  photon: {
+    realtimeGuid: string;
+    voiceGuid: string;
+    fusionGuid: string;
+    keepGameApp: boolean;
+    nickname: string;
+    verboseLog: boolean;
+  };
+  eos: {
+    productId: string;
+    sandboxId: string;
+    deploymentId: string;
+    clientId: string;
+    clientSecret: string;
+    keepGameApp: boolean;
+    noPresence: boolean;
+    anonAuth: boolean;
+    steamAccounts: boolean;
+    verboseLog: boolean;
+    displayName: string;
+  };
+  playfab: {
+    titleId: string;
+    useShared: boolean;
+    keepGameTitle: boolean;
+    verboseLog: boolean;
+  };
+  coherence: {
+    runtimeKey: string;
+    useShared: boolean;
+    projectId: string;
+    launchReplicationServer: boolean;
+  };
   deployEosCustom: boolean;
   deployOverlayProxy: boolean;
 }
@@ -101,19 +141,56 @@ export const emptyRequest = (ogAppId: number): OnlineEnableRequest => ({
   ogAppId,
   spoofAppId: 480,
   verboseLog: false,
+  forceOwnership: true,
+  passthroughTicket: false,
   emulateTicket: false,
   warnOverlayDisabled: false,
   sdr: false,
   loadOverlay: true,
   logOverlay: false,
   getStubbedLol: false,
+  inventoryAutoGrant: false,
+  realAppIdEnv: false,
+  localSaves: true,
   client: '',
   unlockAllDlc: true,
+  manualDlc: '',
+  loadDllsEarly: null,
+  requireSteam: true,
   deployPhoton: false,
-  photon: { realtimeGuid: '', voiceGuid: '', fusionGuid: '' },
-  eos: { productId: '', sandboxId: '', deploymentId: '', clientId: '', clientSecret: '' },
-  playfab: { titleId: '', useShared: false },
-  coherence: { runtimeKey: '', useShared: false },
+  photon: {
+    realtimeGuid: '',
+    voiceGuid: '',
+    fusionGuid: '',
+    keepGameApp: false,
+    nickname: '',
+    verboseLog: false,
+  },
+  eos: {
+    productId: '',
+    sandboxId: '',
+    deploymentId: '',
+    clientId: '',
+    clientSecret: '',
+    keepGameApp: false,
+    noPresence: false,
+    anonAuth: false,
+    steamAccounts: false,
+    verboseLog: false,
+    displayName: '',
+  },
+  playfab: {
+    titleId: '',
+    useShared: false,
+    keepGameTitle: false,
+    verboseLog: false,
+  },
+  coherence: {
+    runtimeKey: '',
+    useShared: false,
+    projectId: '',
+    launchReplicationServer: false,
+  },
   deployEosCustom: false,
   deployOverlayProxy: true,
 });

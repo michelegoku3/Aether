@@ -56,10 +56,20 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         const planResult = planOutcome.value;
         setPlan(planResult);
         setRequest((previous) => {
-          const next = savedRequest ?? {
-            ...previous,
-            ogAppId: previous.ogAppId || appId || 0,
-          };
+          const base = emptyRequest(previous.ogAppId || appId || 0);
+          const next: OnlineEnableRequest = savedRequest
+            ? {
+                ...base,
+                ...savedRequest,
+                photon: { ...base.photon, ...savedRequest.photon },
+                eos: { ...base.eos, ...savedRequest.eos },
+                playfab: { ...base.playfab, ...savedRequest.playfab },
+                coherence: { ...base.coherence, ...savedRequest.coherence },
+              }
+            : {
+                ...previous,
+                ogAppId: previous.ogAppId || appId || 0,
+              };
           if (!savedRequest && planResult.detection.steamstubDetected && !planResult.detection.steamlessApplied) {
             return { ...next, getStubbedLol: true };
           }

@@ -59,10 +59,19 @@ export const OnlineDetectionSection: React.FC<OnlineDetectionSectionProps> = ({ 
             <span className="op-label">DLL location</span>
             <span
               className="settings-path settings-path--wide settings-path-clickable op-path-link"
-              title={plan.detection.steamApiDir}
+              title={
+                plan.detection.steamApiPaths && plan.detection.steamApiPaths.length > 1
+                  ? plan.detection.steamApiPaths.join('\n')
+                  : plan.detection.steamApiDir
+              }
               onClick={() => onOpenFolder(plan.detection.steamApiDir!)}
             >
               {shortenPath(`${pathFromGameRoot(plan.detection.gameRoot, plan.detection.steamApiDir)}\\`)}
+              {plan.detection.steamApiPaths && plan.detection.steamApiPaths.length > 1
+                ? ` (+${plan.detection.steamApiPaths.length - 1} more ${
+                    plan.detection.steamApiPaths.length - 1 === 1 ? 'copy' : 'copies'
+                  })`
+                : ''}
             </span>
           </div>
         )}

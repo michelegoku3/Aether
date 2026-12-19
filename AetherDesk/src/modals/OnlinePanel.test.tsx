@@ -251,3 +251,35 @@ describe('OnlinePanel journal-less disable', () => {
     expect(screen.queryByText(/Plan unavailable/)).not.toBeInTheDocument();
   });
 });
+
+describe('OnlinePanel v1.20.23 controls', () => {
+  it('renders dynamic overlay proxy name (winmm.dll for Unreal) and v1.20.23 settings', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'plan_online':
+          return {
+            ...plan,
+            detection: {
+              ...plan.detection,
+              engine: 'unreal' as const,
+              steamApiPaths: ['C:\\Game\\steam_api64.dll', 'C:\\Game\\ThirdParty\\steam_api64.dll'],
+              overlayProxyName: 'winmm.dll',
+            },
+          };
+        case 'get_online_status':
+          return disabledStatus;
+        case 'get_online_preferences':
+          return null;
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    });
+
+    render(<OnlinePanel game={game} onClose={vi.fn()} />);
+
+    expect(await screen.findByText('Early overlay proxy (winmm.dll)')).toBeInTheDocument();
+    expect(screen.getByText('Isolate cloud saves locally (LocalSaves)')).toBeInTheDocument();
+    expect(screen.getByText('Force game ownership (ForceOwnership)')).toBeInTheDocument();
+    expect(screen.getByText(/\+1 more copy/)).toBeInTheDocument();
+  });
+});

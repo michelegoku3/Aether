@@ -18,11 +18,21 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
   const set = <K extends keyof OnlineEnableRequest>(key: K, value: OnlineEnableRequest[K]) =>
     setRequest((prev) => ({ ...prev, [key]: value }));
 
-  const setPhoton = (key: 'realtimeGuid' | 'voiceGuid' | 'fusionGuid', value: string) =>
+  const setPhoton = <K extends keyof OnlineEnableRequest['photon']>(key: K, value: OnlineEnableRequest['photon'][K]) =>
     setRequest((prev) => ({ ...prev, photon: { ...prev.photon, [key]: value } }));
 
-  const setEos = (key: 'productId' | 'sandboxId' | 'deploymentId' | 'clientId' | 'clientSecret', value: string) =>
+  const setEos = <K extends keyof OnlineEnableRequest['eos']>(key: K, value: OnlineEnableRequest['eos'][K]) =>
     setRequest((prev) => ({ ...prev, eos: { ...prev.eos, [key]: value } }));
+
+  const setPlayfab = <K extends keyof OnlineEnableRequest['playfab']>(
+    key: K,
+    value: OnlineEnableRequest['playfab'][K]
+  ) => setRequest((prev) => ({ ...prev, playfab: { ...prev.playfab, [key]: value } }));
+
+  const setCoherence = <K extends keyof OnlineEnableRequest['coherence']>(
+    key: K,
+    value: OnlineEnableRequest['coherence'][K]
+  ) => setRequest((prev) => ({ ...prev, coherence: { ...prev.coherence, [key]: value } }));
 
   const checkboxRow = (checked: boolean, disabled: boolean, onChange: (v: boolean) => void, description: string) => (
     <div className="op-checkbox-row">
@@ -103,42 +113,67 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           {checkboxRow(request.deployPhoton, enabled, (v) => set('deployPhoton', v), 'Deploy Photon plugin')}
           {request.deployPhoton && (
             <div className="op-sub">
-              {plan.detection.backends.photon === 'fusion' ? (
-                <div className="op-row">
-                  <span className="op-label">Fusion App GUID</span>
-                  <input
-                    className="op-input"
-                    value={request.photon.fusionGuid}
-                    onChange={(e) => setPhoton('fusionGuid', e.target.value)}
-                    disabled={enabled}
-                    placeholder="app-id-xxxx"
-                  />
-                </div>
-              ) : (
-                <>
+              {checkboxRow(
+                request.photon.keepGameApp,
+                enabled,
+                (v) => setPhoton('keepGameApp', v),
+                'Keep game Photon app (anonymous auth, no GUIDs needed)'
+              )}
+              {!request.photon.keepGameApp &&
+                (plan.detection.backends.photon === 'fusion' ? (
                   <div className="op-row">
-                    <span className="op-label">Realtime App GUID</span>
+                    <span className="op-label">Fusion App GUID</span>
                     <input
                       className="op-input"
-                      value={request.photon.realtimeGuid}
-                      onChange={(e) => setPhoton('realtimeGuid', e.target.value)}
+                      value={request.photon.fusionGuid}
+                      onChange={(e) => setPhoton('fusionGuid', e.target.value)}
                       disabled={enabled}
                       placeholder="app-id-xxxx"
                     />
                   </div>
-                  {plan.detection.backends.photonVoice && (
+                ) : (
+                  <>
                     <div className="op-row">
-                      <span className="op-label">Voice App GUID</span>
+                      <span className="op-label">Realtime App GUID</span>
                       <input
                         className="op-input"
-                        value={request.photon.voiceGuid}
-                        onChange={(e) => setPhoton('voiceGuid', e.target.value)}
+                        value={request.photon.realtimeGuid}
+                        onChange={(e) => setPhoton('realtimeGuid', e.target.value)}
                         disabled={enabled}
                         placeholder="app-id-xxxx"
                       />
                     </div>
-                  )}
-                </>
+                    {plan.detection.backends.photonVoice && (
+                      <div className="op-row">
+                        <span className="op-label">Voice App GUID</span>
+                        <input
+                          className="op-input"
+                          value={request.photon.voiceGuid}
+                          onChange={(e) => setPhoton('voiceGuid', e.target.value)}
+                          disabled={enabled}
+                          placeholder="app-id-xxxx"
+                        />
+                      </div>
+                    )}
+                  </>
+                ))}
+              {!request.photon.keepGameApp && (
+                <div className="op-row">
+                  <span className="op-label">Nickname</span>
+                  <input
+                    className="op-input"
+                    value={request.photon.nickname}
+                    onChange={(e) => setPhoton('nickname', e.target.value)}
+                    disabled={enabled}
+                    placeholder="optional (defaults to Steam name)"
+                  />
+                </div>
+              )}
+              {checkboxRow(
+                request.photon.verboseLog,
+                enabled,
+                (v) => setPhoton('verboseLog', v),
+                'Verbose Photon logs'
               )}
             </div>
           )}
@@ -152,17 +187,49 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           {checkboxRow(request.deployEosCustom, enabled, (v) => set('deployEosCustom', v), 'Deploy EOS_custom')}
           {request.deployEosCustom && (
             <div className="op-sub">
-              {(['productId', 'sandboxId', 'deploymentId', 'clientId', 'clientSecret'] as const).map((key) => (
-                <div className="op-row" key={key}>
-                  <span className="op-label">{key}</span>
-                  <input
-                    className="op-input"
-                    value={request.eos[key]}
-                    onChange={(e) => setEos(key, e.target.value)}
-                    disabled={enabled}
-                  />
-                </div>
-              ))}
+              {checkboxRow(
+                request.eos.keepGameApp,
+                enabled,
+                (v) => setEos('keepGameApp', v),
+                "Keep game's own Epic app (Device ID login, no credentials needed)"
+              )}
+              {!request.eos.keepGameApp &&
+                (['productId', 'sandboxId', 'deploymentId', 'clientId', 'clientSecret'] as const).map((key) => (
+                  <div className="op-row" key={key}>
+                    <span className="op-label">{key}</span>
+                    <input
+                      className="op-input"
+                      value={request.eos[key]}
+                      onChange={(e) => setEos(key, e.target.value)}
+                      disabled={enabled}
+                      placeholder="optional (built-in defaults)"
+                    />
+                  </div>
+                ))}
+              <div className="op-row">
+                <span className="op-label">Display name</span>
+                <input
+                  className="op-input"
+                  value={request.eos.displayName}
+                  onChange={(e) => setEos('displayName', e.target.value)}
+                  disabled={enabled}
+                  placeholder="optional (defaults to Steam name)"
+                />
+              </div>
+              {checkboxRow(request.eos.anonAuth, enabled, (v) => setEos('anonAuth', v), 'Anonymous auth (AnonAuth)')}
+              {checkboxRow(
+                request.eos.noPresence,
+                enabled,
+                (v) => setEos('noPresence', v),
+                'Non-presence lobbies (NoPresence)'
+              )}
+              {checkboxRow(
+                request.eos.steamAccounts,
+                enabled,
+                (v) => setEos('steamAccounts', v),
+                'Steam account auth (SteamAccounts)'
+              )}
+              {checkboxRow(request.eos.verboseLog, enabled, (v) => setEos('verboseLog', v), 'Verbose EOS logs')}
             </div>
           )}
         </div>
@@ -172,22 +239,33 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
       {plan.detection.backends.playfab && (
         <div className="op-box">
           <div className="op-section-title">PlayFab</div>
-          <div className="op-row">
-            <span className="op-label">TitleId (yours)</span>
-            <input
-              className="op-input"
-              value={request.playfab.titleId}
-              onChange={(e) => set('playfab', { ...request.playfab, titleId: e.target.value })}
-              disabled={enabled || request.playfab.useShared}
-              placeholder="XXXXX or SHARED (empty = inert plugin)"
-            />
-          </div>
           {checkboxRow(
-            request.playfab.useShared,
+            request.playfab.keepGameTitle,
             enabled,
-            (v) => set('playfab', { ...request.playfab, useShared: v }),
-            'Use the SHARED community TitleId (1D861F — everyone must match)'
+            (v) => setPlayfab('keepGameTitle', v),
+            "Keep game's own PlayFab title (anonymous login, no TitleId needed)"
           )}
+          {!request.playfab.keepGameTitle && (
+            <>
+              <div className="op-row">
+                <span className="op-label">TitleId (yours)</span>
+                <input
+                  className="op-input"
+                  value={request.playfab.titleId}
+                  onChange={(e) => setPlayfab('titleId', e.target.value)}
+                  disabled={enabled || request.playfab.useShared}
+                  placeholder="XXXXX or SHARED (empty = inert plugin)"
+                />
+              </div>
+              {checkboxRow(
+                request.playfab.useShared,
+                enabled,
+                (v) => setPlayfab('useShared', v),
+                'Use the SHARED community TitleId (1D861F — everyone must match)'
+              )}
+            </>
+          )}
+          {checkboxRow(request.playfab.verboseLog, enabled, (v) => setPlayfab('verboseLog', v), 'Verbose PlayFab logs')}
         </div>
       )}
 
@@ -200,7 +278,7 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
             <input
               className="op-input"
               value={request.coherence.runtimeKey}
-              onChange={(e) => set('coherence', { ...request.coherence, runtimeKey: e.target.value })}
+              onChange={(e) => setCoherence('runtimeKey', e.target.value)}
               disabled={enabled || request.coherence.useShared}
               placeholder="your project (schema uploaded)"
             />
@@ -208,8 +286,24 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           {checkboxRow(
             request.coherence.useShared,
             enabled,
-            (v) => set('coherence', { ...request.coherence, useShared: v }),
+            (v) => setCoherence('useShared', v),
             'Use the SHARED community project (no account, availability not guaranteed)'
+          )}
+          <div className="op-row">
+            <span className="op-label">Project ID</span>
+            <input
+              className="op-input"
+              value={request.coherence.projectId}
+              onChange={(e) => setCoherence('projectId', e.target.value)}
+              disabled={enabled}
+              placeholder="optional"
+            />
+          </div>
+          {checkboxRow(
+            request.coherence.launchReplicationServer,
+            enabled,
+            (v) => setCoherence('launchReplicationServer', v),
+            'Launch local replication server'
           )}
         </div>
       )}
@@ -218,6 +312,24 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
       <div className="op-box">
         <div className="op-section-title">Settings</div>
         {checkboxRow(request.verboseLog, enabled, (v) => set('verboseLog', v), 'Verbose UCO2 logs')}
+        {checkboxRow(
+          request.localSaves,
+          enabled,
+          (v) => set('localSaves', v),
+          'Isolate cloud saves locally (LocalSaves)'
+        )}
+        {checkboxRow(
+          request.forceOwnership,
+          enabled,
+          (v) => set('forceOwnership', v),
+          'Force game ownership (ForceOwnership)'
+        )}
+        {checkboxRow(
+          request.passthroughTicket,
+          enabled,
+          (v) => set('passthroughTicket', v),
+          'Passthrough auth ticket (PassthroughTicket)'
+        )}
         {checkboxRow(request.emulateTicket, enabled, (v) => set('emulateTicket', v), 'Emulate auth ticket')}
         {checkboxRow(
           request.warnOverlayDisabled,
@@ -238,17 +350,52 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           (v) => set('getStubbedLol', v),
           'SteamStub runtime hook (GetStubbedLol)'
         )}
+        {checkboxRow(
+          request.inventoryAutoGrant,
+          enabled,
+          (v) => set('inventoryAutoGrant', v),
+          'Auto-grant inventory items (InventoryAutoGrant)'
+        )}
+        {checkboxRow(
+          request.realAppIdEnv,
+          enabled,
+          (v) => set('realAppIdEnv', v),
+          'Expose real AppId env var (RealAppIdEnv)'
+        )}
         {checkboxRow(request.unlockAllDlc, enabled, (v) => set('unlockAllDlc', v), 'Unlock all DLC')}
-        {checkboxRow(request.sdr, enabled, (v) => set('sdr', v), 'Steam Datagram Relay')}
-        {plan.detection.engine !== 'generic' &&
-          plan.detection.arch === 'x64' &&
+        <div className="op-row">
+          <span className="op-label">Manual DLC</span>
+          <input
+            className="op-input"
+            value={request.manualDlc}
+            onChange={(e) => set('manualDlc', e.target.value)}
+            disabled={enabled}
+            placeholder="appid=name (optional)"
+          />
+        </div>
+        {checkboxRow(request.sdr, enabled, (v) => set('sdr', v), 'Steam Datagram Relay (deprecated)')}
+        {plan.detection.arch === 'x64' &&
+          (plan.detection.overlayProxyName ??
+            (plan.detection.engine === 'unity'
+              ? 'version.dll'
+              : plan.detection.engine === 'unreal'
+                ? 'winmm.dll'
+                : null)) &&
           checkboxRow(
             request.deployOverlayProxy,
             enabled,
             (v) => set('deployOverlayProxy', v),
-            plan.detection.engine === 'unity'
-              ? 'Early overlay proxy (version.dll)'
-              : 'Early overlay proxy (XINPUT1_3.dll)'
+            `Early overlay proxy (${
+              plan.detection.overlayProxyName ?? (plan.detection.engine === 'unity' ? 'version.dll' : 'winmm.dll')
+            })`
+          )}
+        {plan.detection.arch === 'x64' &&
+          request.deployOverlayProxy &&
+          checkboxRow(
+            request.requireSteam,
+            enabled,
+            (v) => set('requireSteam', v),
+            'Require Steam running at launch (RequireSteam)'
           )}
       </div>
     </>
