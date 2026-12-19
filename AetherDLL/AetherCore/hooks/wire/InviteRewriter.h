@@ -31,6 +31,7 @@
 namespace ac::hooks::invite {
 
 inline constexpr std::uint32_t kClientFriendMsg = 791;
+inline constexpr std::uint32_t kClientMMSCreateLobby = 6601;
 inline constexpr std::uint32_t kClientMMSInviteToLobby = 6621;
 inline constexpr std::uint32_t kProtoHeaderRoutingAppIdField = 3u;
 
@@ -234,6 +235,28 @@ inline bool RewriteVarintAppIdInProto(const std::uint8_t* data, std::size_t len,
         }
     }
     return changed;
+}
+
+// Reads varint field `targetFieldNumber` without modifying the buffer.
+// Returns true iff the field was found and decoded cleanly.
+inline bool ExtractVarintField(const std::uint8_t* data, std::size_t len, std::uint32_t targetFieldNumber,
+                               std::uint64_t& out) {
+    if (!data || len == 0)
+        return false;
+    std::size_t pos = 0;
+    while (pos < len) {
+        std::uint64_t tag = 0;
+        if (!detail::ReadVarint(data, len, pos, tag) || tag == 0)
+            return false;
+        const std::uint32_t fieldNum = static_cast<std::uint32_t>(tag >> 3);
+        const std::uint32_t wireType = static_cast<std::uint32_t>(tag & 0x7u);
+        if (wireType == 0 && fieldNum == targetFieldNumber) {
+            return detail::ReadVarint(data, len, pos, out);
+        }
+        if (!detail::SkipField(data, len, pos, wireType))
+            return false;
+    }
+    return false;
 }
 
 // Rewrites CMsgProtoBufHeader.routing_appid (field 3) from `realAppId` -> 480.

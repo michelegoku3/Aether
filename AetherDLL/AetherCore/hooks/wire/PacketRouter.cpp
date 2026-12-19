@@ -130,11 +130,28 @@ std::int32_t DispatchSend(const WireFrame& f) {
         return AchievementModule::HandleSendClientGetUserStats(f, t_scratchBody.data(), kWireMaxBodyBytes);
     case emsg::kClientStoreUserStats2:
         return AchievementModule::HandleSendStoreUserStats2(f, t_scratchBody.data(), kWireMaxBodyBytes);
+    case invite::kClientMMSCreateLobby: {
+        const auto session = presence::Current();
+        if (session->spoofedRealAppId != 0 && session->spoofedRealAppId != constants::kSpacewarAppId) {
+            std::uint64_t bodyApp = 0;
+            std::uint64_t routingApp = 0;
+            (void)invite::ExtractVarintField(f.body, f.bodyLen, 1u, bodyApp);
+            (void)invite::ExtractVarintField(f.header, f.headerLen, invite::kProtoHeaderRoutingAppIdField, routingApp);
+            AC_LOG_INFO(kModule,
+                        "LobbyCreate outbound: app_id=%llu routing_appid=%llu (spoofed_real=%u, foreign_spoof=%d).",
+                        static_cast<unsigned long long>(bodyApp), static_cast<unsigned long long>(routingApp),
+                        session->spoofedRealAppId, session->spacewarSpoofExpected ? 1 : 0);
+        }
+        return kNoChange;
+    }
     case invite::kClientMMSInviteToLobby: {
-        const steam::AppId real = presence::SpoofedRealAppId();
+        const auto session = presence::Current();
+        const steam::AppId real = session->spoofedRealAppId;
         if (real != 0 && real != constants::kSpacewarAppId) {
-            AC_LOG_DEBUG(kModule, "Outbound MMSInviteToLobby (eMsg=%u, bodyLen=%u, headerLen=%u, spoofed_real=%u).",
-                         f.eMsg, f.bodyLen, f.headerLen, real);
+            std::uint64_t bodyApp = 0;
+            std::uint64_t routingApp = 0;
+            (void)invite::ExtractVarintField(f.body, f.bodyLen, 1u, bodyApp);
+            (void)invite::ExtractVarintField(f.header, f.headerLen, invite::kProtoHeaderRoutingAppIdField, routingApp);
             std::vector<std::uint8_t> rewrittenBody;
             const bool bodyChanged = invite::RewriteVarintAppIdInProto(f.body, f.bodyLen, 1u, real, rewrittenBody) &&
                                      rewrittenBody.size() <= kWireMaxBodyBytes;
@@ -153,10 +170,19 @@ std::int32_t DispatchSend(const WireFrame& f) {
                         std::memcpy(t_scratchHeader.data(), rewrittenHdr.data(), rewrittenHdr.size());
                     t_sendHeaderLen = static_cast<std::int32_t>(rewrittenHdr.size());
                 }
-                AC_LOG_INFO(kModule, "Remapped outbound MMSInviteToLobby %u -> %u (body=%d header_routing=%d).", real,
-                            constants::kSpacewarAppId, bodyChanged ? 1 : 0, hdrChanged ? 1 : 0);
+                AC_LOG_INFO(kModule,
+                            "LobbyInvite outbound: remapped %u -> %u (was app_id=%llu routing_appid=%llu, body=%d "
+                            "header_routing=%d, foreign_spoof=%d).",
+                            real, constants::kSpacewarAppId, static_cast<unsigned long long>(bodyApp),
+                            static_cast<unsigned long long>(routingApp), bodyChanged ? 1 : 0, hdrChanged ? 1 : 0,
+                            session->spacewarSpoofExpected ? 1 : 0);
                 return static_cast<std::int32_t>(srcBodyLen);
             }
+            AC_LOG_INFO(kModule,
+                        "LobbyInvite outbound: passthrough app_id=%llu routing_appid=%llu (spoofed_real=%u, "
+                        "foreign_spoof=%d).",
+                        static_cast<unsigned long long>(bodyApp), static_cast<unsigned long long>(routingApp), real,
+                        session->spacewarSpoofExpected ? 1 : 0);
         }
         return kNoChange;
     }
@@ -457,6 +483,20 @@ std::int32_t DispatchRecv(const WireFrame& f) {
         return PersonaInject::OnPersonaStateRecv(f, t_scratchBody.data(), kWireMaxBodyBytes);
     case emsg::kClientRequestEncryptedAppTicketResponse:
         return EticketModule::HandleRecv(f, t_scratchBody.data(), kWireMaxBodyBytes);
+    case invite::kClientMMSInviteToLobby: {
+        const auto session = presence::Current();
+        if (session->spoofedRealAppId != 0 && session->spoofedRealAppId != constants::kSpacewarAppId) {
+            std::uint64_t bodyApp = 0;
+            std::uint64_t routingApp = 0;
+            (void)invite::ExtractVarintField(f.body, f.bodyLen, 1u, bodyApp);
+            (void)invite::ExtractVarintField(f.header, f.headerLen, invite::kProtoHeaderRoutingAppIdField, routingApp);
+            AC_LOG_INFO(kModule,
+                        "LobbyInvite inbound: app_id=%llu routing_appid=%llu (spoofed_real=%u, foreign_spoof=%d).",
+                        static_cast<unsigned long long>(bodyApp), static_cast<unsigned long long>(routingApp),
+                        session->spoofedRealAppId, session->spacewarSpoofExpected ? 1 : 0);
+        }
+        return kNoChange;
+    }
     default:
         return kNoChange;
     }

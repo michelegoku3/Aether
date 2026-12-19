@@ -99,4 +99,25 @@ void InviteRewriterTest() {
     CHECK(inv::IsInviteServiceName("ChatRoom.SendChatMessage#1"));
     CHECK(inv::IsInviteServiceName("Friends.InviteUserToCurrentGame#1"));
     CHECK(!inv::IsInviteServiceName("Player.GetUserStats#1"));
+
+    // 7. Read-only varint extraction for lobby/invite diagnostic logging.
+    {
+        CHECK_EQ(inv::kClientMMSCreateLobby, 6601u);
+
+        std::vector<std::uint8_t> raw;
+        inv::detail::AppendVarint(raw, (1u << 3) | 0u);
+        inv::detail::AppendVarint(raw, 480u);
+        inv::detail::AppendVarint(raw, (3u << 3) | 0u);
+        inv::detail::AppendVarint(raw, 4001890u);
+
+        std::uint64_t val = 0;
+        CHECK(inv::ExtractVarintField(raw.data(), raw.size(), 1u, val));
+        CHECK_EQ(val, 480u);
+        CHECK(inv::ExtractVarintField(raw.data(), raw.size(), 3u, val));
+        CHECK_EQ(val, 4001890u);
+        CHECK(!inv::ExtractVarintField(raw.data(), raw.size(), 9u, val));
+
+        const std::uint8_t bad[] = {0x08u, 0x80u};
+        CHECK(!inv::ExtractVarintField(bad, sizeof(bad), 1u, val));
+    }
 }
