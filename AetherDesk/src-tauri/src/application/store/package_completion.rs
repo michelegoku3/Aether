@@ -141,7 +141,7 @@ pub(super) async fn download_complete_luatools_package_with_hubcap_key(
         }
     }
     Err(format!(
-        "LuaTools has no available source for App ID {app_id}"
+        "LuaTools does not have this game (App ID {app_id})"
     ))
 }
 

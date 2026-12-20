@@ -74,17 +74,14 @@ impl RyuuClient {
             })?;
 
         if !resp.status().is_success() {
+            let status = resp.status();
             crate::desk_log_error!(
                 "ryuu",
                 "Ryuu manifest ZIP request for {} failed with HTTP status {}",
                 crate::core::logger::format_appid(app_id),
-                resp.status()
+                status
             );
-            return Err(format!(
-                "Ryuu returned HTTP {} for App ID {}",
-                resp.status(),
-                app_id
-            ));
+            return Err(format_http_error(app_id, status));
         }
 
         let bytes =
@@ -106,5 +103,29 @@ impl RyuuClient {
             bytes.len()
         );
         Ok(bytes)
+    }
+}
+
+fn format_http_error(app_id: u32, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return format!("Ryuu does not have this game (App ID {app_id})");
+    }
+    format!("Ryuu returned HTTP {} for App ID {}", status, app_id)
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn not_found_reports_ryuu_does_not_have_game() {
+        let msg = format_http_error(5586510, reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(msg, "Ryuu does not have this game (App ID 5586510)");
+    }
+
+    #[test]
+    fn server_error_preserves_http_status() {
+        let msg = format_http_error(5586510, reqwest::StatusCode::BAD_GATEWAY);
+        assert!(msg.contains("502"), "unexpected error: {msg}");
     }
 }

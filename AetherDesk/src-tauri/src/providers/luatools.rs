@@ -559,7 +559,7 @@ impl LuaToolsClient {
         );
         if ranked.is_empty() {
             return Err(format!(
-                "LuaTools has no available source for App ID {app_id}"
+                "LuaTools does not have this game (App ID {app_id})"
             ));
         }
         Ok(ranked)
@@ -598,6 +598,11 @@ impl LuaToolsClient {
             .map_err(|e| format!("LuaTools download failed: {e}"))?;
         let status = response.status();
         if !status.is_success() {
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(format!(
+                    "LuaTools ({source}) does not have this game (App ID {app_id})"
+                ));
+            }
             let detail = response.text().await.unwrap_or_default();
             return Err(format!(
                 "LuaTools source {source} returned HTTP {status}: {}",

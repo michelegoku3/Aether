@@ -570,7 +570,7 @@ pub(crate) fn describe_api_error(status: u16, body: &str) -> String {
             "the DepotBox key was rejected (invalid, pending, suspended or not allowed from this IP)"
                 .to_string()
         }),
-        404 => "DepotBox has no depot keys for this App ID (HTTP 404)".to_string(),
+        404 => "DepotBox does not have this game (no depot keys for this App ID)".to_string(),
         429 => server_message
             .unwrap_or_else(|| "the DepotBox rate limit was reached (HTTP 429)".to_string()),
         _ => server_message.unwrap_or_else(|| format!("DepotBox returned HTTP {status}")),
@@ -593,6 +593,15 @@ mod security_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn not_found_reports_depotbox_does_not_have_game() {
+        let msg = describe_api_error(404, "");
+        assert_eq!(
+            msg,
+            "DepotBox does not have this game (no depot keys for this App ID)"
+        );
+    }
 
     #[tokio::test]
     async fn download_zip_never_leaks_api_key_to_arbitrary_host() {
