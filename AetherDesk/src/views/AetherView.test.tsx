@@ -538,6 +538,26 @@ describe('AetherView Steam update advisory indicator', () => {
     expect(invokeMock).toHaveBeenCalledWith('downgrade_steam_client', { allowSteamKill: false });
     expect(onRefreshSteamAdvisory).toHaveBeenCalledWith(true);
   });
+
+  it('enables Update with an update dot when AetherDLL is installed with N/A version', async () => {
+    mockInvokeCommands({ get_settings: {} });
+    render(
+      <AetherView
+        {...baseProps()}
+        dllStatus={{ isInstalled: true, installedVersion: 'N/A', isSteamBlocked: false }}
+        isUpdateAvailable={true}
+      />
+    );
+    await act(async () => {});
+
+    const dllPanel = screen
+      .getByText('AetherDLL', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    expect(dllPanel.querySelector('.panel-meta')?.textContent).toBe('N/A');
+    const updateBtn = within(dllPanel).getByRole('button', { name: 'Update' });
+    expect(updateBtn).not.toBeDisabled();
+    expect(updateBtn.querySelector('.btn-update-dot')).not.toBeNull();
+  });
 });
 
 describe('AetherView Steam build badge', () => {
