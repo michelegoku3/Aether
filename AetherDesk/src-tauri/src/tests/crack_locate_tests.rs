@@ -204,6 +204,31 @@ fn test_folder_without_a_game_signal_keeps_the_installdir_as_base() {
     assert_eq!(targets, vec![game_root.join("steam_appid.txt")]);
 }
 
+/// A crack file placed inside a new subdirectory under an existing game
+/// directory keeps that new subdirectory instead of flattening to the root.
+#[test]
+fn test_resolve_file_target_preserves_new_subdir_under_existing_game_folder() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    fs::create_dir_all(game_root.join("Binaries").join("Win64")).unwrap();
+
+    let rel = Path::new("Crack")
+        .join("Binaries")
+        .join("Win64")
+        .join("steam_settings")
+        .join("configs.user.ini");
+    let target = resolve_file_target(&rel, game_root);
+
+    assert_eq!(
+        target,
+        game_root
+            .join("Binaries")
+            .join("Win64")
+            .join("steam_settings")
+            .join("configs.user.ini")
+    );
+}
+
 /// Fallback helper for direct tests with no extra dependencies.
 struct TempDirGuard(std::path::PathBuf);
 impl TempDirGuard {

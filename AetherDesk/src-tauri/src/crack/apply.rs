@@ -4,8 +4,9 @@
 
 use crate::core::backup::GameBackup;
 use crate::crack::locate;
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::hashing::{hash_file, optional_hash};
 use super::io::{atomic_copy, collect_files, remove_empty_parents};
@@ -40,29 +41,55 @@ pub fn apply_staged_files(
     }
     let mut inventory = load_recovery(backup, app_id)?;
     let mut report = ApplyReport::default();
-    let is_flat = staged.iter().all(|path| {
-        path.strip_prefix(staging)
-            .is_ok_and(|rel| rel.components().count() == 1)
-    });
-    for source in &staged {
-        let relative = source.strip_prefix(staging).map_err(|e| e.to_string())?;
-        for target in locate::resolve_file_targets(relative, game_root, is_flat) {
+    let staged_rels: Vec<PathBuf> = staged
+        .iter()
+        .map(|path| {
+            path.strip_prefix(staging)
+                .map(Path::to_path_buf)
+                .map_err(|e| e.to_string())
+        })
+        .collect::<Result<_, _>>()?;
+    let resolution = locate::resolve_staged_targets(&staged_rels, game_root);
+
+    // Order anchored entries ahead of fallback entries so a stray file outside
+    // the crack root can never overwrite a colliding file inside the anchor.
+    let mut ordered_indices: Vec<usize> = (0..resolution.entries.len()).collect();
+    ordered_indices.sort_by_key(|&idx| !resolution.entries[idx].within_anchor);
+
+    let mut seen_targets: HashSet<String> = HashSet::new();
+    let mut planned: Vec<(&PathBuf, PathBuf, String)> = Vec::new();
+    for idx in ordered_indices {
+        let source = &staged[idx];
+        let entry = &resolution.entries[idx];
+        for target in &entry.targets {
             let relative = recorded_casing(
-                game_relative_path(&target, game_root)?,
+                game_relative_path(target, game_root)?,
                 game_root,
                 &inventory,
             );
+            let collision_key = if cfg!(windows) {
+                relative.to_lowercase()
+            } else {
+                relative.clone()
+            };
+            if !seen_targets.insert(collision_key) {
+                continue;
+            }
             let target = game_root.join(&relative);
-            apply_one(
-                app_id,
-                source,
-                &target,
-                &relative,
-                backup,
-                &mut inventory,
-                &mut report,
-            )?;
+            planned.push((source, target, relative));
         }
+    }
+
+    for (source, target, relative) in planned {
+        apply_one(
+            app_id,
+            source,
+            &target,
+            &relative,
+            backup,
+            &mut inventory,
+            &mut report,
+        )?;
     }
     Ok(report)
 }
@@ -657,5 +684,169 @@ mod tests {
             1
         );
         assert!(!game.join("Bin/api.dll").exists());
+    }
+
+    #[test]
+    fn rune_wrapper_archive_preserves_new_crack_subdirectories() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("ACMirage.exe"), b"original exe").unwrap();
+        fs::write(game.join("upc_r2_loader64.dll"), b"original loader").unwrap();
+
+        fs::write(staging.join("rune.nfo"), b"nfo").unwrap();
+        fs::create_dir_all(staging.join("files/RUNE/cache/avatars")).unwrap();
+        fs::write(staging.join("files/ACMirage.exe"), b"cracked exe").unwrap();
+        fs::write(staging.join("files/upc_r2_loader64.dll"), b"cracked loader").unwrap();
+        fs::write(staging.join("files/RUNE/uplay_r264.dll"), b"rune emu").unwrap();
+        fs::write(staging.join("files/RUNE/rune.cfg"), b"[Settings]").unwrap();
+        fs::write(
+            staging.join("files/RUNE/cache/avatars/avatar_64.png"),
+            b"png",
+        )
+        .unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 6);
+        assert_eq!(report.replaced, 2);
+        assert_eq!(fs::read(game.join("ACMirage.exe")).unwrap(), b"cracked exe");
+        assert_eq!(
+            fs::read(game.join("upc_r2_loader64.dll")).unwrap(),
+            b"cracked loader"
+        );
+        assert_eq!(
+            fs::read(game.join("RUNE/uplay_r264.dll")).unwrap(),
+            b"rune emu"
+        );
+        assert_eq!(fs::read(game.join("RUNE/rune.cfg")).unwrap(), b"[Settings]");
+        assert_eq!(
+            fs::read(game.join("RUNE/cache/avatars/avatar_64.png")).unwrap(),
+            b"png"
+        );
+        assert_eq!(fs::read(game.join("rune.nfo")).unwrap(), b"nfo");
+        // Flattened stray copies must never appear in the game root.
+        assert!(!game.join("uplay_r264.dll").exists());
+        assert!(!game.join("rune.cfg").exists());
+        assert!(!game.join("avatar_64.png").exists());
+        // Saved crack tree mirrors the real game-relative subdirectories.
+        assert!(backup.crack_dir().join("RUNE/uplay_r264.dll").is_file());
+        assert!(backup
+            .crack_dir()
+            .join("RUNE/cache/avatars/avatar_64.png")
+            .is_file());
+
+        // Removal deletes crack-only files and prunes the empty RUNE tree.
+        assert_eq!(
+            remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            6
+        );
+        assert!(!game.join("RUNE").exists());
+
+        // Saved reapply puts everything back in the right subdirectories.
+        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
+        assert_eq!(
+            fs::read(game.join("RUNE/uplay_r264.dll")).unwrap(),
+            b"rune emu"
+        );
+    }
+
+    #[test]
+    fn nested_wrapper_and_existing_subdir_preserve_new_crack_subfolders() {
+        let (_temp, backup, game, staging) = setup();
+        fs::create_dir_all(game.join("Binaries/Win64")).unwrap();
+        fs::write(
+            game.join("Binaries/Win64/steam_api64.dll"),
+            b"original steam",
+        )
+        .unwrap();
+
+        fs::create_dir_all(staging.join("Release/Crack/Binaries/Win64/steam_settings")).unwrap();
+        fs::write(
+            staging.join("Release/Crack/Binaries/Win64/steam_api64.dll"),
+            b"goldberg steam",
+        )
+        .unwrap();
+        fs::write(
+            staging.join("Release/Crack/Binaries/Win64/steam_settings/configs.user.ini"),
+            b"[user]",
+        )
+        .unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 2);
+        assert_eq!(
+            fs::read(game.join("Binaries/Win64/steam_api64.dll")).unwrap(),
+            b"goldberg steam"
+        );
+        assert_eq!(
+            fs::read(game.join("Binaries/Win64/steam_settings/configs.user.ini")).unwrap(),
+            b"[user]"
+        );
+        assert!(!game.join("configs.user.ini").exists());
+    }
+
+    #[test]
+    fn purely_additive_hierarchical_crack_preserves_its_subdirectories() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("Game.exe"), b"original exe").unwrap();
+
+        fs::create_dir_all(staging.join("steam_settings")).unwrap();
+        fs::write(staging.join("OnlineFix.ini"), b"[fix]").unwrap();
+        fs::write(staging.join("steam_settings/configs.user.ini"), b"[user]").unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 2);
+        assert_eq!(fs::read(game.join("OnlineFix.ini")).unwrap(), b"[fix]");
+        assert_eq!(
+            fs::read(game.join("steam_settings/configs.user.ini")).unwrap(),
+            b"[user]"
+        );
+        assert!(!game.join("configs.user.ini").exists());
+    }
+
+    #[test]
+    fn wrapped_installdir_preserves_new_crack_subdirectories_inside_inner_root() {
+        let (_temp, backup, game, staging) = setup();
+        let inner = game.join("How to Fish");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("How to Fish.exe"), b"original exe").unwrap();
+
+        fs::create_dir_all(staging.join("files/RUNE")).unwrap();
+        fs::write(staging.join("files/How to Fish.exe"), b"cracked exe").unwrap();
+        fs::write(staging.join("files/RUNE/uplay_r264.dll"), b"rune emu").unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 2);
+        assert_eq!(
+            fs::read(inner.join("How to Fish.exe")).unwrap(),
+            b"cracked exe"
+        );
+        assert_eq!(
+            fs::read(inner.join("RUNE/uplay_r264.dll")).unwrap(),
+            b"rune emu"
+        );
+        assert!(!game.join("uplay_r264.dll").exists());
+    }
+
+    #[test]
+    fn anchored_file_wins_over_colliding_outer_stray_file() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("Game.exe"), b"original exe").unwrap();
+
+        fs::create_dir_all(staging.join("files")).unwrap();
+        fs::write(staging.join("files/Game.exe"), b"cracked exe").unwrap();
+        fs::write(staging.join("files/readme.txt"), b"inner readme").unwrap();
+        fs::write(staging.join("readme.txt"), b"outer readme").unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 2);
+        assert_eq!(
+            fs::read(game.join("readme.txt")).unwrap(),
+            b"inner readme",
+            "the file inside the anchored crack root must win over a colliding outer file"
+        );
     }
 }

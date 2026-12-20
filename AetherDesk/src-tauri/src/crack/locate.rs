@@ -1,15 +1,22 @@
 // Locating where each extracted crack file should land in the game.
 //
 // Crack archives are inconsistent: some place files directly at the game root,
-// others nest them under wrapper folders that may or may not already exist in
-// the game. Instead of guessing a single "crack root" (which fails when a
-// folder like `Hk project` already exists in the game and must be merged, not
-// descended into), each file is resolved **individually** by matching its path
-// against the game's existing structure:
+// others nest them under wrapper folders (such as `files/` or `Release/Crack/`)
+// and introduce brand-new subdirectories of their own (such as `RUNE/`,
+// `RUNE/cache/avatars/`, or `steam_settings/`).
 //
-//   * keep the longest path suffix whose parent directory exists in the game
-//     (this merges into existing folders such as `files/Hk project`), or
-//   * otherwise strip wrapper components until the file fits at the game root.
+// For a full staged batch (`resolve_staged_targets`), we anchor the wrapper
+// prefix against the game's existing files and folders once before any write:
+//   * flat cracks (every file at the staging root) replace every matching
+//     filename anywhere under the game installdir, falling back to the real
+//     game root (`game_content_root`),
+//   * hierarchical cracks find the best wrapper prefix whose stripped paths
+//     match existing files (strongest) or existing directory chains in
+//     `game_content_root`; every file under that prefix keeps its full relative
+//     tree, including new crack subdirectories, while stray files outside the
+//     prefix (e.g. a sibling `.nfo`) fall back to `resolve_file_target`,
+//   * purely additive hierarchical cracks with no existing anchors preserve
+//     their archive-relative layout directly under `game_content_root`.
 //
 // "The game root" here is the folder the game actually lives in. Steam's
 // `installdir` is often a wrapper (`common/<name>/<name>/game.exe`): the
@@ -19,44 +26,199 @@
 // while the installdir looks like a wrapper, that is while it holds a single
 // folder, no executable of its own, and either no other entry at all or a
 // folder named like the installdir (or holding its executable).
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
-/// Determine the target location in `base_root` for a staged file whose path
-/// relative to the archive root is `archive_rel`.
-///
-/// The returned path is always `base_root.join(some_suffix)` and points into
-/// an existing directory chain (or `base_root` itself) so that applied files
-/// merge into the real game tree. Callers pass the game's real root (see
-/// `game_content_root`).
-pub fn resolve_file_target(archive_rel: &Path, base_root: &Path) -> PathBuf {
-    let components: Vec<OsString> = archive_rel
-        .components()
+/// Resolution result for one staged file in a batch.
+#[derive(Debug, Clone)]
+pub struct ResolvedStagedFile {
+    pub targets: Vec<PathBuf>,
+    /// True when the file was placed by the primary batch strategy (or under
+    /// the winning anchor prefix), false when it fell back outside the anchor.
+    pub within_anchor: bool,
+}
+
+/// Full pre-mutation target plan for one staged crack source.
+#[derive(Debug, Clone)]
+pub struct StagedResolution {
+    pub entries: Vec<ResolvedStagedFile>,
+}
+
+fn normal_components(path: &Path) -> Vec<OsString> {
+    path.components()
         .filter_map(|component| match component {
             Component::Normal(part) => Some(part.to_os_string()),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Count how many leading directory components in `dirs` exist as consecutive
+/// directories starting at `base_root`.
+fn existing_leading_dir_depth(dirs: &[OsString], base_root: &Path) -> usize {
+    let mut cursor = base_root.to_path_buf();
+    let mut depth = 0usize;
+    for part in dirs {
+        cursor.push(part);
+        if cursor.is_dir() {
+            depth += 1;
+        } else {
+            break;
+        }
+    }
+    depth
+}
+
+/// Determine the target location in `base_root` for a staged file whose path
+/// relative to the archive root is `archive_rel`.
+///
+/// Matches the strongest existing anchor in `base_root` — an existing file, an
+/// existing immediate parent directory, or the deepest existing leading
+/// directory chain (so new subdirectories beneath an existing game folder are
+/// preserved instead of flattened) — and falls back to `base_root.join(name)`
+/// when no component matches.
+pub fn resolve_file_target(archive_rel: &Path, base_root: &Path) -> PathBuf {
+    let components = normal_components(archive_rel);
 
     if components.is_empty() {
         return base_root.to_path_buf();
     }
 
-    // Try the longest suffix first (full path), then strip one component at a
-    // time. base_root is a directory, so the final iteration always matches and
-    // returns the file at the game root.
-    for start in 0..components.len() {
+    let last = components.len() - 1;
+    let mut best: Option<((bool, bool, usize, Reverse<usize>), PathBuf)> = None;
+
+    for start in 0..last {
         let suffix: PathBuf = components[start..].iter().collect();
         let candidate = base_root.join(&suffix);
-        if let Some(parent) = candidate.parent() {
-            if parent.is_dir() {
-                return candidate;
+        let is_file = candidate.is_file();
+        let parent_is_dir = candidate.parent().is_some_and(Path::is_dir);
+        let dir_depth = existing_leading_dir_depth(&components[start..last], base_root);
+
+        if is_file || parent_is_dir || dir_depth > 0 {
+            let rank = (is_file, parent_is_dir, dir_depth, Reverse(start));
+            if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+                best = Some((rank, candidate));
             }
         }
     }
 
-    // Defensive fallback (unreachable in practice because base_root is a dir).
-    base_root.join(archive_rel)
+    if let Some((_, candidate)) = best {
+        return candidate;
+    }
+
+    base_root.join(&components[last])
+}
+
+#[derive(Default)]
+struct PrefixScore {
+    file_matches: usize,
+    dir_matches: usize,
+    dir_depth_sum: usize,
+}
+
+/// Resolve all staged files for one crack source against `game_root` in a
+/// single pre-mutation pass.
+pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> StagedResolution {
+    let content_root = game_content_root(game_root);
+    let is_flat = staged_rels
+        .iter()
+        .all(|rel| normal_components(rel).len() == 1);
+
+    if is_flat {
+        let entries = staged_rels
+            .iter()
+            .map(|rel| ResolvedStagedFile {
+                targets: resolve_flat_targets(rel, game_root, &content_root),
+                within_anchor: true,
+            })
+            .collect();
+        return StagedResolution { entries };
+    }
+
+    let mut scores: BTreeMap<PathBuf, PrefixScore> = BTreeMap::new();
+    for rel in staged_rels {
+        let components = normal_components(rel);
+        if components.is_empty() {
+            continue;
+        }
+        let last = components.len() - 1;
+        for start in 0..components.len() {
+            let prefix: PathBuf = components[..start].iter().collect();
+            let suffix: PathBuf = components[start..].iter().collect();
+            if content_root.join(&suffix).is_file() {
+                scores.entry(prefix).or_default().file_matches += 1;
+            } else if start < last {
+                let depth = existing_leading_dir_depth(&components[start..last], &content_root);
+                if depth > 0 {
+                    let entry = scores.entry(prefix).or_default();
+                    entry.dir_matches += 1;
+                    entry.dir_depth_sum += depth;
+                }
+            }
+        }
+    }
+
+    let best_anchor = scores
+        .into_iter()
+        .filter(|(_, score)| score.file_matches > 0 || score.dir_matches > 0)
+        .max_by_key(|(prefix, score)| {
+            let prefix_len = normal_components(prefix).len();
+            (
+                score.file_matches,
+                score.dir_matches,
+                score.dir_depth_sum,
+                Reverse(prefix_len),
+            )
+        });
+
+    if let Some((prefix, _score)) = best_anchor {
+        let entries = staged_rels
+            .iter()
+            .map(|rel| {
+                let stripped = if prefix.as_os_str().is_empty() {
+                    Some(rel.as_path())
+                } else {
+                    rel.strip_prefix(&prefix).ok()
+                };
+                if let Some(rest) = stripped.filter(|p| !p.as_os_str().is_empty()) {
+                    ResolvedStagedFile {
+                        targets: vec![content_root.join(rest)],
+                        within_anchor: true,
+                    }
+                } else {
+                    ResolvedStagedFile {
+                        targets: vec![resolve_file_target(rel, &content_root)],
+                        within_anchor: false,
+                    }
+                }
+            })
+            .collect();
+        return StagedResolution { entries };
+    }
+
+    let entries = staged_rels
+        .iter()
+        .map(|rel| ResolvedStagedFile {
+            targets: vec![content_root.join(rel)],
+            within_anchor: true,
+        })
+        .collect();
+    StagedResolution { entries }
+}
+
+fn resolve_flat_targets(archive_rel: &Path, game_root: &Path, content_root: &Path) -> Vec<PathBuf> {
+    if let Some(file_name) = archive_rel.file_name() {
+        let mut matches = Vec::new();
+        find_matching_files(game_root, file_name, &mut matches);
+        if !matches.is_empty() {
+            matches.sort();
+            matches.dedup();
+            return matches;
+        }
+    }
+    vec![resolve_file_target(archive_rel, content_root)]
 }
 
 /// The folder the game's files actually live in.
@@ -198,15 +360,7 @@ pub fn resolve_file_targets(
     let content_root = game_content_root(game_root);
 
     if is_flat_crack {
-        if let Some(file_name) = archive_rel.file_name() {
-            let mut matches = Vec::new();
-            find_matching_files(game_root, file_name, &mut matches);
-            if !matches.is_empty() {
-                matches.sort();
-                matches.dedup();
-                return matches;
-            }
-        }
+        return resolve_flat_targets(archive_rel, game_root, &content_root);
     }
 
     vec![resolve_file_target(archive_rel, &content_root)]
