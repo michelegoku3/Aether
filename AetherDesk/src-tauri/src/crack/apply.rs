@@ -201,7 +201,9 @@ fn apply_one(
     Ok(())
 }
 
-/// Remove only verified applied bytes; pristine originals remain in the backup.
+/// Remove verified applied crack bytes: restore backed-up originals for
+/// replaced game files and delete crack-only files (pruning empty parents).
+/// Pristine originals in the backup remain immutable.
 pub fn remove_applied_crack_files(
     app_id: u32,
     game_root: &Path,
@@ -220,22 +222,38 @@ pub fn remove_applied_crack_files(
         let target = game_root.join(&relative);
         let _ = game_relative_path(&target, game_root)?;
         let record = inventory.files.get(&relative).expect("active record");
-        verify_original(&backup.original_dir().join(&relative), record)?;
-        if let Some(current) = optional_hash(&target)? {
-            if record.original_sha256.as_ref() == Some(&current) {
-                // A pending commit may have failed before touching the live original.
-            } else if record.applied_sha256.as_ref() == Some(&current)
-                || record.pending_sha256.as_ref() == Some(&current)
-            {
-                fs::remove_file(&target)
-                    .map_err(|e| format!("Remove {}: {e}", target.display()))?;
-                removed += 1;
-                remove_empty_parents(&target, game_root);
-            } else {
-                return Err(format!(
-                    "Crack target {} has unrecognized bytes; recovery retained",
-                    target.display()
-                ));
+        let original = backup.original_dir().join(&relative);
+        verify_original(&original, record)?;
+        match optional_hash(&target)? {
+            Some(current) => {
+                if record.original_sha256.as_ref() == Some(&current) {
+                    // Already matches the verified original (a pending commit
+                    // failed before touching the live file, or an earlier
+                    // restore completed before saving the cleared inventory).
+                } else if record.applied_sha256.as_ref() == Some(&current)
+                    || record.pending_sha256.as_ref() == Some(&current)
+                {
+                    if let Some(original_hash) = record.original_sha256.as_deref() {
+                        atomic_copy(&original, &target, original_hash, true)?;
+                    } else {
+                        fs::remove_file(&target)
+                            .map_err(|e| format!("Remove {}: {e}", target.display()))?;
+                        remove_empty_parents(&target, game_root);
+                    }
+                    removed += 1;
+                } else {
+                    return Err(format!(
+                        "Crack target {} has unrecognized bytes; recovery retained",
+                        target.display()
+                    ));
+                }
+            }
+            None => {
+                // Heal a missing replaced file from the verified original backup.
+                if let Some(original_hash) = record.original_sha256.as_deref() {
+                    atomic_copy(&original, &target, original_hash, true)?;
+                    removed += 1;
+                }
             }
         }
         let record = inventory.files.get_mut(&relative).expect("active record");
@@ -330,8 +348,8 @@ mod tests {
             remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
             2
         );
-        assert!(!game.join("a.dll").exists());
-        assert!(!game.join("b.dll").exists());
+        assert_eq!(fs::read(game.join("a.dll")).unwrap(), b"original a");
+        assert_eq!(fs::read(game.join("b.dll")).unwrap(), b"original b");
         assert_eq!(
             fs::read(backup.original_dir().join("a.dll")).unwrap(),
             b"original a"
@@ -628,7 +646,7 @@ mod tests {
             remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
             1
         );
-        assert!(!game.join(&name).exists());
+        assert_eq!(fs::read(game.join(&name)).unwrap(), b"legitimate game file");
         assert_eq!(
             fs::read(backup.original_dir().join(&name)).unwrap(),
             b"legitimate game file"
@@ -847,6 +865,68 @@ mod tests {
             fs::read(game.join("readme.txt")).unwrap(),
             b"inner readme",
             "the file inside the anchored crack root must win over a colliding outer file"
+        );
+    }
+
+    #[test]
+    fn removing_applied_crack_restores_originals_so_subsequent_apply_still_anchors() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("ACMirage.exe"), b"original exe").unwrap();
+
+        fs::create_dir_all(staging.join("files/RUNE")).unwrap();
+        fs::write(staging.join("files/ACMirage.exe"), b"cracked exe v1").unwrap();
+        fs::write(staging.join("files/RUNE/uplay_r264.dll"), b"rune v1").unwrap();
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(
+            remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            2
+        );
+        assert_eq!(
+            fs::read(game.join("ACMirage.exe")).unwrap(),
+            b"original exe",
+            "replaced original must be restored rather than deleted"
+        );
+        assert!(!game.join("RUNE").exists());
+
+        // Applying a second hierarchical crack still sees ACMirage.exe on disk,
+        // so `files/` anchors and `RUNE/` is preserved.
+        fs::write(staging.join("files/ACMirage.exe"), b"cracked exe v2").unwrap();
+        fs::write(staging.join("files/RUNE/uplay_r264.dll"), b"rune v2").unwrap();
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(
+            fs::read(game.join("ACMirage.exe")).unwrap(),
+            b"cracked exe v2"
+        );
+        assert_eq!(
+            fs::read(game.join("RUNE/uplay_r264.dll")).unwrap(),
+            b"rune v2"
+        );
+        assert!(!game.join("uplay_r264.dll").exists());
+        assert_eq!(
+            fs::read(backup.original_dir().join("ACMirage.exe")).unwrap(),
+            b"original exe"
+        );
+    }
+
+    #[test]
+    fn removing_applied_crack_heals_missing_replaced_file_from_original_backup() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("ACMirage.exe"), b"original exe").unwrap();
+        fs::write(staging.join("ACMirage.exe"), b"cracked exe").unwrap();
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        // Simulate the cracked exe being quarantined or removed externally.
+        fs::remove_file(game.join("ACMirage.exe")).unwrap();
+
+        assert_eq!(
+            remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            1
+        );
+        assert_eq!(
+            fs::read(game.join("ACMirage.exe")).unwrap(),
+            b"original exe"
         );
     }
 }

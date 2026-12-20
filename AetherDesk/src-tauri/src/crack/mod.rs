@@ -287,9 +287,9 @@ pub fn reapply_saved_crack(
     })
 }
 
-/// Delete every game file listed in the crack inventory (the crack currently
-/// present in the game install). Originals under `backup/original/` are left
-/// untouched so the user can still recover them; the inventory itself is cleared.
+/// Revert every game file listed in the crack inventory: restore backed-up
+/// originals for replaced files and delete crack-only files. Originals under
+/// `backup/original/` remain immutable and the active inventory is cleared.
 pub fn remove_applied_crack_from_game(
     app_id: u32,
     game_root: &Path,
