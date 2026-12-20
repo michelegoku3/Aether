@@ -138,12 +138,13 @@ pub async fn sync_hubcap_game_manifest(
             AcquisitionPhase::CompletingManifests,
             "Resolving missing manifests...",
         )?;
-        let generation = if settings.hubcap_api_key.trim().is_empty() {
-            crate::manifest::resolver::Generation::PublicMirrorOnly
-        } else {
+        let has_hubcap_key = !settings.hubcap_api_key.trim().is_empty();
+        let generation = if has_hubcap_key {
             crate::manifest::resolver::Generation::SettingsKey(settings.hubcap_api_key.clone())
+        } else {
+            crate::manifest::resolver::Generation::PublicMirrorOnly
         };
-        let resolution = crate::manifest::resolver::resolve_cancellable(
+        let mut resolution = crate::manifest::resolver::resolve_cancellable(
             crate::manifest::resolver::ManifestRequest {
                 steam_path: settings.steam_path.clone(),
                 app_id,
@@ -153,12 +154,59 @@ pub async fn sync_hubcap_game_manifest(
             Some(&cancel),
         )
         .await?;
+        let mut lua_tools_tried = false;
+        if !resolution.is_complete()
+            && crate::providers::luatools_auth::LuaToolsAuth::new()
+                .status()
+                .signed_in
+        {
+            cancel.check()?;
+            lua_tools_tried = true;
+            let remaining_count = resolution.missing.len();
+            crate::desk_log_info!(
+                "hubcap",
+                "Manifest repair trying authenticated LuaTools fallback app_id={} missing={}",
+                app_id,
+                remaining_count
+            );
+            let completion = crate::providers::luatools::LuaToolsClient::new()
+                .complete_manifests(app_id, &resolution.missing)
+                .await;
+            cancel.check()?;
+            let fetched_count = completion.fetched.len();
+            let still_missing: Vec<DepotManifestPin> = completion
+                .failed
+                .into_iter()
+                .map(|(pin, _)| pin)
+                .collect();
+            resolution.generated.extend(completion.fetched);
+            resolution.missing = still_missing;
+            crate::desk_log_info!(
+                "hubcap",
+                "Manifest repair LuaTools fallback complete app_id={} fetched={} still_missing={}",
+                app_id,
+                fetched_count,
+                resolution.missing.len()
+            );
+        }
         report.restored = resolution.restored;
         report.missing = resolution.generated.len() + resolution.missing.len();
         if !resolution.is_complete() {
-            return Err(
-                "A valid authenticated Hubcap API key is required for missing manifests".to_string(),
+            crate::desk_log_warn!(
+                "hubcap",
+                "Explicit game manifest repair incomplete app_id={} missing={} has_hubcap_key={} lua_tools_tried={} pins=[{}]",
+                app_id,
+                resolution.missing.len(),
+                has_hubcap_key,
+                lua_tools_tried,
+                missing_labels(&resolution.missing).join(", ")
             );
+            return Err(format_incomplete_repair_error(
+                app_id,
+                &resolution.missing,
+                has_hubcap_key,
+                lua_tools_tried,
+            ));
         }
         if resolution.generated.is_empty() {
             crate::desk_log_debug!(
@@ -534,4 +582,82 @@ pub async fn export_game_bundle(
         report.manifests_missing.len()
     );
     Ok(report)
+}
+
+fn format_incomplete_repair_error(
+    app_id: u32,
+    missing: &[DepotManifestPin],
+    has_hubcap_key: bool,
+    lua_tools_tried: bool,
+) -> String {
+    let labels = missing_labels(missing);
+    let shown = if labels.len() > 5 {
+        format!("{} (+{} more)", labels[..5].join(", "), labels.len() - 5)
+    } else {
+        labels.join(", ")
+    };
+    let count = missing.len();
+    if has_hubcap_key {
+        if lua_tools_tried {
+            format!(
+                "Could not resolve {count} missing manifest(s) for app {app_id} ({shown}) from public mirror, Hubcap, or LuaTools."
+            )
+        } else {
+            format!(
+                "Could not resolve {count} missing manifest(s) for app {app_id} ({shown}) from public mirror or Hubcap. Sign in to LuaTools in Settings to try LuaTools as an additional source."
+            )
+        }
+    } else if lua_tools_tried {
+        format!(
+            "Could not resolve {count} missing manifest(s) for app {app_id} ({shown}) from public mirror or LuaTools. Configure a Hubcap API key in Settings to generate missing manifests."
+        )
+    } else {
+        format!(
+            "Could not resolve {count} missing manifest(s) for app {app_id} ({shown}). Configure a Hubcap API key or sign in to LuaTools in Settings to fetch missing manifests."
+        )
+    }
+}
+
+#[cfg(test)]
+mod repair_error_tests {
+    use super::*;
+
+    fn sample_pin() -> DepotManifestPin {
+        DepotManifestPin {
+            depot_id: 5586511,
+            manifest_id: "8026030105905033939".to_string(),
+        }
+    }
+
+    #[test]
+    fn error_with_valid_hubcap_key_does_not_blame_missing_key() {
+        let msg = format_incomplete_repair_error(5586510, &[sample_pin()], true, true);
+        assert!(
+            !msg.contains("API key is required"),
+            "must not blame Hubcap key when one is configured: {msg}"
+        );
+        assert!(
+            msg.contains("5586511:8026030105905033939"),
+            "missing pin label: {msg}"
+        );
+        assert!(msg.contains("Hubcap"), "should mention Hubcap: {msg}");
+        assert!(msg.contains("LuaTools"), "should mention LuaTools: {msg}");
+    }
+
+    #[test]
+    fn error_with_hubcap_key_and_without_luatools_mentions_luatools_option() {
+        let msg = format_incomplete_repair_error(5586510, &[sample_pin()], true, false);
+        assert!(!msg.contains("API key is required"), "{msg}");
+        assert!(
+            msg.contains("LuaTools"),
+            "should hint at LuaTools sign-in: {msg}"
+        );
+    }
+
+    #[test]
+    fn error_without_hubcap_key_mentions_missing_pins_and_hubcap_setting() {
+        let msg = format_incomplete_repair_error(5586510, &[sample_pin()], false, false);
+        assert!(msg.contains("5586511:8026030105905033939"), "{msg}");
+        assert!(msg.contains("Hubcap API key"), "{msg}");
+    }
 }
