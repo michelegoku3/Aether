@@ -62,7 +62,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     const targetAppId = String(game.appId);
     selectedAppIdRef.current = targetAppId;
     setSelectedGame(game);
-    setLuaToolsAvailable(false);
+    setLuaToolsAvailable(Boolean(game.has_luatools_manifest));
     setIsRequesting(false);
     sourceTouched.current = false;
 

@@ -28,4 +28,19 @@ describe('GameCard install badge', () => {
     expect(screen.queryByText('Available')).toBeNull();
     expect(screen.queryByText('Installed')).toBeNull();
   });
+
+  it('shows Available badge with LuaTools tooltip when only LuaTools has the game', () => {
+    render(<GameCard game={game({ has_manifest: false, has_luatools_manifest: true })} />);
+
+    const badge = screen.getByText('Available');
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveAttribute('title', 'Available on LuaTools');
+  });
+
+  it('combines Hubcap, LuaTools, and Denuvo in the Available tooltip', () => {
+    render(<GameCard game={game({ has_manifest: true, has_luatools_manifest: true, has_denuvo: true })} />);
+
+    const badge = screen.getByText('Available');
+    expect(badge).toHaveAttribute('title', 'Available on Hubcap & LuaTools, Denuvo detected');
+  });
 });
