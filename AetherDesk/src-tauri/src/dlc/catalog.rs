@@ -78,6 +78,9 @@ pub struct RawDepotInfo {
 #[derive(Debug, Clone, Default)]
 pub struct SteamCmdAppInfo {
     pub name: Option<String>,
+    pub app_type: Option<String>,
+    pub release_state: Option<String>,
+    pub is_retired: bool,
     pub list_of_dlc: Vec<u32>,
     /// Maps `dlc_app_id` -> depots whose `dlcappid` equals `dlc_app_id` (or
     /// self-depots with a valid public manifest GID).
@@ -90,6 +93,26 @@ pub struct SteamCmdAppInfo {
     pub own_depots: Vec<RawDepotInfo>,
     /// True when Steam marks `depots.hasdepotsindlc` or `extended.hasdepotsindlc`.
     pub has_depots_in_dlc: bool,
+}
+
+impl SteamCmdAppInfo {
+    /// Returns true when this appinfo represents a real released (or retired/delisted)
+    /// DLC rather than an unreleased (`prerelease`/`preloadonly`/`unavailable`/`disabled`)
+    /// or empty/private placeholder entry.
+    pub fn is_released_non_empty_dlc(&self) -> bool {
+        let has_name = self.name.as_deref().is_some_and(|n| !n.trim().is_empty());
+        if !has_name {
+            return false;
+        }
+        !matches!(
+            self.release_state
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("prerelease" | "preloadonly" | "unavailable" | "disabled")
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -152,11 +175,22 @@ pub fn parse_steamcmd_json(
         .and_then(|d| d.get(&app_key))
         .ok_or_else(|| format!("SteamCMD response missing data.{app_id}"))?;
 
+    let common = app_node.get("common");
     let mut info = SteamCmdAppInfo {
-        name: app_node
-            .get("common")
+        name: common
             .and_then(|c| c.get("name"))
             .and_then(json_non_empty_str),
+        app_type: common
+            .and_then(|c| c.get("type"))
+            .and_then(json_non_empty_str)
+            .map(|s| s.to_ascii_lowercase()),
+        release_state: common
+            .and_then(|c| c.get("releasestate"))
+            .and_then(json_non_empty_str)
+            .map(|s| s.to_ascii_lowercase()),
+        is_retired: common
+            .and_then(|c| c.get("app_retired_publisher_request"))
+            .is_some_and(json_truthy),
         has_depots_in_dlc: app_node
             .get("depots")
             .and_then(|d| d.get("hasdepotsindlc"))
@@ -324,6 +358,7 @@ pub fn build_dlc_entries(
     base_app_id: u32,
     steamcmd: Option<&SteamCmdAppInfo>,
     store_dlc_ids: &[u32],
+    verified_extra_dlcs: &HashSet<u32>,
     names: &HashMap<u32, String>,
     images: &HashMap<u32, String>,
     lua_state: &DlcLuaState,
@@ -388,9 +423,11 @@ pub fn build_dlc_entries(
         let disabled_in_steam_acf = acf_disabled_dlcs.contains(&dlc_id);
 
         // Filter out unreleased/phantom entries in `listofdlc` when the Store
-        // list is available, unless backed by a real depot or already in Lua.
+        // list is available, unless verified as released/delisted via SteamCMD,
+        // backed by a real depot, or already in Lua.
         if !store_set.is_empty()
             && !store_set.contains(&dlc_id)
+            && !verified_extra_dlcs.contains(&dlc_id)
             && !has_real_depot
             && !in_lua_active
             && !in_lua_disabled
@@ -594,12 +631,67 @@ pub async fn discover_game_dlcs(
         (HashSet::new(), BTreeSet::new())
     };
 
+    // Probe `listofdlc` entries absent from the Store list (e.g. delisted or
+    // hidden pre-order DLCs) via SteamCMD so we keep released/retired DLCs and
+    // filter out only genuinely unreleased or empty phantom entries.
+    let mut verified_extra_dlcs: HashSet<u32> = HashSet::new();
+    let mut extra_names: HashMap<u32, String> = HashMap::new();
+    if !store_dlc_ids.is_empty() {
+        let store_set: HashSet<u32> = store_dlc_ids.iter().copied().collect();
+        let extra_candidates: Vec<u32> = steamcmd
+            .as_ref()
+            .map(|sc| {
+                sc.list_of_dlc
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        !store_set.contains(id)
+                            && !sc
+                                .dlc_depots
+                                .get(id)
+                                .is_some_and(|ds| ds.iter().any(|d| d.public_gid.is_some()))
+                            && !lua_state.active_app_ids.contains(id)
+                            && !lua_state.disabled_app_ids.contains(id)
+                    })
+                    .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !extra_candidates.is_empty() {
+            let sem = Arc::new(tokio::sync::Semaphore::new(
+                HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+            ));
+            let mut join_set = tokio::task::JoinSet::new();
+            for id in extra_candidates {
+                let permit_sem = Arc::clone(&sem);
+                join_set.spawn(async move {
+                    let _permit = permit_sem.acquire_owned().await.ok()?;
+                    let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
+                    Some((id, info))
+                });
+            }
+            while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+                if dlc_info.is_released_non_empty_dlc() {
+                    verified_extra_dlcs.insert(id);
+                    if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
+                        extra_names.insert(id, n.clone());
+                    }
+                    if let Some(ref mut sc) = steamcmd {
+                        merge_dlc_own_depots(sc, id, &dlc_info);
+                    }
+                }
+            }
+        }
+    }
+
     // Collect candidate IDs first so we can batch-fetch names & covers in one
     // `IStoreBrowseService/GetItems/v1` call.
     let pre_entries = build_dlc_entries(
         base_app_id,
         steamcmd.as_ref(),
         &store_dlc_ids,
+        &verified_extra_dlcs,
         &HashMap::new(),
         &HashMap::new(),
         &lua_state,
@@ -609,7 +701,7 @@ pub async fn discover_game_dlcs(
     );
     let dlc_ids: Vec<u32> = pre_entries.iter().map(|e| e.app_id).collect();
 
-    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut names: HashMap<u32, String> = extra_names;
     let mut images: HashMap<u32, String> = HashMap::new();
     if !dlc_ids.is_empty() {
         let metas = store_items::fetch_store_items_for_country(dlc_ids.clone(), "US").await;
@@ -709,6 +801,7 @@ pub async fn discover_game_dlcs(
         base_app_id,
         steamcmd.as_ref(),
         &store_dlc_ids,
+        &verified_extra_dlcs,
         &names,
         &images,
         &lua_state,
@@ -856,6 +949,7 @@ mod tests {
             1000,
             Some(&sc),
             &[2001, 2002, 2003],
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &lua_state,
@@ -980,6 +1074,7 @@ mod tests {
             1000,
             Some(&base),
             &[2005],
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &DlcLuaState::default(),
@@ -1005,5 +1100,109 @@ mod tests {
         assert_eq!(parsed.name.as_deref(), Some("Cosmetic Pass"));
         assert!(parsed.own_depots.is_empty());
         assert!(!parsed.has_depots_in_dlc);
+    }
+
+    #[test]
+    fn parse_steamcmd_classifies_released_delisted_vs_unreleased_and_empty_dlcs() {
+        let delisted = parse_steamcmd_json(
+            1844910,
+            &json!({
+                "data": {
+                    "1844910": {
+                        "common": {
+                            "name": "Ready or Not: Supporter Edition",
+                            "type": "DLC",
+                            "releasestate": "released",
+                            "app_retired_publisher_request": "1"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("delisted dlc");
+        assert_eq!(delisted.app_type.as_deref(), Some("dlc"));
+        assert_eq!(delisted.release_state.as_deref(), Some("released"));
+        assert!(delisted.is_retired);
+        assert!(delisted.is_released_non_empty_dlc());
+
+        let prerelease = parse_steamcmd_json(
+            9999001,
+            &json!({
+                "data": {
+                    "9999001": {
+                        "common": {
+                            "name": "Upcoming Expansion",
+                            "type": "DLC",
+                            "releasestate": "prerelease"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("prerelease dlc");
+        assert!(!prerelease.is_released_non_empty_dlc());
+
+        let empty_phantom = parse_steamcmd_json(
+            9999002,
+            &json!({
+                "data": {
+                    "9999002": {
+                        "_missing_token": true
+                    }
+                }
+            }),
+        )
+        .expect("empty phantom");
+        assert!(!empty_phantom.is_released_non_empty_dlc());
+
+        let hidden_no_state = parse_steamcmd_json(
+            9999003,
+            &json!({
+                "data": {
+                    "9999003": {
+                        "common": {
+                            "name": "Pre-Order Bonus",
+                            "type": "DLC"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("hidden dlc without releasestate");
+        assert!(hidden_no_state.is_released_non_empty_dlc());
+    }
+
+    #[test]
+    fn build_entries_keeps_verified_delisted_dlcs_and_filters_unreleased_phantoms() {
+        let sc = SteamCmdAppInfo {
+            name: Some("Ready or Not".into()),
+            list_of_dlc: vec![1844910, 3015760, 9999001],
+            ..Default::default()
+        };
+        let verified_extra: HashSet<u32> = [1844910].into_iter().collect();
+        let names: HashMap<u32, String> = [
+            (1844910, "Ready or Not: Supporter Edition".into()),
+            (3015760, "Ready or Not: Home Invasion".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        let entries = build_dlc_entries(
+            1144200,
+            Some(&sc),
+            &[3015760],
+            &verified_extra,
+            &names,
+            &HashMap::new(),
+            &DlcLuaState::default(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+
+        let ids: Vec<u32> = entries.iter().map(|e| e.app_id).collect();
+        assert!(ids.contains(&1844910));
+        assert!(ids.contains(&3015760));
+        assert!(!ids.contains(&9999001));
     }
 }
