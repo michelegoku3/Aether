@@ -399,10 +399,102 @@ pub async fn acquire_dlcs_via_luatools_single(
     commit_dlc_entries(steam_root, base_app_id, all_entries, all_manifests, true).await
 }
 
+async fn download_bundle_package(
+    source: DlcBundleSource,
+    api_key: Option<&str>,
+    target_app_id: u32,
+    display_name: &str,
+) -> Result<ManifestPackage, String> {
+    match source {
+        DlcBundleSource::Hubcap => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "Hubcap API key is required in Settings.".to_string())?;
+            let hubcap = HubcapClient::new(key);
+            hubcap.download_lua_package(target_app_id).await
+        }
+        DlcBundleSource::Ryuu => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "Ryuu API key is required in Settings.".to_string())?;
+            RyuuClient::new(key.to_string())
+                .download_lua_package(target_app_id)
+                .await
+        }
+        DlcBundleSource::DepotBox => {
+            let key = api_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "DepotBox API key is required in Settings.".to_string())?;
+            let client = DepotBoxClient::new(key);
+            let job = client.start_job(target_app_id).await?;
+            client
+                .wait_for_package_cancellable(&job, None, |_| {})
+                .await
+        }
+        DlcBundleSource::LuaTools => {
+            let client = LuaToolsClient::new();
+            let sources = client.available_sources(target_app_id).await?;
+            let chosen = sources.first().ok_or_else(|| {
+                format!("No LuaTools sources available for App ID {target_app_id}.")
+            })?;
+            client
+                .download_lua_package_from(target_app_id, chosen, Some(display_name))
+                .await
+        }
+    }
+}
+
+/// Identifies selected DLCs/soundtracks that have expected depots in
+/// `dlc_depot_map` yet received no decryption keys from the base-game bundle.
+pub fn dlcs_needing_standalone_bundle(
+    entries: &[DlcLuaEntry],
+    dlc_depot_map: &HashMap<u32, Vec<u32>>,
+) -> Vec<u32> {
+    entries
+        .iter()
+        .filter(|entry| {
+            let expects_depots = dlc_depot_map
+                .get(&entry.dlc_id)
+                .is_some_and(|depots| !depots.is_empty());
+            let has_any_key = entry.depots.iter().any(|d| d.decryption_key.is_some());
+            expects_depots && !has_any_key
+        })
+        .map(|entry| entry.dlc_id)
+        .collect()
+}
+
+/// Upgrades entries in `base_entries` with keyed depots extracted from a
+/// standalone DLC/soundtrack package (e.g. Steam `Music` apps whose depots are
+/// not shipped inside the parent game's bundle).
+pub fn merge_standalone_bundle_entries(
+    base_entries: &mut Vec<DlcLuaEntry>,
+    standalone_entries: Vec<DlcLuaEntry>,
+) {
+    for standalone in standalone_entries {
+        let standalone_has_key = standalone.depots.iter().any(|d| d.decryption_key.is_some());
+        if let Some(existing) = base_entries
+            .iter_mut()
+            .find(|e| e.dlc_id == standalone.dlc_id)
+        {
+            let existing_has_key = existing.depots.iter().any(|d| d.decryption_key.is_some());
+            if standalone_has_key && !existing_has_key {
+                *existing = standalone;
+            }
+        } else {
+            base_entries.push(standalone);
+        }
+    }
+}
+
 /// Downloads the base game package from a configured provider in memory,
 /// extracts ONLY the selected DLCs and their depots, and merges them into
 /// `<base_app_id>.lua` without injecting `addappid(<base_app_id>)` on owned
-/// games.
+/// games. When a selected depot DLC or standalone soundtrack lacks keys in the
+/// base bundle, falls back to fetching that DLC's own package from the same
+/// provider.
 #[allow(clippy::too_many_arguments)]
 pub async fn acquire_dlcs_via_bundle(
     steam_root: &Path,
@@ -418,63 +510,63 @@ pub async fn acquire_dlcs_via_bundle(
         return Err("Select at least one DLC to extract.".into());
     }
 
-    let package: ManifestPackage = match source {
-        DlcBundleSource::Hubcap => {
-            let key = api_key
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| "Hubcap API key is required in Settings.".to_string())?;
-            let hubcap = HubcapClient::new(key);
-            hubcap.download_lua_package(base_app_id).await?
+    let mut entries: Vec<DlcLuaEntry> = Vec::new();
+    let mut manifest_files: Vec<ManifestPackageFile> = Vec::new();
+    let mut base_err: Option<String> = None;
+
+    match download_bundle_package(source, api_key, base_app_id, base_name).await {
+        Ok(package) => {
+            entries = extract_dlc_entries_from_bundle(
+                &package.lua_content,
+                base_app_id,
+                dlc_ids,
+                dlc_depot_map,
+                dlc_names,
+            );
+            manifest_files.extend(package.manifest_files);
         }
-        DlcBundleSource::Ryuu => {
-            let key = api_key
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| "Ryuu API key is required in Settings.".to_string())?;
-            RyuuClient::new(key.to_string())
-                .download_lua_package(base_app_id)
-                .await?
+        Err(err) => {
+            base_err = Some(err);
         }
-        DlcBundleSource::DepotBox => {
-            let key = api_key
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| "DepotBox API key is required in Settings.".to_string())?;
-            let client = DepotBoxClient::new(key);
-            let job = client.start_job(base_app_id).await?;
-            client
-                .wait_for_package_cancellable(&job, None, |_| {})
-                .await?
-        }
-        DlcBundleSource::LuaTools => {
-            let client = LuaToolsClient::new();
-            let sources = client.available_sources(base_app_id).await?;
-            let chosen = sources.first().ok_or_else(|| {
-                format!("No LuaTools sources available for App ID {base_app_id}.")
-            })?;
-            client
-                .download_lua_package_from(base_app_id, chosen, Some(base_name))
-                .await?
-        }
+    }
+
+    let fallback_ids: Vec<u32> = if base_err.is_some() {
+        dlc_ids
+            .iter()
+            .copied()
+            .filter(|&id| id > 0 && id != base_app_id)
+            .collect()
+    } else {
+        dlcs_needing_standalone_bundle(&entries, dlc_depot_map)
     };
 
-    let entries = extract_dlc_entries_from_bundle(
-        &package.lua_content,
-        base_app_id,
-        dlc_ids,
-        dlc_depot_map,
-        dlc_names,
-    );
+    let mut standalone_ok = 0usize;
+    for dlc_id in fallback_ids {
+        let display = dlc_names
+            .get(&dlc_id)
+            .map(String::as_str)
+            .unwrap_or(base_name);
+        if let Ok(pkg) = download_bundle_package(source, api_key, dlc_id, display).await {
+            let extracted = extract_dlc_entries_from_bundle(
+                &pkg.lua_content,
+                base_app_id,
+                &[dlc_id],
+                dlc_depot_map,
+                dlc_names,
+            );
+            merge_standalone_bundle_entries(&mut entries, extracted);
+            manifest_files.extend(pkg.manifest_files);
+            standalone_ok += 1;
+        }
+    }
 
-    commit_dlc_entries(
-        steam_root,
-        base_app_id,
-        entries,
-        package.manifest_files,
-        true,
-    )
-    .await
+    if let Some(err) = base_err {
+        if standalone_ok == 0 {
+            return Err(err);
+        }
+    }
+
+    commit_dlc_entries(steam_root, base_app_id, entries, manifest_files, true).await
 }
 
 #[cfg(test)]
@@ -544,5 +636,50 @@ mod tests {
         let content = fs::read_to_string(&lua_path).unwrap();
         assert!(content.contains(&format!("addappid(2002, 1, \"{KEY_A}\")")));
         assert!(!content.contains("setManifestid(2002"));
+    }
+
+    #[test]
+    fn standalone_bundle_fallback_identifies_missing_keys_and_upgrades_entries() {
+        let mut depot_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        depot_map.insert(1403070, vec![1403071]);
+        depot_map.insert(2001, vec![2002]);
+
+        let mut base_entries = vec![
+            DlcLuaEntry {
+                dlc_id: 1403070,
+                name: Some("OST".into()),
+                depots: Vec::new(), // Base bundle had no key for soundtrack depot 1403071
+            },
+            DlcLuaEntry {
+                dlc_id: 2001,
+                name: Some("Normal DLC".into()),
+                depots: vec![DlcDepotLuaEntry {
+                    depot_id: 2002,
+                    decryption_key: Some(KEY_A.into()),
+                    manifest_gid: None,
+                    manifest_size: None,
+                }],
+            },
+        ];
+
+        let missing = dlcs_needing_standalone_bundle(&base_entries, &depot_map);
+        assert_eq!(missing, vec![1403070]);
+
+        let standalone = vec![DlcLuaEntry {
+            dlc_id: 1403070,
+            name: Some("OST".into()),
+            depots: vec![DlcDepotLuaEntry {
+                depot_id: 1403071,
+                decryption_key: Some(KEY_A.into()),
+                manifest_gid: Some("8719023380982046788".into()),
+                manifest_size: Some(88_384_447),
+            }],
+        }];
+        merge_standalone_bundle_entries(&mut base_entries, standalone);
+
+        let ost = base_entries.iter().find(|e| e.dlc_id == 1403070).unwrap();
+        assert_eq!(ost.depots.len(), 1);
+        assert_eq!(ost.depots[0].depot_id, 1403071);
+        assert_eq!(ost.depots[0].decryption_key.as_deref(), Some(KEY_A));
     }
 }

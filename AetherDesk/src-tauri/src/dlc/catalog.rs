@@ -354,6 +354,109 @@ pub async fn fetch_steamcmd_appinfo(
     Ok(parsed)
 }
 
+/// Monotonically persists merged DLC-owned depots into the in-memory SteamCMD
+/// cache for `base_app_id` so subsequent `apply`/`toggle`/`remove` commands see
+/// depots discovered via `HasDepotsInDLC` or standalone `music` probing.
+pub fn cache_merged_dlc_depots(base_app_id: u32, merged: &SteamCmdAppInfo) {
+    let Ok(mut guard) = steamcmd_cache().lock() else {
+        return;
+    };
+    if let Some((cached, _)) = guard.get_mut(&base_app_id) {
+        for (&dlc_id, depots) in &merged.dlc_depots {
+            let slot = cached.dlc_depots.entry(dlc_id).or_default();
+            for depot in depots {
+                if depot.public_gid.is_some()
+                    && !cached.base_depot_ids.contains(&depot.depot_id)
+                    && !slot.iter().any(|d| d.depot_id == depot.depot_id)
+                {
+                    slot.push(depot.clone());
+                }
+            }
+            if slot.is_empty() {
+                cached.dlc_depots.remove(&dlc_id);
+            } else {
+                slot.sort_by_key(|d| d.depot_id);
+            }
+        }
+    } else {
+        guard.insert(base_app_id, (merged.clone(), Instant::now()));
+    }
+}
+
+/// Resolves `dlc_id -> Vec<depot_id>` for `target_dlc_ids`, probing individual
+/// DLC/soundtrack appinfos for any target missing from the base app's cached
+/// depot map (safe across cache TTL expiry and concurrent refreshes).
+pub async fn resolve_dlc_depot_map(
+    base_app_id: u32,
+    target_dlc_ids: &[u32],
+) -> (Option<SteamCmdAppInfo>, HashMap<u32, Vec<u32>>) {
+    let mut steamcmd = fetch_steamcmd_appinfo(base_app_id, false).await.ok();
+
+    let mut unique_targets: Vec<u32> = Vec::new();
+    let mut seen = HashSet::new();
+    for &id in target_dlc_ids {
+        if id > 0 && id != base_app_id && seen.insert(id) {
+            let already_known = steamcmd
+                .as_ref()
+                .is_some_and(|sc| sc.dlc_depots.contains_key(&id));
+            if !already_known {
+                unique_targets.push(id);
+            }
+        }
+    }
+
+    let mut fallback_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+    if !unique_targets.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(
+            HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+        ));
+        let mut join_set = tokio::task::JoinSet::new();
+        for id in unique_targets
+            .into_iter()
+            .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+        {
+            let permit_sem = Arc::clone(&sem);
+            join_set.spawn(async move {
+                let _permit = permit_sem.acquire_owned().await.ok()?;
+                let info = fetch_steamcmd_appinfo(id, false).await.ok()?;
+                Some((id, info))
+            });
+        }
+        let mut any_merged = false;
+        while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+            if let Some(ref mut sc) = steamcmd {
+                if merge_dlc_own_depots(sc, id, &dlc_info) > 0 {
+                    any_merged = true;
+                }
+            } else {
+                let ids: Vec<u32> = dlc_info
+                    .own_depots
+                    .iter()
+                    .filter(|d| d.public_gid.is_some() && d.depot_id != base_app_id)
+                    .map(|d| d.depot_id)
+                    .collect();
+                if !ids.is_empty() {
+                    fallback_depots.insert(id, ids);
+                }
+            }
+        }
+        if any_merged {
+            if let Some(ref sc) = steamcmd {
+                cache_merged_dlc_depots(base_app_id, sc);
+            }
+        }
+    }
+
+    let mut map: HashMap<u32, Vec<u32>> = steamcmd
+        .as_ref()
+        .map(|sc| dlc_depot_map_from_steamcmd(sc).into_iter().collect())
+        .unwrap_or_default();
+    for (dlc_id, depots) in fallback_depots {
+        map.entry(dlc_id).or_insert(depots);
+    }
+    (steamcmd, map)
+}
+
 fn is_windows_compatible(os_list: Option<&str>) -> bool {
     let Some(raw) = os_list.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
@@ -828,6 +931,12 @@ pub async fn discover_game_dlcs(
                     names.insert(id, n);
                 }
             }
+        }
+    }
+
+    if let Some(ref sc) = steamcmd {
+        if !sc.dlc_depots.is_empty() {
+            cache_merged_dlc_depots(base_app_id, sc);
         }
     }
 
@@ -1322,5 +1431,44 @@ mod tests {
         // Even if GetItems missed `music`, store-only IDs absent from `listofdlc` are probed.
         let to_probe_fallback = collect_own_depot_probe_ids(&base, &dlc_ids, &HashSet::new());
         assert_eq!(to_probe_fallback, vec![3089910]);
+    }
+
+    #[test]
+    fn cache_merged_dlc_depots_persists_own_depots_for_subsequent_cache_reads() {
+        let base_id = 99_991_052;
+        let mut raw_base = SteamCmdAppInfo {
+            name: Some("Cache Test Base".into()),
+            ..Default::default()
+        };
+        if let Ok(mut guard) = steamcmd_cache().lock() {
+            guard.insert(base_id, (raw_base.clone(), Instant::now()));
+        }
+
+        let ost = SteamCmdAppInfo {
+            name: Some("Cache Test OST".into()),
+            app_type: Some("music".into()),
+            own_depots: vec![RawDepotInfo {
+                depot_id: 1403071,
+                public_gid: Some("8719023380982046788".into()),
+                public_size: Some(88_384_447),
+                os_list: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(merge_dlc_own_depots(&mut raw_base, 1403070, &ost), 1);
+        cache_merged_dlc_depots(base_id, &raw_base);
+
+        let cached = steamcmd_cache()
+            .lock()
+            .unwrap()
+            .get(&base_id)
+            .map(|(info, _)| info.clone())
+            .expect("cached entry");
+        let map = dlc_depot_map_from_steamcmd(&cached);
+        assert_eq!(map.get(&1403070), Some(&vec![1403071]));
+
+        if let Ok(mut guard) = steamcmd_cache().lock() {
+            guard.remove(&base_id);
+        }
     }
 }
