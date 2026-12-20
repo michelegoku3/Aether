@@ -266,6 +266,24 @@ pub async fn commit_dlc_entries(
         format!("Added {added_dlcs} entitlement DLC(s) to {base_app_id}.lua.")
     };
 
+    if !missing_keys_dlcs.is_empty() {
+        crate::desk_log_warn!(
+            "dlc",
+            "Commit DLCs: app={} missing decryption keys for depot DLC(s) {:?}",
+            base_app_id,
+            missing_keys_dlcs
+        );
+    }
+    crate::desk_log_info!(
+        "dlc",
+        "Commit DLCs: app={} added_dlcs={} added_depots={} staged_manifests={} dlc_only={}",
+        base_app_id,
+        added_dlcs,
+        added_depots,
+        staged_manifests,
+        is_dlc_only
+    );
+
     Ok(DlcApplyOutcome {
         added_dlcs,
         added_depots,
@@ -526,6 +544,13 @@ pub async fn acquire_dlcs_via_bundle(
             manifest_files.extend(package.manifest_files);
         }
         Err(err) => {
+            crate::desk_log_warn!(
+                "dlc",
+                "Bundle download failed for base app={} source={:?} (will try standalone fallback): {}",
+                base_app_id,
+                source,
+                err
+            );
             base_err = Some(err);
         }
     }
@@ -540,23 +565,45 @@ pub async fn acquire_dlcs_via_bundle(
         dlcs_needing_standalone_bundle(&entries, dlc_depot_map)
     };
 
+    if !fallback_ids.is_empty() {
+        crate::desk_log_info!(
+            "dlc",
+            "Bundle standalone fallback: base_app={} source={:?} dlcs={:?}",
+            base_app_id,
+            source,
+            fallback_ids
+        );
+    }
+
     let mut standalone_ok = 0usize;
     for dlc_id in fallback_ids {
         let display = dlc_names
             .get(&dlc_id)
             .map(String::as_str)
             .unwrap_or(base_name);
-        if let Ok(pkg) = download_bundle_package(source, api_key, dlc_id, display).await {
-            let extracted = extract_dlc_entries_from_bundle(
-                &pkg.lua_content,
-                base_app_id,
-                &[dlc_id],
-                dlc_depot_map,
-                dlc_names,
-            );
-            merge_standalone_bundle_entries(&mut entries, extracted);
-            manifest_files.extend(pkg.manifest_files);
-            standalone_ok += 1;
+        match download_bundle_package(source, api_key, dlc_id, display).await {
+            Ok(pkg) => {
+                let extracted = extract_dlc_entries_from_bundle(
+                    &pkg.lua_content,
+                    base_app_id,
+                    &[dlc_id],
+                    dlc_depot_map,
+                    dlc_names,
+                );
+                merge_standalone_bundle_entries(&mut entries, extracted);
+                manifest_files.extend(pkg.manifest_files);
+                standalone_ok += 1;
+            }
+            Err(err) => {
+                crate::desk_log_warn!(
+                    "dlc",
+                    "Bundle standalone fallback failed: base_app={} dlc={} source={:?}: {}",
+                    base_app_id,
+                    dlc_id,
+                    source,
+                    err
+                );
+            }
         }
     }
 

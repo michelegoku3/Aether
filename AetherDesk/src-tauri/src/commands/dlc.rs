@@ -124,6 +124,15 @@ pub async fn apply_lua_dlcs(
     let settings = load_settings(&app);
 
     let (steamcmd, dlc_depot_map) = resolve_dlc_depot_map(app_id, &dlc_ids).await;
+    crate::desk_log_info!(
+        "dlc",
+        "Apply DLCs: app={} mode={:?} source={:?} dlc_ids={:?} resolved_depots={:?}",
+        app_id,
+        mode,
+        source,
+        dlc_ids,
+        dlc_depot_map
+    );
 
     let target = {
         let root = steam_root.clone();
@@ -197,6 +206,14 @@ pub async fn toggle_lua_dlc(
     let steam_root = PathBuf::from(command_steam_path(&app)?);
     let (_, mut depot_map) = resolve_dlc_depot_map(app_id, &[dlc_id]).await;
     let exclusive_depots = depot_map.remove(&dlc_id).unwrap_or_default();
+    crate::desk_log_info!(
+        "dlc",
+        "Toggle DLC: app={} dlc={} enabled={} exclusive_depots={:?}",
+        app_id,
+        dlc_id,
+        enabled,
+        exclusive_depots
+    );
     toggle_dlc_in_lua(&steam_root, app_id, dlc_id, &exclusive_depots, enabled).await
 }
 
@@ -209,6 +226,13 @@ pub async fn remove_lua_dlc(
     let steam_root = PathBuf::from(command_steam_path(&app)?);
     let (_, mut depot_map) = resolve_dlc_depot_map(app_id, &[dlc_id]).await;
     let exclusive_depots = depot_map.remove(&dlc_id).unwrap_or_default();
+    crate::desk_log_info!(
+        "dlc",
+        "Remove DLC: app={} dlc={} exclusive_depots={:?}",
+        app_id,
+        dlc_id,
+        exclusive_depots
+    );
     remove_dlc_from_lua(&steam_root, app_id, dlc_id, &exclusive_depots).await
 }
 

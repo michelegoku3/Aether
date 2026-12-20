@@ -445,6 +445,14 @@ pub async fn resolve_dlc_depot_map(
                 cache_merged_dlc_depots(base_app_id, sc);
             }
         }
+        crate::desk_log_debug!(
+            "dlc",
+            "Resolve depot map: app={} targets={:?} probed_merged={} fallback_dlcs={}",
+            base_app_id,
+            target_dlc_ids,
+            any_merged,
+            fallback_depots.len()
+        );
     }
 
     let mut map: HashMap<u32, Vec<u32>> = steamcmd
@@ -717,6 +725,14 @@ pub async fn discover_game_dlcs(
     };
 
     let (steamcmd_res, appdetails_opt) = tokio::join!(steamcmd_fut, appdetails_fut);
+    if let Err(ref err) = steamcmd_res {
+        crate::desk_log_warn!(
+            "dlc",
+            "Discover DLCs: SteamCMD fetch failed for app={}: {}",
+            base_app_id,
+            err
+        );
+    }
     let mut steamcmd = steamcmd_res.ok();
 
     let (store_name, store_dlc_ids, base_image_url) = appdetails_opt
@@ -735,6 +751,17 @@ pub async fn discover_game_dlcs(
             (name, dlcs, image)
         })
         .unwrap_or((None, Vec::new(), None));
+
+    crate::desk_log_info!(
+        "dlc",
+        "Discover DLCs: app={} force_refresh={} steamcmd_ok={} listofdlc={} store_dlcs={} has_depots_in_dlc={}",
+        base_app_id,
+        force_refresh,
+        steamcmd.is_some(),
+        steamcmd.as_ref().map_or(0, |s| s.list_of_dlc.len()),
+        store_dlc_ids.len(),
+        steamcmd.as_ref().is_some_and(|s| s.has_depots_in_dlc)
+    );
 
     let compat = SteamCompat::new(&steam_root.to_string_lossy());
     let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
@@ -792,6 +819,7 @@ pub async fn discover_game_dlcs(
             .unwrap_or_default();
 
         if !extra_candidates.is_empty() {
+            let candidate_count = extra_candidates.len();
             let sem = Arc::new(tokio::sync::Semaphore::new(
                 HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
             ));
@@ -804,8 +832,11 @@ pub async fn discover_game_dlcs(
                     Some((id, info))
                 });
             }
+            let mut kept_count = 0usize;
+            let mut filtered_count = 0usize;
             while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
                 if dlc_info.is_released_non_empty_dlc() {
+                    kept_count += 1;
                     verified_extra_dlcs.insert(id);
                     if dlc_info.is_music() {
                         forced_depot_dlcs.insert(id);
@@ -813,11 +844,41 @@ pub async fn discover_game_dlcs(
                     if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
                         extra_names.insert(id, n.clone());
                     }
-                    if let Some(ref mut sc) = steamcmd {
-                        merge_dlc_own_depots(sc, id, &dlc_info);
-                    }
+                    let merged = steamcmd
+                        .as_mut()
+                        .map_or(0, |sc| merge_dlc_own_depots(sc, id, &dlc_info));
+                    crate::desk_log_debug!(
+                        "dlc",
+                        "Extra listofdlc kept: app={} dlc={} name={:?} release_state={:?} retired={} music={} merged_depots={}",
+                        base_app_id,
+                        id,
+                        dlc_info.name,
+                        dlc_info.release_state,
+                        dlc_info.is_retired,
+                        dlc_info.is_music(),
+                        merged
+                    );
+                } else {
+                    filtered_count += 1;
+                    crate::desk_log_debug!(
+                        "dlc",
+                        "Extra listofdlc filtered: app={} dlc={} name={:?} release_state={:?}",
+                        base_app_id,
+                        id,
+                        dlc_info.name,
+                        dlc_info.release_state
+                    );
                 }
             }
+            crate::desk_log_info!(
+                "dlc",
+                "Extra listofdlc probe: app={} candidates={} kept={} filtered={} unreachable={}",
+                base_app_id,
+                candidate_count,
+                kept_count,
+                filtered_count,
+                candidate_count.saturating_sub(kept_count + filtered_count)
+            );
         }
     }
 
@@ -952,6 +1013,23 @@ pub async fn discover_game_dlcs(
         &local_manifests,
         &acf_installed_depots,
         &acf_disabled_dlcs,
+    );
+
+    let entitlement_count = entries
+        .iter()
+        .filter(|e| e.kind == DlcKind::Entitlement)
+        .count();
+    let depot_count = entries.len().saturating_sub(entitlement_count);
+    crate::desk_log_info!(
+        "dlc",
+        "Catalog ready: app={} total={} entitlement={} depot={} forced_depot={} has_lua={} dlc_only={}",
+        base_app_id,
+        entries.len(),
+        entitlement_count,
+        depot_count,
+        forced_depot_dlcs.len(),
+        has_lua,
+        lua_state.is_dlc_only
     );
 
     let base_name = store_name
