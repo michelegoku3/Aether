@@ -253,6 +253,7 @@ fn test_resolve_staged_targets_reports_strategy_for_each_shape() {
         anchored.strategy,
         ResolutionStrategy::AnchoredPrefix {
             prefix: PathBuf::from("files"),
+            target_base: game_root.to_path_buf(),
             file_matches: 1,
             dir_matches: 0,
         }
@@ -269,6 +270,40 @@ fn test_resolve_staged_targets_reports_strategy_for_each_shape() {
         game_root,
     );
     assert_eq!(direct.strategy, ResolutionStrategy::DirectRelative);
+}
+
+#[test]
+fn test_resolve_staged_targets_anchors_into_subdir_when_installdir_has_siblings() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    let gtaiv = game_root.join("GTAIV");
+    fs::create_dir_all(&gtaiv).unwrap();
+    fs::create_dir_all(game_root.join("Redistributables")).unwrap();
+    fs::write(gtaiv.join("GTAIV.exe"), b"MZ").unwrap();
+
+    let resolved = resolve_staged_targets(
+        &[
+            PathBuf::from("files/1911.dll"),
+            PathBuf::from("files/GTAIV.exe"),
+            PathBuf::from("rzr-grandtheftauto4v12059.nfo"),
+        ],
+        game_root,
+    );
+    assert_eq!(
+        resolved.strategy,
+        ResolutionStrategy::AnchoredPrefix {
+            prefix: PathBuf::from("files"),
+            target_base: gtaiv.clone(),
+            file_matches: 1,
+            dir_matches: 0,
+        }
+    );
+    assert_eq!(resolved.entries[0].targets, vec![gtaiv.join("1911.dll")]);
+    assert_eq!(resolved.entries[1].targets, vec![gtaiv.join("GTAIV.exe")]);
+    assert_eq!(
+        resolved.entries[2].targets,
+        vec![gtaiv.join("rzr-grandtheftauto4v12059.nfo")]
+    );
 }
 
 /// Fallback helper for direct tests with no extra dependencies.

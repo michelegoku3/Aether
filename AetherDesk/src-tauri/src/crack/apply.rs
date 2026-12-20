@@ -987,4 +987,92 @@ mod tests {
             b"original exe"
         );
     }
+
+    #[test]
+    fn gta_iv_wrapper_archive_anchors_into_real_game_subdir_when_installdir_has_redist() {
+        let (_temp, backup, game, staging) = setup();
+        fs::create_dir_all(game.join("GTAIV")).unwrap();
+        fs::create_dir_all(game.join("Redistributables")).unwrap();
+        fs::write(game.join("GTAIV/GTAIV.exe"), b"original exe").unwrap();
+        fs::write(game.join("GTAIV/PlayGTAIV.exe"), b"launcher").unwrap();
+        fs::write(game.join("GTAIV/binkw32.dll"), b"bink").unwrap();
+        fs::write(game.join("Redistributables/vc_redist.exe"), b"redist").unwrap();
+        fs::write(game.join("installscript_sdk.vdf"), b"vdf").unwrap();
+
+        fs::create_dir_all(staging.join("files")).unwrap();
+        fs::write(staging.join("files/GTAIV.exe"), b"cracked exe").unwrap();
+        fs::write(staging.join("files/1911.dll"), b"1911 dll").unwrap();
+        fs::write(staging.join("rzr-grandtheftauto4v12059.nfo"), b"nfo").unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 3);
+        assert_eq!(report.replaced, 1);
+        assert_eq!(
+            fs::read(game.join("GTAIV/GTAIV.exe")).unwrap(),
+            b"cracked exe"
+        );
+        assert_eq!(fs::read(game.join("GTAIV/1911.dll")).unwrap(), b"1911 dll");
+        assert_eq!(
+            fs::read(backup.original_dir().join("GTAIV/GTAIV.exe")).unwrap(),
+            b"original exe"
+        );
+        assert!(!game.join("GTAIV.exe").exists());
+        assert!(!game.join("1911.dll").exists());
+
+        assert_eq!(
+            remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            3
+        );
+        assert_eq!(
+            fs::read(game.join("GTAIV/GTAIV.exe")).unwrap(),
+            b"original exe"
+        );
+        assert!(!game.join("GTAIV/1911.dll").exists());
+    }
+
+    #[test]
+    fn nested_game_subdir_anchor_also_preserves_new_crack_subdirectories() {
+        let (_temp, backup, game, staging) = setup();
+        fs::create_dir_all(game.join("Engine/Binaries/Win64")).unwrap();
+        fs::create_dir_all(game.join("Redist")).unwrap();
+        fs::write(
+            game.join("Engine/Binaries/Win64/Game-Win64-Shipping.exe"),
+            b"original exe",
+        )
+        .unwrap();
+        fs::write(game.join("Redist/dxsetup.exe"), b"redist").unwrap();
+
+        fs::create_dir_all(staging.join("Crack/steam_settings")).unwrap();
+        fs::write(
+            staging.join("Crack/Game-Win64-Shipping.exe"),
+            b"cracked exe",
+        )
+        .unwrap();
+        fs::write(staging.join("Crack/OnlineFix64.dll"), b"fix dll").unwrap();
+        fs::write(
+            staging.join("Crack/steam_settings/configs.user.ini"),
+            b"[user]",
+        )
+        .unwrap();
+
+        let report = apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert_eq!(report.applied, 3);
+        assert_eq!(report.replaced, 1);
+        assert_eq!(
+            fs::read(game.join("Engine/Binaries/Win64/Game-Win64-Shipping.exe")).unwrap(),
+            b"cracked exe"
+        );
+        assert_eq!(
+            fs::read(game.join("Engine/Binaries/Win64/OnlineFix64.dll")).unwrap(),
+            b"fix dll"
+        );
+        assert_eq!(
+            fs::read(game.join("Engine/Binaries/Win64/steam_settings/configs.user.ini")).unwrap(),
+            b"[user]"
+        );
+        assert!(!game.join("Game-Win64-Shipping.exe").exists());
+        assert!(!game.join("OnlineFix64.dll").exists());
+    }
 }

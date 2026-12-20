@@ -27,7 +27,7 @@
 // folder, no executable of its own, and either no other entry at all or a
 // folder named like the installdir (or holding its executable).
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -39,9 +39,11 @@ pub enum ResolutionStrategy {
     /// across the game tree.
     Flat,
     /// A wrapper prefix inside staging anchored against existing game files or
-    /// directories; files under `prefix` keep their relative subdirectories.
+    /// directories under `target_base`; files under `prefix` keep their
+    /// relative subdirectories beneath `target_base`.
     AnchoredPrefix {
         prefix: PathBuf,
+        target_base: PathBuf,
         file_matches: usize,
         dir_matches: usize,
     },
@@ -56,6 +58,7 @@ impl fmt::Display for ResolutionStrategy {
             Self::Flat => write!(f, "flat"),
             Self::AnchoredPrefix {
                 prefix,
+                target_base,
                 file_matches,
                 dir_matches,
             } => {
@@ -66,7 +69,8 @@ impl fmt::Display for ResolutionStrategy {
                 };
                 write!(
                     f,
-                    "anchored prefix '{label}' (file_matches={file_matches}, dir_matches={dir_matches})"
+                    "anchored prefix '{label}' -> '{}' (file_matches={file_matches}, dir_matches={dir_matches})",
+                    target_base.display()
                 )
             }
             Self::DirectRelative => write!(f, "direct relative (no existing anchors)"),
@@ -224,7 +228,7 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
         }
     }
 
-    let best_anchor = scores
+    let best_content_anchor = scores
         .into_iter()
         .filter(|(_, score)| score.file_matches > 0 || score.dir_matches > 0)
         .max_by_key(|(prefix, score)| {
@@ -237,7 +241,36 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
             )
         });
 
-    if let Some((prefix, score)) = best_anchor {
+    let chosen_anchor = match best_content_anchor {
+        Some((prefix, score)) if score.file_matches > 0 => Some((
+            prefix,
+            content_root.clone(),
+            score.file_matches,
+            score.dir_matches,
+        )),
+        other_dir_anchor => {
+            // When `content_root` has no direct file matches (for example
+            // `Grand Theft Auto IV/` holding both `GTAIV/` and
+            // `Redistributables/`), search subdirectories for an existing
+            // file anchor so the wrapper prefix maps onto the real game folder.
+            if let Some((prefix, target_base, file_matches)) =
+                find_subdir_file_anchor(staged_rels, game_root)
+            {
+                Some((prefix, target_base, file_matches, 0))
+            } else {
+                other_dir_anchor.map(|(prefix, score)| {
+                    (
+                        prefix,
+                        content_root.clone(),
+                        score.file_matches,
+                        score.dir_matches,
+                    )
+                })
+            }
+        }
+    };
+
+    if let Some((prefix, target_base, file_matches, dir_matches)) = chosen_anchor {
         let entries = staged_rels
             .iter()
             .map(|rel| {
@@ -249,13 +282,13 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
                 if let Some(rest) = stripped.filter(|p| !p.as_os_str().is_empty()) {
                     ResolvedStagedFile {
                         archive_rel: rel.clone(),
-                        targets: vec![content_root.join(rest)],
+                        targets: vec![target_base.join(rest)],
                         within_anchor: true,
                     }
                 } else {
                     ResolvedStagedFile {
                         archive_rel: rel.clone(),
-                        targets: vec![resolve_file_target(rel, &content_root)],
+                        targets: vec![resolve_file_target(rel, &target_base)],
                         within_anchor: false,
                     }
                 }
@@ -265,8 +298,9 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
             content_root,
             strategy: ResolutionStrategy::AnchoredPrefix {
                 prefix,
-                file_matches: score.file_matches,
-                dir_matches: score.dir_matches,
+                target_base,
+                file_matches,
+                dir_matches,
             },
             entries,
         };
@@ -285,6 +319,114 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
         strategy: ResolutionStrategy::DirectRelative,
         entries,
     }
+}
+
+fn filename_key(name: &OsStr) -> String {
+    let text = name.to_string_lossy();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Index every existing regular file under `dir` whose filename appears in
+/// `wanted`, without following symlinks or junctions.
+fn index_matching_files(
+    dir: &Path,
+    wanted: &HashSet<String>,
+    index: &mut HashMap<String, Vec<PathBuf>>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            index_matching_files(&path, wanted, index);
+        } else if kind.is_file() {
+            if let Some(name) = path.file_name() {
+                let key = filename_key(name);
+                if wanted.contains(&key) {
+                    index.entry(key).or_default().push(path);
+                }
+            }
+        }
+    }
+}
+
+/// Search `game_root` subdirectories for `(prefix, target_base)` pairs where
+/// stripping `prefix` from staged files matches existing game files beneath
+/// `target_base`.
+fn find_subdir_file_anchor(
+    staged_rels: &[PathBuf],
+    game_root: &Path,
+) -> Option<(PathBuf, PathBuf, usize)> {
+    let mut wanted: HashSet<String> = HashSet::new();
+    for rel in staged_rels {
+        if let Some(name) = rel.file_name() {
+            wanted.insert(filename_key(name));
+        }
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+
+    let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    index_matching_files(game_root, &wanted, &mut index);
+    if index.is_empty() {
+        return None;
+    }
+
+    let mut scores: BTreeMap<(PathBuf, PathBuf), usize> = BTreeMap::new();
+    for rel in staged_rels {
+        let components = normal_components(rel);
+        let Some(file_name) = components.last() else {
+            continue;
+        };
+        let Some(matched_paths) = index.get(&filename_key(file_name)) else {
+            continue;
+        };
+        for matched_path in matched_paths {
+            for start in 0..components.len() {
+                let suffix_len = components.len() - start;
+                let mut base = matched_path.as_path();
+                let mut valid = true;
+                for _ in 0..suffix_len {
+                    match base.parent() {
+                        Some(parent) => base = parent,
+                        None => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if !valid || !base.starts_with(game_root) {
+                    continue;
+                }
+                let suffix: PathBuf = components[start..].iter().collect();
+                if base.join(&suffix).is_file() {
+                    let prefix: PathBuf = components[..start].iter().collect();
+                    *scores.entry((prefix, base.to_path_buf())).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    scores
+        .into_iter()
+        .max_by_key(|((prefix, target_base), file_matches)| {
+            let prefix_len = normal_components(prefix).len();
+            let base_depth = target_base
+                .strip_prefix(game_root)
+                .map(|rel| normal_components(rel).len())
+                .unwrap_or(usize::MAX);
+            (*file_matches, Reverse(prefix_len), Reverse(base_depth))
+        })
+        .map(|((prefix, target_base), file_matches)| (prefix, target_base, file_matches))
 }
 
 fn resolve_flat_targets(archive_rel: &Path, game_root: &Path, content_root: &Path) -> Vec<PathBuf> {
