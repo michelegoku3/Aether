@@ -24,6 +24,9 @@ const AVAILABILITY_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const USAGE_TIMEOUT_SECONDS: u64 = 10;
 pub const DAILY_DOWNLOAD_LIMIT: u32 = 25;
 const PUBLIC_MANIFEST_BASE_URL: &str = "https://manifest.luastools.xyz/m";
+/// Cloudflare WAF on `manifest.luastools.xyz` allowlists only the OpenSteamTool
+/// user-agent and rejects all other clients with HTTP 403 Forbidden.
+const PUBLIC_MANIFEST_USER_AGENT: &str = "OpenSteamTool/1.0";
 const PUBLIC_MANIFEST_TIMEOUT_SECONDS: u64 = 15;
 const DOWNLOAD_TIMEOUT_SECONDS: u64 = 5 * 60;
 /// Per-request budget of the per-depot manifest endpoint: one manifest is a
@@ -140,13 +143,22 @@ pub async fn fetch_public_manifest(
     depot_id: u32,
     manifest_gid: u64,
 ) -> Result<Option<Vec<u8>>, String> {
+    fetch_public_manifest_from(PUBLIC_MANIFEST_BASE_URL, depot_id, manifest_gid).await
+}
+
+pub(crate) async fn fetch_public_manifest_from(
+    base_url: &str,
+    depot_id: u32,
+    manifest_gid: u64,
+) -> Result<Option<Vec<u8>>, String> {
     if depot_id == 0 || manifest_gid == 0 {
         return Ok(None);
     }
     let client = http::shared_client(PUBLIC_MANIFEST_TIMEOUT_SECONDS);
-    let url = format!("{PUBLIC_MANIFEST_BASE_URL}/{depot_id}/{manifest_gid}");
+    let url = format!("{base_url}/{depot_id}/{manifest_gid}");
     let response = client
         .get(&url)
+        .header(reqwest::header::USER_AGENT, PUBLIC_MANIFEST_USER_AGENT)
         .timeout(Duration::from_secs(PUBLIC_MANIFEST_TIMEOUT_SECONDS))
         .send()
         .await
@@ -924,5 +936,51 @@ mod usage_tests {
         assert_eq!(parse_content_range_total("0-3/4"), Some(4));
         assert_eq!(parse_content_range_total("*/invalid"), None);
         assert_eq!(parse_content_range_total(""), None);
+    }
+
+    #[tokio::test]
+    async fn public_manifest_mirror_sends_opensteamtool_user_agent_and_handles_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            let mut seen_uas = Vec::new();
+            for status_line in ["HTTP/1.1 404 Not Found", "HTTP/1.1 403 Forbidden"] {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ua = req
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("user-agent")
+                            .then(|| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                seen_uas.push(ua);
+                let resp =
+                    format!("{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.write_all(resp.as_bytes()).await.expect("write");
+            }
+            seen_uas
+        });
+
+        let base = format!("http://{addr}/m");
+        let res_404 = fetch_public_manifest_from(&base, 5586511, 8026030105905033939)
+            .await
+            .expect("404 should return Ok(None)");
+        assert!(res_404.is_none());
+
+        let err_403 = fetch_public_manifest_from(&base, 5586511, 8026030105905033939)
+            .await
+            .expect_err("403 should return Err");
+        assert!(err_403.contains("403"), "unexpected error: {err_403}");
+
+        let seen_uas = server.await.expect("server join");
+        assert_eq!(seen_uas, vec!["OpenSteamTool/1.0", "OpenSteamTool/1.0"]);
     }
 }
