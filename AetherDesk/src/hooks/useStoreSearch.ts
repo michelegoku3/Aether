@@ -11,6 +11,7 @@ export interface StoreGameResult {
   has_denuvo: boolean;
   has_nsfw?: boolean;
   has_delisted?: boolean;
+  store_kind?: string;
   imageUrl?: string;
   heroImageUrl?: string;
 }

@@ -8,8 +8,14 @@ import { preloadGameCovers } from '../../ui/GameCover';
 import { useTrendingStore } from './useTrendingStore';
 
 const ITEMS_PER_PAGE = 20;
-const MAX_LUATOOLS_PAGE_PROBES = 10;
+const MAX_LUATOOLS_PAGE_PROBES = ITEMS_PER_PAGE;
 const LUATOOLS_ENRICH_DEBOUNCE_MS = 300;
+const NON_DLC_STORE_KINDS = new Set(['game', 'demo', 'mod', 'rerelease']);
+
+const isDlcStoreKind = (kind?: string) => {
+  const normalized = kind?.trim().toLowerCase();
+  return Boolean(normalized && !NON_DLC_STORE_KINDS.has(normalized));
+};
 
 interface Params {
   /** Hidden views stay mounted; only the visible tab may start network work. */
@@ -133,11 +139,11 @@ export function useStoreCatalog({ active, settingsRevision, settingsReady }: Par
   }, [active, pageKey]);
 
   useEffect(() => {
-    if (!active || rawPageGames.length === 0 || !activeQuery.trim()) return;
+    if (!active || page !== 1 || rawPageGames.length === 0 || !activeQuery.trim()) return;
     const candidateIds: number[] = [];
     const seen = new Set<number>();
     for (const game of rawPageGames) {
-      if (game.has_manifest) continue;
+      if (game.has_manifest || isDlcStoreKind(game.store_kind)) continue;
       const key = String(game.appId);
       if (luaToolsAvailability[key] !== undefined) continue;
       const numericId = Number(game.appId);
@@ -192,9 +198,9 @@ export function useStoreCatalog({ active, settingsRevision, settingsReady }: Par
       cancelled = true;
       clearTimeout(timer);
     };
-    // pageKey + activeQuery + settingsRevision define the enrichment scope.
+    // page + pageKey + activeQuery + settingsRevision define the enrichment scope.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, pageKey, activeQuery, settingsRevision]);
+  }, [active, page, pageKey, activeQuery, settingsRevision]);
 
   const runSearch = async (query: string) => {
     setPage(1);

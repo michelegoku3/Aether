@@ -197,20 +197,21 @@ describe('useStoreCatalog', () => {
     expect(trendingReset).toHaveBeenCalledTimes(1);
   });
 
-  it('enriches up to 10 non-Hubcap visible search games with LuaTools availability when signed in', async () => {
-    state.results = Array.from({ length: 14 }, (_, index) => ({
+  it('enriches all non-Hubcap non-DLC games on page 1 for LuaTools and skips page 2', async () => {
+    state.results = Array.from({ length: 25 }, (_, index) => ({
       id: index + 1,
       appId: String(index + 1),
       name: `Game ${index + 1}`,
-      // First 2 are already available on Hubcap; remaining 12 are not.
+      // First 2 are already available on Hubcap; index 2 is a DLC; remaining 17 on page 1 should be probed.
       has_manifest: index < 2,
       has_denuvo: false,
+      store_kind: index === 2 ? 'dlc' : 'game',
     }));
     state.activeQuery = 'untangle';
     enrich.mockResolvedValue(state.results);
     mockInvokeCommands({
       get_luatools_auth_status: { signedIn: true },
-      check_luatools_availability_bulk: { '3': true, '4': false },
+      check_luatools_availability_bulk: { '4': true, '5': false },
     });
 
     const { result } = renderHook(() => useStoreCatalog({ active: true, settingsReady: true, settingsRevision: 1 }));
@@ -218,15 +219,21 @@ describe('useStoreCatalog', () => {
     await waitFor(
       () =>
         expect(invokeMock).toHaveBeenCalledWith('check_luatools_availability_bulk', {
-          appIds: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+          appIds: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
         }),
       { timeout: 1500 }
     );
 
-    await waitFor(() => expect(result.current.pageGames[2].has_luatools_manifest).toBe(true));
+    await waitFor(() => expect(result.current.pageGames[3].has_luatools_manifest).toBe(true));
     // Hubcap flag must remain false so StoreDownloadModal does not show a Hubcap dot.
-    expect(result.current.pageGames[2].has_manifest).toBe(false);
-    expect(result.current.pageGames[3].has_luatools_manifest).toBe(false);
+    expect(result.current.pageGames[3].has_manifest).toBe(false);
+    expect(result.current.pageGames[4].has_luatools_manifest).toBe(false);
+
+    // Moving to page 2 must NOT trigger additional bulk LuaTools probes.
+    invokeMock.mockClear();
+    act(() => result.current.setPage(2));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(invokeMock).not.toHaveBeenCalledWith('check_luatools_availability_bulk', expect.anything());
   });
 
   it('skips LuaTools bulk availability when signed out or on trending', async () => {
