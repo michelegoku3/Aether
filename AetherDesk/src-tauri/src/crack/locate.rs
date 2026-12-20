@@ -29,11 +29,55 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
+
+/// How `resolve_staged_targets` mapped a staged crack batch onto the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolutionStrategy {
+    /// Every staged file sat at the staging root; files were matched by name
+    /// across the game tree.
+    Flat,
+    /// A wrapper prefix inside staging anchored against existing game files or
+    /// directories; files under `prefix` keep their relative subdirectories.
+    AnchoredPrefix {
+        prefix: PathBuf,
+        file_matches: usize,
+        dir_matches: usize,
+    },
+    /// Hierarchical archive with no existing file or directory anchors in the
+    /// game; relative paths are preserved under `content_root`.
+    DirectRelative,
+}
+
+impl fmt::Display for ResolutionStrategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flat => write!(f, "flat"),
+            Self::AnchoredPrefix {
+                prefix,
+                file_matches,
+                dir_matches,
+            } => {
+                let label = if prefix.as_os_str().is_empty() {
+                    "<archive root>".to_string()
+                } else {
+                    prefix.display().to_string()
+                };
+                write!(
+                    f,
+                    "anchored prefix '{label}' (file_matches={file_matches}, dir_matches={dir_matches})"
+                )
+            }
+            Self::DirectRelative => write!(f, "direct relative (no existing anchors)"),
+        }
+    }
+}
 
 /// Resolution result for one staged file in a batch.
 #[derive(Debug, Clone)]
 pub struct ResolvedStagedFile {
+    pub archive_rel: PathBuf,
     pub targets: Vec<PathBuf>,
     /// True when the file was placed by the primary batch strategy (or under
     /// the winning anchor prefix), false when it fell back outside the anchor.
@@ -43,6 +87,8 @@ pub struct ResolvedStagedFile {
 /// Full pre-mutation target plan for one staged crack source.
 #[derive(Debug, Clone)]
 pub struct StagedResolution {
+    pub content_root: PathBuf,
+    pub strategy: ResolutionStrategy,
     pub entries: Vec<ResolvedStagedFile>,
 }
 
@@ -71,6 +117,14 @@ fn existing_leading_dir_depth(dirs: &[OsString], base_root: &Path) -> usize {
     depth
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SuffixRank {
+    is_file: bool,
+    parent_is_dir: bool,
+    dir_depth: usize,
+    start: Reverse<usize>,
+}
+
 /// Determine the target location in `base_root` for a staged file whose path
 /// relative to the archive root is `archive_rel`.
 ///
@@ -87,7 +141,7 @@ pub fn resolve_file_target(archive_rel: &Path, base_root: &Path) -> PathBuf {
     }
 
     let last = components.len() - 1;
-    let mut best: Option<((bool, bool, usize, Reverse<usize>), PathBuf)> = None;
+    let mut best: Option<(SuffixRank, PathBuf)> = None;
 
     for start in 0..last {
         let suffix: PathBuf = components[start..].iter().collect();
@@ -97,7 +151,12 @@ pub fn resolve_file_target(archive_rel: &Path, base_root: &Path) -> PathBuf {
         let dir_depth = existing_leading_dir_depth(&components[start..last], base_root);
 
         if is_file || parent_is_dir || dir_depth > 0 {
-            let rank = (is_file, parent_is_dir, dir_depth, Reverse(start));
+            let rank = SuffixRank {
+                is_file,
+                parent_is_dir,
+                dir_depth,
+                start: Reverse(start),
+            };
             if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
                 best = Some((rank, candidate));
             }
@@ -130,11 +189,16 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
         let entries = staged_rels
             .iter()
             .map(|rel| ResolvedStagedFile {
+                archive_rel: rel.clone(),
                 targets: resolve_flat_targets(rel, game_root, &content_root),
                 within_anchor: true,
             })
             .collect();
-        return StagedResolution { entries };
+        return StagedResolution {
+            content_root,
+            strategy: ResolutionStrategy::Flat,
+            entries,
+        };
     }
 
     let mut scores: BTreeMap<PathBuf, PrefixScore> = BTreeMap::new();
@@ -173,7 +237,7 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
             )
         });
 
-    if let Some((prefix, _score)) = best_anchor {
+    if let Some((prefix, score)) = best_anchor {
         let entries = staged_rels
             .iter()
             .map(|rel| {
@@ -184,28 +248,43 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
                 };
                 if let Some(rest) = stripped.filter(|p| !p.as_os_str().is_empty()) {
                     ResolvedStagedFile {
+                        archive_rel: rel.clone(),
                         targets: vec![content_root.join(rest)],
                         within_anchor: true,
                     }
                 } else {
                     ResolvedStagedFile {
+                        archive_rel: rel.clone(),
                         targets: vec![resolve_file_target(rel, &content_root)],
                         within_anchor: false,
                     }
                 }
             })
             .collect();
-        return StagedResolution { entries };
+        return StagedResolution {
+            content_root,
+            strategy: ResolutionStrategy::AnchoredPrefix {
+                prefix,
+                file_matches: score.file_matches,
+                dir_matches: score.dir_matches,
+            },
+            entries,
+        };
     }
 
     let entries = staged_rels
         .iter()
         .map(|rel| ResolvedStagedFile {
+            archive_rel: rel.clone(),
             targets: vec![content_root.join(rel)],
             within_anchor: true,
         })
         .collect();
-    StagedResolution { entries }
+    StagedResolution {
+        content_root,
+        strategy: ResolutionStrategy::DirectRelative,
+        entries,
+    }
 }
 
 fn resolve_flat_targets(archive_rel: &Path, game_root: &Path, content_root: &Path) -> Vec<PathBuf> {
@@ -349,6 +428,7 @@ fn holds_executable_named(folder: &Path, expected_name: &str) -> bool {
 ///
 /// When `is_flat_crack` is false (the crack archive contains folder structure),
 /// it returns `[resolve_file_target(archive_rel, game_content_root)]`.
+#[cfg(test)]
 pub fn resolve_file_targets(
     archive_rel: &Path,
     game_root: &Path,

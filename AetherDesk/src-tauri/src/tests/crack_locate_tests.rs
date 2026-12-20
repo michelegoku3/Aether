@@ -10,7 +10,9 @@
 //!   (the only entry, a name equal to the installdir, or the game's own
 //!   executable inside) and stops when the installdir itself holds one.
 
-use crate::crack::locate::{resolve_file_target, resolve_file_targets};
+use crate::crack::locate::{
+    resolve_file_target, resolve_file_targets, resolve_staged_targets, ResolutionStrategy,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -227,6 +229,46 @@ fn test_resolve_file_target_preserves_new_subdir_under_existing_game_folder() {
             .join("steam_settings")
             .join("configs.user.ini")
     );
+}
+
+#[test]
+fn test_resolve_staged_targets_reports_strategy_for_each_shape() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    fs::write(game_root.join("ACMirage.exe"), b"MZ").unwrap();
+
+    let flat = resolve_staged_targets(&[PathBuf::from("OnlineFix.ini")], game_root);
+    assert_eq!(flat.strategy, ResolutionStrategy::Flat);
+    assert_eq!(flat.content_root, game_root);
+
+    let anchored = resolve_staged_targets(
+        &[
+            PathBuf::from("files/ACMirage.exe"),
+            PathBuf::from("files/RUNE/uplay_r264.dll"),
+            PathBuf::from("rune.nfo"),
+        ],
+        game_root,
+    );
+    assert_eq!(
+        anchored.strategy,
+        ResolutionStrategy::AnchoredPrefix {
+            prefix: PathBuf::from("files"),
+            file_matches: 1,
+            dir_matches: 0,
+        }
+    );
+    assert!(anchored.entries[0].within_anchor);
+    assert!(anchored.entries[1].within_anchor);
+    assert!(!anchored.entries[2].within_anchor);
+
+    let direct = resolve_staged_targets(
+        &[
+            PathBuf::from("OnlineFix.ini"),
+            PathBuf::from("steam_settings/configs.user.ini"),
+        ],
+        game_root,
+    );
+    assert_eq!(direct.strategy, ResolutionStrategy::DirectRelative);
 }
 
 /// Fallback helper for direct tests with no extra dependencies.

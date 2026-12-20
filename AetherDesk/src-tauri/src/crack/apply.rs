@@ -50,6 +50,15 @@ pub fn apply_staged_files(
         })
         .collect::<Result<_, _>>()?;
     let resolution = locate::resolve_staged_targets(&staged_rels, game_root);
+    crate::desk_log_info!(
+        "crack",
+        "AppID {}: planned {} staged file(s) using {} (game_root={}, content_root={})",
+        app_id,
+        staged_rels.len(),
+        resolution.strategy,
+        game_root.display(),
+        resolution.content_root.display()
+    );
 
     // Order anchored entries ahead of fallback entries so a stray file outside
     // the crack root can never overwrite a colliding file inside the anchor.
@@ -73,7 +82,23 @@ pub fn apply_staged_files(
                 relative.clone()
             };
             if !seen_targets.insert(collision_key) {
+                crate::desk_log_warn!(
+                    "crack",
+                    "AppID {}: skipping colliding staged file {} -> {} (already claimed)",
+                    app_id,
+                    entry.archive_rel.display(),
+                    relative
+                );
                 continue;
+            }
+            if !entry.within_anchor {
+                crate::desk_log_info!(
+                    "crack",
+                    "AppID {}: staged file {} outside anchored prefix; fallback target {}",
+                    app_id,
+                    entry.archive_rel.display(),
+                    relative
+                );
             }
             let target = game_root.join(&relative);
             planned.push((source, target, relative));
@@ -218,6 +243,9 @@ pub fn remove_applied_crack_files(
         .map(|(relative, _)| relative.clone())
         .collect();
     let mut removed = 0;
+    let mut restored = 0;
+    let mut deleted = 0;
+    let mut already_original = 0;
     for relative in active {
         let target = game_root.join(&relative);
         let _ = game_relative_path(&target, game_root)?;
@@ -230,15 +258,30 @@ pub fn remove_applied_crack_files(
                     // Already matches the verified original (a pending commit
                     // failed before touching the live file, or an earlier
                     // restore completed before saving the cleared inventory).
+                    already_original += 1;
                 } else if record.applied_sha256.as_ref() == Some(&current)
                     || record.pending_sha256.as_ref() == Some(&current)
                 {
                     if let Some(original_hash) = record.original_sha256.as_deref() {
                         atomic_copy(&original, &target, original_hash, true)?;
+                        restored += 1;
+                        crate::desk_log_info!(
+                            "crack",
+                            "AppID {}: restored original game file {}",
+                            app_id,
+                            target.display()
+                        );
                     } else {
                         fs::remove_file(&target)
                             .map_err(|e| format!("Remove {}: {e}", target.display()))?;
                         remove_empty_parents(&target, game_root);
+                        deleted += 1;
+                        crate::desk_log_info!(
+                            "crack",
+                            "AppID {}: deleted crack-only file {}",
+                            app_id,
+                            target.display()
+                        );
                     }
                     removed += 1;
                 } else {
@@ -252,7 +295,14 @@ pub fn remove_applied_crack_files(
                 // Heal a missing replaced file from the verified original backup.
                 if let Some(original_hash) = record.original_sha256.as_deref() {
                     atomic_copy(&original, &target, original_hash, true)?;
+                    restored += 1;
                     removed += 1;
+                    crate::desk_log_info!(
+                        "crack",
+                        "AppID {}: healed missing original game file from backup {}",
+                        app_id,
+                        target.display()
+                    );
                 }
             }
         }
@@ -261,6 +311,14 @@ pub fn remove_applied_crack_files(
         record.pending_sha256 = None;
         save_recovery(backup, app_id, &inventory)?;
     }
+    crate::desk_log_info!(
+        "crack",
+        "AppID {}: crack removal summary: {} restored, {} deleted, {} already original",
+        app_id,
+        restored,
+        deleted,
+        already_original
+    );
     // Also repairs/clears a legacy inventory after an interrupted final save.
     save_recovery(backup, app_id, &inventory)?;
     Ok(removed)
