@@ -17,9 +17,97 @@
 //!     the whole Steam family and wait until the main process releases the
 //!     Steam folder.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Minimal process refresh: PID + name only, avoiding disk/network/exe-path
+/// queries that can stall on hung processes or waste CPU on the 1 s poller.
+pub(crate) fn refresh_process_names(sys: &mut sysinfo::System) {
+    sys.refresh_processes_specifics(sysinfo::ProcessRefreshKind::new());
+}
+
+/// Process refresh that also resolves executable paths (used only to match
+/// running games under `<library>/steamapps/common`).
+fn refresh_process_exes(sys: &mut sysinfo::System) {
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessRefreshKind::new().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KillStage {
+    OpenProcess,
+    TerminateProcess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KillOutcome {
+    Terminated,
+    AlreadyExited,
+    AlreadyTerminating,
+    AccessDenied,
+    Failed(u32),
+}
+
+impl KillOutcome {
+    fn as_tag(self) -> String {
+        match self {
+            Self::Terminated => "terminated".to_string(),
+            Self::AlreadyExited => "already_exited".to_string(),
+            Self::AlreadyTerminating => "already_terminating".to_string(),
+            Self::AccessDenied => "access_denied".to_string(),
+            Self::Failed(code) => format!("err_{code}"),
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_win32_kill_error(stage: KillStage, err: u32) -> KillOutcome {
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+
+    match (stage, err) {
+        (KillStage::OpenProcess, ERROR_INVALID_PARAMETER) => KillOutcome::AlreadyExited,
+        (KillStage::OpenProcess, ERROR_ACCESS_DENIED) => KillOutcome::AccessDenied,
+        (KillStage::TerminateProcess, ERROR_ACCESS_DENIED) => KillOutcome::AlreadyTerminating,
+        (_, code) => KillOutcome::Failed(code),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_process(process: &sysinfo::Process) -> KillOutcome {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    let pid = process.pid().as_u32();
+    // SAFETY: OpenProcess / TerminateProcess / CloseHandle are standard Win32
+    // process APIs taking a POD PID and returning a handle checked for null
+    // before use and always closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return classify_win32_kill_error(KillStage::OpenProcess, GetLastError());
+        }
+        let ok = TerminateProcess(handle, 1);
+        let err = if ok == 0 { GetLastError() } else { 0 };
+        CloseHandle(handle);
+        if ok != 0 {
+            KillOutcome::Terminated
+        } else {
+            classify_win32_kill_error(KillStage::TerminateProcess, err)
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_process(process: &sysinfo::Process) -> KillOutcome {
+    if process.kill() {
+        KillOutcome::Terminated
+    } else {
+        KillOutcome::AlreadyExited
+    }
+}
 
 const KILL_SETTLE: Duration = Duration::from_millis(600);
 const GRACEFUL_SETTLE: Duration = Duration::from_millis(300);
@@ -113,14 +201,14 @@ fn family_names(sys: &sysinfo::System) -> Vec<String> {
 /// Fresh process snapshot for destructive migrations and DLL changes.
 pub fn is_steam_running_fresh() -> bool {
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes();
+    refresh_process_names(&mut sys);
     snapshot_has_steam(&sys)
 }
 
 /// Fresh process snapshot checking the whole Steam family (client + helpers).
 pub fn is_steam_family_running_fresh() -> bool {
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes();
+    refresh_process_names(&mut sys);
     snapshot_has_steam_family(&sys)
 }
 
@@ -157,15 +245,18 @@ pub fn ensure_steam_closed_with_message(
         SteamGate::Proceed => Ok(()),
         SteamGate::Refuse => Err(refuse_message.to_string()),
         SteamGate::CloseSteam => {
+            let started = Instant::now();
             crate::desk_log_info!(
                 "lifecycle",
-                "Closing Steam and any running game before {operation_label}"
+                "Closing Steam and any running game before {operation_label} (elevated={})",
+                crate::core::elevation::is_elevated()
             );
             close_steam(steam_root)?;
             crate::core::steam_monitor::mark(false);
             crate::desk_log_info!(
                 "lifecycle",
-                "Steam close step finished; continuing with {operation_label}"
+                "Steam close step finished in {} ms; continuing with {operation_label}",
+                started.elapsed().as_millis()
             );
             Ok(())
         }
@@ -213,30 +304,36 @@ pub fn spawn_allowed(killed: bool, family_gone: bool) -> bool {
 /// empty, mirroring `close_running_games`.
 fn kill_matching(matches: impl Fn(&str) -> bool) -> bool {
     let started = Instant::now();
-    let mut sys = sysinfo::System::new_all();
-    let mut signalled: BTreeSet<String> = BTreeSet::new();
+    let mut sys = sysinfo::System::new();
+    let mut signalled: BTreeMap<String, KillOutcome> = BTreeMap::new();
     let mut passes = 0u32;
     loop {
-        sys.refresh_processes();
+        refresh_process_names(&mut sys);
         passes += 1;
-        let mut alive: BTreeSet<String> = BTreeSet::new();
+        let mut alive: BTreeMap<String, KillOutcome> = BTreeMap::new();
         for process in sys.processes().values() {
             if matches(process.name()) {
                 let label = format!("{}({})", process.name(), process.pid().as_u32());
-                alive.insert(label.clone());
-                let _ = process.kill();
-                signalled.insert(label);
+                let outcome = terminate_process(process);
+                alive.insert(label.clone(), outcome);
+                signalled.insert(label, outcome);
             }
         }
         match kill_step(alive.len(), started.elapsed(), KILL_TIMEOUT) {
             KillStep::Done => break,
             KillStep::GiveUp => {
+                let summary = alive
+                    .into_iter()
+                    .map(|(label, outcome)| format!("{label}[{}]", outcome.as_tag()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 crate::desk_log_warn!(
                     "lifecycle",
-                    "Steam family kill: still present after {} ms ({} pass(es)): {}",
+                    "Steam family kill: still present after {} ms ({} pass(es), elevated={}): {}",
                     started.elapsed().as_millis(),
                     passes,
-                    alive.into_iter().collect::<Vec<_>>().join(", ")
+                    crate::core::elevation::is_elevated(),
+                    summary
                 );
                 break;
             }
@@ -244,12 +341,19 @@ fn kill_matching(matches: impl Fn(&str) -> bool) -> bool {
         }
     }
     if !signalled.is_empty() {
+        let summary = signalled
+            .iter()
+            .map(|(label, outcome)| format!("{label}[{}]", outcome.as_tag()))
+            .collect::<Vec<_>>()
+            .join(", ");
         crate::desk_log_info!(
             "lifecycle",
-            "Steam family kill: signalled {} process(es) in {} pass(es): {}",
+            "Steam family kill: signalled {} process(es) in {} pass(es) ({} ms, elevated={}): {}",
             signalled.len(),
             passes,
-            signalled.iter().cloned().collect::<Vec<_>>().join(", ")
+            started.elapsed().as_millis(),
+            crate::core::elevation::is_elevated(),
+            summary
         );
         // Give the OS a moment to release the pipe and cache handles, not just
         // to drop the processes from the snapshot.
@@ -310,9 +414,18 @@ fn request_graceful_steam_shutdown(steam_dir: &Path) -> bool {
 /// closes its client pipes and helpers gracefully, and fall back to force-kill
 /// only if the graceful window expires.
 pub fn shutdown_steam_for_restart(steam_dir: &Path) -> ShutdownOutcome {
-    if !is_steam_family_running_fresh() {
+    let mut initial_sys = sysinfo::System::new();
+    refresh_process_names(&mut initial_sys);
+    let initial = family_names(&initial_sys);
+    if initial.is_empty() {
         return ShutdownOutcome::NotRunning;
     }
+    crate::desk_log_info!(
+        "lifecycle",
+        "shutdown_steam_for_restart: initial family (elevated={}): {}",
+        crate::core::elevation::is_elevated(),
+        initial.join(", ")
+    );
     if request_graceful_steam_shutdown(steam_dir) {
         crate::desk_log_info!(
             "lifecycle",
@@ -410,10 +523,10 @@ fn close_running_games(roots: &[PathBuf]) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let deadline = Instant::now() + GAME_GONE_TIMEOUT;
-    let mut sys = sysinfo::System::new_all();
+    let mut sys = sysinfo::System::new();
     let mut matched = BTreeSet::new();
     loop {
-        sys.refresh_processes();
+        refresh_process_exes(&mut sys);
         let mut alive = BTreeSet::new();
         for process in sys.processes().values() {
             let Some(exe) = process.exe() else {
@@ -425,7 +538,16 @@ fn close_running_games(roots: &[PathBuf]) -> Result<Vec<String>, String> {
             let name = process.name().to_string();
             matched.insert(name.clone());
             alive.insert(name);
-            let _ = process.kill();
+            let outcome = terminate_process(process);
+            if matches!(outcome, KillOutcome::AccessDenied | KillOutcome::Failed(_)) {
+                crate::desk_log_warn!(
+                    "lifecycle",
+                    "Game kill {}({}) -> {}",
+                    process.name(),
+                    process.pid().as_u32(),
+                    outcome.as_tag()
+                );
+            }
         }
         if alive.is_empty() {
             return Ok(matched.into_iter().collect());
@@ -490,10 +612,10 @@ pub fn wait_steam_family_gone() -> bool {
 fn wait_steam_family_gone_for(timeout: Duration) -> bool {
     let started = Instant::now();
     let deadline = started + timeout;
-    let mut sys = sysinfo::System::new_all();
+    let mut sys = sysinfo::System::new();
     let mut watch = GoneWatch::default();
     loop {
-        sys.refresh_processes();
+        refresh_process_names(&mut sys);
         let present = snapshot_has_steam_family(&sys);
         if watch.observe(present) {
             crate::desk_log_info!(
@@ -757,5 +879,32 @@ mod tests {
         assert!(roots.contains(&extra.join("steamapps").join("common")));
         // A library without a common folder contributes nothing.
         assert_eq!(roots.len(), 2);
+    }
+
+    #[test]
+    fn win32_kill_errors_distinguish_elevation_from_already_terminating_process() {
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+
+        // OpenProcess denied = privilege boundary (e.g. elevated Steam).
+        assert_eq!(
+            classify_win32_kill_error(KillStage::OpenProcess, ERROR_ACCESS_DENIED),
+            KillOutcome::AccessDenied
+        );
+        // OpenProcess invalid parameter = PID disappeared between snapshot and open.
+        assert_eq!(
+            classify_win32_kill_error(KillStage::OpenProcess, ERROR_INVALID_PARAMETER),
+            KillOutcome::AlreadyExited
+        );
+        // OpenProcess succeeded, TerminateProcess denied = process already in
+        // STATUS_PROCESS_IS_TERMINATING (kernel/WER teardown).
+        assert_eq!(
+            classify_win32_kill_error(KillStage::TerminateProcess, ERROR_ACCESS_DENIED),
+            KillOutcome::AlreadyTerminating
+        );
+        assert_eq!(
+            classify_win32_kill_error(KillStage::TerminateProcess, 1234),
+            KillOutcome::Failed(1234)
+        );
     }
 }

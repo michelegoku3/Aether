@@ -53,8 +53,8 @@ pub fn start(app: AppHandle) {
     // Initial SYNCHRONOUS scan: the state is correct before the webview even
     // mounts, so the first `is_steam_running` (Start/Restart label at boot)
     // already reads the right value when Steam is open.
-    let mut sys = sysinfo::System::new_all();
-    sys.refresh_processes();
+    let mut sys = sysinfo::System::new();
+    crate::core::steam_process::refresh_process_names(&mut sys);
     STEAM_RUNNING.store(
         crate::core::steam_process::snapshot_has_steam(&sys),
         Ordering::Relaxed,
@@ -69,10 +69,10 @@ pub fn start(app: AppHandle) {
                 "Steam process monitor started (poll every {:?})",
                 POLL_INTERVAL
             );
-            let mut sys = sysinfo::System::new_all();
+            let mut sys = sysinfo::System::new();
             let mut first = true;
             loop {
-                sys.refresh_processes();
+                crate::core::steam_process::refresh_process_names(&mut sys);
                 let running = crate::core::steam_process::snapshot_has_steam(&sys);
                 let prev = STEAM_RUNNING.swap(running, Ordering::Relaxed);
                 if running != prev || first {
