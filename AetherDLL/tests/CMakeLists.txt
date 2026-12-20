@@ -104,7 +104,7 @@ if(MSVC)
 else()
     target_compile_options(core_unit_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
-foreach(case strings paths policy worker budget settings registry workers netpacket sentinel structguard gamesplayed_format donorpool donorpool_learning donorpool_snapshot schema_cache schema_transcription schema_cache_restore donor_probe keyvalues vdftext jsonutil_escapes manifest_identity ipcreply snapshot_merge ttlcache hexcodec signature ipcspec jsonwriter manifest_contract schema_buckets workers_reap_slow workers_race acfowner installeddepots ownership loginusers steamuicss steamuipatch callbackcopy memory payloadattest productinfo_queue hubcap_key steam_beta startup_notice_policy overview depot_plan package_seed license_dispatch recheck achievement_state achievement_bitfield achievement_prefetch achievement_schema achievement_export achievement_policy family_banner family_lender pattern_state pattern_sidecar signature_scan send_origin retired_depot_keys retired_depot_keys_codec uninstall_cleanup presence_session invite_rewriter hook_telemetry cloud_sync_trigger store_cdp store_ui_policy ticket_reply_policy ticket_warmup_policy)
+foreach(case strings paths policy worker budget settings registry workers netpacket sentinel structguard gamesplayed_format donorpool donorpool_learning donorpool_snapshot schema_cache schema_transcription schema_cache_restore donor_probe keyvalues vdftext jsonutil_escapes manifest_identity ipcreply snapshot_merge ttlcache hexcodec signature ipcspec jsonwriter manifest_contract schema_buckets workers_reap_slow workers_race workers_process_exit acfowner installeddepots ownership loginusers steamuicss steamuipatch callbackcopy memory payloadattest productinfo_queue hubcap_key steam_beta startup_notice_policy overview depot_plan package_seed license_dispatch recheck achievement_state achievement_bitfield achievement_prefetch achievement_schema achievement_export achievement_policy family_banner family_lender pattern_state pattern_sidecar signature_scan send_origin retired_depot_keys retired_depot_keys_codec uninstall_cleanup presence_session invite_rewriter hook_telemetry cloud_sync_trigger store_cdp store_ui_policy ticket_reply_policy ticket_warmup_policy)
     add_test(NAME ${case} COMMAND core_unit_tests ${case})
 endforeach()
 # The wire-contract golden blobs assert the field numbers of the generated
@@ -147,7 +147,7 @@ foreach(case registry_first flush_first concurrent job_failure registration_refu
     set_tests_properties(backup_${case} PROPERTIES TIMEOUT 10)
 endforeach()
 
-set_tests_properties(workers workers_reap_slow workers_race PROPERTIES TIMEOUT 15)
+set_tests_properties(workers workers_reap_slow workers_race workers_process_exit PROPERTIES TIMEOUT 15)
 
 # Wire-contract tests: real ManifestRestore/BackupIo/Settings/Workers/Logger/
 # RuntimeHttp against temp-dir fixtures, with only out-of-process collaborators

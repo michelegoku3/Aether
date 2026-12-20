@@ -274,6 +274,28 @@ void WorkersReapSlow() {
     w::Shutdown();
 }
 
+// Normal Steam shutdown (`steam.exe -shutdown` -> ExitProcess) never calls
+// AetherCoreShutdown(): CRT atexit runs while background threads are still
+// registered as joinable std::thread objects. Process-lifetime holders must
+// prevent ~std::thread() from invoking std::terminate() and triggering WER.
+void WorkersProcessExit() {
+    namespace w = ac::workers;
+
+    std::atomic<bool> jobRan{false};
+    CHECK(w::Submit([&] { jobRan.store(true); }));
+    auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!jobRan.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    CHECK(jobRan.load());
+
+    CHECK(w::StartWorker("exit_survivor", [](std::atomic<bool>& stop) {
+        while (!stop.load())
+            std::this_thread::sleep_for(50ms);
+    }));
+    // Deliberately return without calling w::Shutdown(): process exit must
+    // return 0 cleanly instead of calling std::terminate().
+}
+
 // TtlCache: LRU eviction, TTL expiry, negative caching; pins the Get-under-lock regression.
 void TtlCacheTest() {
 

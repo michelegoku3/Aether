@@ -80,6 +80,7 @@ void Settings();
 void Workers();
 void WorkersReapSlow();
 void WorkersShutdownRace();
+void WorkersProcessExit();
 void SchemaBuckets();
 void Registry();
 void NetPacket();

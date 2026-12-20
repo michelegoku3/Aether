@@ -24,7 +24,14 @@ struct TaskQueue {
     std::thread worker;
     bool stopped = false;
 };
-TaskQueue s_queue;
+// Immortal holder on purpose (same pattern as Logger and StatusWriter): the
+// DLL is pinned via PinSelf, so normal Steam ExitProcess runs CRT atexit
+// without calling Shutdown(). Destroying a joinable std::thread there would
+// invoke std::terminate() and stall Steam exit under Windows Error Reporting.
+TaskQueue& Queue() {
+    static auto* queue = new TaskQueue();
+    return *queue;
+}
 
 void RunJob(const std::function<void()>& job, const char* origin) {
     try {
@@ -37,26 +44,28 @@ void RunJob(const std::function<void()>& job, const char* origin) {
 }
 
 void QueueLoop() {
+    auto& queue = Queue();
     for (;;) {
         std::function<void()> job;
         {
-            std::unique_lock<std::mutex> lock(s_queue.mutex);
-            s_queue.cv.wait(lock, [] { return s_queue.stopped || !s_queue.jobs.empty(); });
-            if (s_queue.jobs.empty()) {
-                if (s_queue.stopped)
+            std::unique_lock<std::mutex> lock(queue.mutex);
+            queue.cv.wait(lock, [&queue] { return queue.stopped || !queue.jobs.empty(); });
+            if (queue.jobs.empty()) {
+                if (queue.stopped)
                     return;
                 continue; // spurious wake
             }
-            job = std::move(s_queue.jobs.front());
-            s_queue.jobs.pop_front();
+            job = std::move(queue.jobs.front());
+            queue.jobs.pop_front();
         }
         RunJob(job, "TaskQueue");
     }
 }
 
 void EnsureQueueLocked() {
-    if (!s_queue.worker.joinable()) {
-        s_queue.worker = std::thread(QueueLoop);
+    auto& queue = Queue();
+    if (!queue.worker.joinable()) {
+        queue.worker = std::thread(QueueLoop);
         AC_LOG_INFO(kModule, "Task queue worker started.");
     }
 }
@@ -69,20 +78,30 @@ struct WorkerEntry {
     std::thread thread;
 };
 
-std::mutex s_registryMutex;
-std::vector<WorkerEntry> s_workers;
+struct WorkerRegistry {
+    std::mutex mutex;
+    std::vector<WorkerEntry> workers;
+};
+
+// Immortal holder on purpose (same invariant as Queue() above).
+WorkerRegistry& Registry() {
+    static auto* registry = new WorkerRegistry();
+    return *registry;
+}
+
 std::atomic<bool> s_shutDown{false};
 std::atomic<std::uint64_t> s_startedCount{0};
 
 // Collects finished worker threads WITHOUT joining: the caller joins them
-// after releasing s_registryMutex. Joining under the lock would stall every
+// after releasing Registry().mutex. Joining under the lock would stall every
 // other StartWorker/SummaryText while a stuck worker winds down.
 std::vector<std::thread> TakeCompletedLocked() {
+    auto& workers = Registry().workers;
     std::vector<std::thread> joined;
-    for (auto it = s_workers.begin(); it != s_workers.end();) {
+    for (auto it = workers.begin(); it != workers.end();) {
         if (it->done && it->done->load() && it->thread.joinable()) {
             joined.push_back(std::move(it->thread));
-            it = s_workers.erase(it);
+            it = workers.erase(it);
         } else {
             ++it;
         }
@@ -95,14 +114,15 @@ std::vector<std::thread> TakeCompletedLocked() {
 bool Submit(std::function<void()> job) {
     if (!job || s_shutDown.load())
         return false;
+    auto& queue = Queue();
     {
-        std::lock_guard<std::mutex> lock(s_queue.mutex);
-        if (s_queue.stopped)
+        std::lock_guard<std::mutex> lock(queue.mutex);
+        if (queue.stopped)
             return false;
         EnsureQueueLocked();
-        s_queue.jobs.push_back(std::move(job));
+        queue.jobs.push_back(std::move(job));
     }
-    s_queue.cv.notify_one();
+    queue.cv.notify_one();
     return true;
 }
 
@@ -117,13 +137,14 @@ bool StartWorker(const std::string& name, std::function<void(std::atomic<bool>&)
     auto future = finished->get_future().share();
     std::vector<std::thread> reaped;
     bool started = false;
+    auto& registry = Registry();
     {
-        std::lock_guard<std::mutex> lock(s_registryMutex);
+        std::lock_guard<std::mutex> lock(registry.mutex);
         // Shutdown may have won after the optimistic check above.
         if (!s_shutDown.load()) {
             reaped = TakeCompletedLocked();
-            s_workers.push_back(WorkerEntry{name, stop, done, {}});
-            WorkerEntry& entry = s_workers.back();
+            registry.workers.push_back(WorkerEntry{name, stop, done, {}});
+            WorkerEntry& entry = registry.workers.back();
             // The lambda captures COPIES (name/stop/done): the vector may reallocate
             // on every StartWorker, so no references to elements.
             try {
@@ -147,10 +168,10 @@ bool StartWorker(const std::string& name, std::function<void(std::atomic<bool>&)
                 if (completion)
                     *completion = std::move(future);
             } catch (const std::exception& e) {
-                s_workers.pop_back(); // no phantom entry on thread-creation failure
+                registry.workers.pop_back(); // no phantom entry on thread-creation failure
                 AC_LOG_WARN(kModule, "Worker '%s' failed to start: %s", name.c_str(), e.what());
             } catch (...) {
-                s_workers.pop_back(); // no phantom entry on thread-creation failure
+                registry.workers.pop_back(); // no phantom entry on thread-creation failure
                 AC_LOG_WARN(kModule, "Worker '%s' failed to start (unknown exception).", name.c_str());
             }
         }
@@ -170,20 +191,22 @@ bool StartWorker(const std::string& name, std::function<void(std::atomic<bool>&)
 }
 
 std::string SummaryText() {
+    auto& registry = Registry();
+    auto& queue = Queue();
     std::size_t registered = 0;
     std::size_t running = 0;
     {
-        std::lock_guard<std::mutex> lock(s_registryMutex);
-        registered = s_workers.size();
-        for (const auto& w : s_workers) {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        registered = registry.workers.size();
+        for (const auto& w : registry.workers) {
             if (w.done && !w.done->load())
                 ++running;
         }
     }
     std::size_t queued = 0;
     {
-        std::lock_guard<std::mutex> lock(s_queue.mutex);
-        queued = s_queue.jobs.size();
+        std::lock_guard<std::mutex> lock(queue.mutex);
+        queued = queue.jobs.size();
     }
     return "workers_registered=" + std::to_string(registered) + " running=" + std::to_string(running) +
            " queued_jobs=" + std::to_string(queued) + " total_started=" + std::to_string(s_startedCount.load());
@@ -193,11 +216,13 @@ void Shutdown() {
     if (s_shutDown.exchange(true))
         return;
     AC_LOG_INFO(kModule, "Shutdown requested (%s).", SummaryText().c_str());
+    auto& registry = Registry();
+    auto& queue = Queue();
 
     // 1. Signal every long-lived worker.
     {
-        std::lock_guard<std::mutex> lock(s_registryMutex);
-        for (auto& w : s_workers)
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        for (auto& w : registry.workers)
             w.stop->store(true);
     }
 
@@ -205,11 +230,11 @@ void Shutdown() {
     //    scheduled before shutdown is silently lost.
     std::deque<std::function<void()>> remaining;
     {
-        std::lock_guard<std::mutex> lock(s_queue.mutex);
-        s_queue.stopped = true;
-        remaining = std::move(s_queue.jobs);
+        std::lock_guard<std::mutex> lock(queue.mutex);
+        queue.stopped = true;
+        remaining = std::move(queue.jobs);
     }
-    s_queue.cv.notify_all();
+    queue.cv.notify_all();
     if (!remaining.empty()) {
         AC_LOG_INFO(kModule, "Draining %zu pending task-queue job(s).", remaining.size());
     }
@@ -218,9 +243,9 @@ void Shutdown() {
     {
         std::thread worker;
         {
-            std::lock_guard<std::mutex> lock(s_queue.mutex);
-            if (s_queue.worker.joinable())
-                worker = std::move(s_queue.worker);
+            std::lock_guard<std::mutex> lock(queue.mutex);
+            if (queue.worker.joinable())
+                worker = std::move(queue.worker);
         }
         if (worker.joinable())
             worker.join();
@@ -232,11 +257,11 @@ void Shutdown() {
         std::thread thread;
         std::string name;
         {
-            std::lock_guard<std::mutex> lock(s_registryMutex);
-            if (s_workers.empty())
+            std::lock_guard<std::mutex> lock(registry.mutex);
+            if (registry.workers.empty())
                 break;
-            WorkerEntry entry = std::move(s_workers.back());
-            s_workers.pop_back();
+            WorkerEntry entry = std::move(registry.workers.back());
+            registry.workers.pop_back();
             thread = std::move(entry.thread);
             name = std::move(entry.name);
         }

@@ -64,7 +64,14 @@ struct WatcherService {
     std::vector<std::string> luaDirs;
     std::vector<std::string> acfDirs;
 };
-WatcherService s_watch;
+// Immortal holder on purpose (same pattern as Logger, StatusWriter and
+// Workers): the DLL is pinned via PinSelf, so normal Steam ExitProcess runs
+// CRT atexit without calling Stop(). Destroying a joinable std::thread there
+// would invoke std::terminate() and stall Steam exit under WER.
+WatcherService& Watch() {
+    static auto* watch = new WatcherService();
+    return *watch;
+}
 
 bool IsLuaPath(const fs::path& path) { return paths::HasExtension(path, ".lua"); }
 
@@ -437,12 +444,13 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
 }
 
 void Run() {
+    auto& watch = Watch();
     AC_LOG_INFO(kModule, "Configuration polling active (1 s); invalid edits retain last good settings.");
     std::vector<Slot> slots;
-    slots.reserve(s_watch.luaDirs.size() + s_watch.acfDirs.size());
-    for (const std::string& dir : s_watch.luaDirs)
+    slots.reserve(watch.luaDirs.size() + watch.acfDirs.size());
+    for (const std::string& dir : watch.luaDirs)
         slots.push_back(Slot{dir, false});
-    for (const std::string& dir : s_watch.acfDirs)
+    for (const std::string& dir : watch.acfDirs)
         slots.push_back(Slot{dir, true});
 
     std::vector<HANDLE> events;
@@ -463,7 +471,7 @@ void Run() {
     // Win32 caps the wait at MAXIMUM_WAIT_OBJECTS handles.
     const DWORD count = static_cast<DWORD>(std::min<std::size_t>(events.size(), MAXIMUM_WAIT_OBJECTS));
 
-    while (s_watch.running.load() && !g_state.shuttingDown.load()) {
+    while (watch.running.load() && !g_state.shuttingDown.load()) {
         const auto previousSettings = Settings::Snapshot();
         Settings::ReloadIfModified(g_state.configPath);
         const auto currentSettings = Settings::Snapshot();
@@ -499,7 +507,7 @@ void Run() {
             continue;
         }
         const DWORD wr = WaitForMultipleObjects(count, events.data(), FALSE, 1000);
-        if (!s_watch.running.load())
+        if (!watch.running.load())
             break;
         if (wr < WAIT_OBJECT_0 || wr >= WAIT_OBJECT_0 + count)
             continue;
@@ -514,9 +522,9 @@ void Run() {
 
         // Debounce: keep draining until a quiet window elapses.
         const auto debounceDeadline = GetTickCount64() + 1000;
-        while (s_watch.running.load() && !g_state.shuttingDown.load() && GetTickCount64() < debounceDeadline) {
+        while (watch.running.load() && !g_state.shuttingDown.load() && GetTickCount64() < debounceDeadline) {
             const DWORD dr = WaitForMultipleObjects(count, events.data(), FALSE, kDebounceMs);
-            if (!s_watch.running.load() || dr < WAIT_OBJECT_0 || dr >= WAIT_OBJECT_0 + count)
+            if (!watch.running.load() || dr < WAIT_OBJECT_0 || dr >= WAIT_OBJECT_0 + count)
                 break;
             bool ovf = false;
             Slot& next = slots[eventSlots[dr - WAIT_OBJECT_0]];
@@ -545,26 +553,28 @@ std::string NormalizeDirectory(const std::string& directory) {
 void Start(const std::vector<std::string>& directories) { Start(directories, {}); }
 
 void Start(const std::vector<std::string>& directories, const std::vector<std::string>& acfDirectories) {
-    if (s_watch.running.exchange(true)) {
+    auto& watch = Watch();
+    if (watch.running.exchange(true)) {
         AC_LOG_WARN(kModule, "Already running.");
         return;
     }
-    s_watch.luaDirs.clear();
-    s_watch.acfDirs.clear();
+    watch.luaDirs.clear();
+    watch.acfDirs.clear();
     for (const std::string& directory : directories) {
-        s_watch.luaDirs.push_back(NormalizeDirectory(directory));
+        watch.luaDirs.push_back(NormalizeDirectory(directory));
     }
     for (const std::string& directory : acfDirectories) {
-        s_watch.acfDirs.push_back(NormalizeDirectory(directory));
+        watch.acfDirs.push_back(NormalizeDirectory(directory));
     }
-    s_watch.thread = std::thread(Run);
+    watch.thread = std::thread(Run);
 }
 
 void Stop() {
-    if (!s_watch.running.exchange(false))
+    auto& watch = Watch();
+    if (!watch.running.exchange(false))
         return;
-    if (s_watch.thread.joinable())
-        s_watch.thread.join();
+    if (watch.thread.joinable())
+        watch.thread.join();
 }
 
 } // namespace ac::dirwatch

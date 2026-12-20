@@ -98,6 +98,11 @@ int main(int argc, char** argv) {
         }
         CHECK(argc == 2);
         const std::string test = argv[1];
+        if (test == "workers_process_exit") {
+            WorkersProcessExit();
+            std::cout << test << ": PASS\n";
+            return 0;
+        }
         for (const auto& [name, fn] : kCases) {
             if (test == name) {
                 fn();
