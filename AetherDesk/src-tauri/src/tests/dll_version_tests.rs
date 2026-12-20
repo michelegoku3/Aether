@@ -1,5 +1,8 @@
 use crate::updater::dll::AETHER_DLL_FILES;
-use crate::updater::dll_version::{read_installed_dll_version, version_from_fixed_header};
+use crate::updater::dll_version::{
+    probe_installed_dll_version, read_installed_dll_version, version_from_fixed_header,
+    DllVersionProbe,
+};
 
 #[test]
 fn fixed_header_layout_reads_file_version_not_struct_version() {
@@ -34,4 +37,38 @@ fn files_without_version_resource_yield_no_version() {
     }
     assert_eq!(read_installed_dll_version(&dir), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe_distinguishes_missing_files_from_unreadable_pe_resources() {
+    let missing_dir = std::env::temp_dir().join(format!(
+        "aether_dllver_probe_missing_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&missing_dir);
+    std::fs::create_dir_all(&missing_dir).expect("create missing test dir");
+    std::fs::write(missing_dir.join(AETHER_DLL_FILES[0]), b"stub").expect("write one dll");
+
+    assert_eq!(
+        probe_installed_dll_version(&missing_dir),
+        DllVersionProbe::MissingFiles(vec![AETHER_DLL_FILES[1], AETHER_DLL_FILES[2]])
+    );
+    let _ = std::fs::remove_dir_all(&missing_dir);
+
+    let bad_pe_dir =
+        std::env::temp_dir().join(format!("aether_dllver_probe_badpe_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&bad_pe_dir);
+    std::fs::create_dir_all(&bad_pe_dir).expect("create bad pe test dir");
+    for file_name in AETHER_DLL_FILES {
+        std::fs::write(bad_pe_dir.join(file_name), b"not a PE").expect("write fake dll");
+    }
+
+    assert!(matches!(
+        probe_installed_dll_version(&bad_pe_dir),
+        DllVersionProbe::UnreadableResource {
+            file: "AetherCore.dll",
+            ..
+        }
+    ));
+    let _ = std::fs::remove_dir_all(&bad_pe_dir);
 }

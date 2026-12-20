@@ -35,6 +35,7 @@ pub async fn check_aether_dll_update(app: tauri::AppHandle) -> Result<serde_json
     }
 
     // The only supported installation has three coherent PE version resources.
+    let is_installed = DllInstaller::new(&steam_path).verify_installation();
     let installed_version = read_installed_dll_version(std::path::Path::new(&steam_path))
         .unwrap_or_else(|| "N/A".to_string());
 
@@ -43,18 +44,21 @@ pub async fn check_aether_dll_update(app: tauri::AppHandle) -> Result<serde_json
     // which one ran.
     let origin = "dll-check";
     // Testing releases (`tdll-*`) take priority when enabled. Their version is
-    // gated by `latest_is_newer_than`, exactly like stable releases: if the test
+    // gated by `dll_update_available`, exactly like stable releases: if the test
     // release is not newer than installed, `update_available` is false and no dot
     // is shown, without falling through to the stable stream.
     crate::desk_log_info!(
         "updater",
-        "Checking for AetherDLL updates (installed={}, steam_path='{}')",
+        "Checking for AetherDLL updates (installed={}, is_installed={}, steam_path='{}')",
         installed_version,
+        is_installed,
         steam_path
     );
 
     if load_settings(&app).enable_test_updates {
-        if let Some(response) = test_channel_update_response(&installed_version, origin).await {
+        if let Some(response) =
+            test_channel_update_response(is_installed, &installed_version, origin).await
+        {
             return Ok(response);
         }
     }
@@ -68,12 +72,12 @@ pub async fn check_aether_dll_update(app: tauri::AppHandle) -> Result<serde_json
         }
     };
     let latest_version = GithubReleaseManager::component_version_from_tag(&latest_tag);
-    let update_available =
-        GithubReleaseManager::latest_is_newer_than(&installed_version, &latest_tag);
+    let update_available = dll_update_available(is_installed, &installed_version, &latest_tag);
     crate::desk_log_info!(
         "updater",
-        "AetherDLL check: installed={} latest={} tag={} url={} update_available={}",
+        "AetherDLL check: installed={} is_installed={} latest={} tag={} url={} update_available={}",
         installed_version,
+        is_installed,
         latest_version,
         latest_tag,
         download_url,
@@ -97,6 +101,7 @@ pub async fn check_aether_dll_update(app: tauri::AppHandle) -> Result<serde_json
 /// is known to be empty in this session, or its lookup failed for a reason that
 /// is not the user's problem to solve.
 async fn test_channel_update_response(
+    is_installed: bool,
     installed_version: &str,
     origin: &str,
 ) -> Option<serde_json::Value> {
@@ -120,12 +125,12 @@ async fn test_channel_update_response(
     {
         Ok((tag, url)) => {
             let latest_version = GithubReleaseManager::component_version_from_tag(&tag);
-            let update_available =
-                GithubReleaseManager::latest_is_newer_than(installed_version, &tag);
+            let update_available = dll_update_available(is_installed, installed_version, &tag);
             crate::desk_log_info!(
                 "updater",
-                "AetherDLL TEST check: installed={} latest={} tag={} url={} update_available={}",
+                "AetherDLL TEST check: installed={} is_installed={} latest={} tag={} url={} update_available={}",
                 installed_version,
+                is_installed,
                 latest_version,
                 tag,
                 url,
@@ -455,6 +460,31 @@ fn select_dll_install_release<T>(
     }
 }
 
+/// Whether the AetherDLL panel should offer an update for `latest_tag`.
+///
+/// When all 3 DLL files are present on disk but their version is `N/A`
+/// (legacy pre-resource build, mismatched binaries, or unreadable PE version),
+/// offering an update lets the user repair/upgrade in one click instead of
+/// leaving the button disabled as "Updated". When the DLL is not installed,
+/// updates stay false so the button shows "Install".
+pub(crate) fn dll_update_available(
+    is_installed: bool,
+    installed_version: &str,
+    latest_tag: &str,
+) -> bool {
+    if !is_installed {
+        return false;
+    }
+    let latest_norm = GithubReleaseManager::component_version_from_tag(latest_tag);
+    if latest_norm.is_empty() || latest_norm.eq_ignore_ascii_case("n/a") {
+        return false;
+    }
+    if installed_version.trim().is_empty() || installed_version.eq_ignore_ascii_case("n/a") {
+        return true;
+    }
+    GithubReleaseManager::latest_is_newer_than(installed_version, latest_tag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +529,27 @@ mod tests {
             ("dll-1.5.0".to_string(), "stable-url"),
         );
         assert_eq!(chosen, "tdll-1.6.0");
+    }
+
+    #[test]
+    fn installed_dll_with_unknown_version_offers_update_instead_of_dead_end() {
+        // Installed on disk (all 3 DLLs exist) but version is N/A (legacy build,
+        // mismatched binaries, or unreadable PE resource): must offer Update so
+        // the user is never stuck with a disabled "Updated" button.
+        assert!(dll_update_available(true, "N/A", "dll-1.1.0"));
+        assert!(dll_update_available(true, "N/A", "tdll-1.1.1"));
+        assert!(dll_update_available(true, "", "dll-1.1.0"));
+
+        // Not installed: must NOT flag an update (the button says "Install").
+        assert!(!dll_update_available(false, "N/A", "dll-1.1.0"));
+
+        // Invalid or empty remote tag must never flag an update.
+        assert!(!dll_update_available(true, "N/A", ""));
+        assert!(!dll_update_available(true, "N/A", "N/A"));
+
+        // Known versions follow normal semver comparison.
+        assert!(dll_update_available(true, "1.0.0", "dll-1.1.0"));
+        assert!(!dll_update_available(true, "1.1.0", "dll-1.1.0"));
+        assert!(!dll_update_available(true, "1.2.0", "dll-1.1.0"));
     }
 }
