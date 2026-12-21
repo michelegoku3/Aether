@@ -79,6 +79,18 @@ impl GameBackup {
         }
     }
 
+    /// Open an existing backup tree under an explicit `backup_root` without
+    /// creating folders. Returns `None` when `<backup_root>/<app_id>` does
+    /// not exist yet.
+    pub(crate) fn open_existing_in(backup_root: &Path, app_id: u32) -> Option<Self> {
+        let root = backup_root.join(app_id.to_string());
+        if root.is_dir() {
+            Some(Self { root })
+        } else {
+            None
+        }
+    }
+
     /// True when `backup/<app_id>/crack/` contains at least one file.
     pub fn has_saved_crack(&self) -> bool {
         dir_has_files(&self.crack_dir())

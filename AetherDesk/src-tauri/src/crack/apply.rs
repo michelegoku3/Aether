@@ -226,6 +226,45 @@ fn apply_one(
     Ok(())
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct CrackRemovalOutcome {
+    pub restored: Vec<PathBuf>,
+    pub deleted: Vec<PathBuf>,
+    pub already_original: Vec<PathBuf>,
+}
+
+impl CrackRemovalOutcome {
+    pub(crate) fn total_removed(&self) -> usize {
+        self.restored.len() + self.deleted.len()
+    }
+
+    pub(crate) fn verified_originals(&self) -> Vec<PathBuf> {
+        self.restored
+            .iter()
+            .chain(self.already_original.iter())
+            .cloned()
+            .collect()
+    }
+}
+
+/// Active or pending game-relative paths in the crack recovery inventory.
+/// Returns empty without creating state files when no crack backup exists.
+pub(crate) fn active_tracked_paths(
+    app_id: u32,
+    backup: &GameBackup,
+) -> Result<Vec<String>, String> {
+    if !backup.crack_recovery_path(app_id).is_file() && !backup.has_saved_crack() {
+        return Ok(Vec::new());
+    }
+    let inventory = load_recovery(backup, app_id)?;
+    Ok(inventory
+        .files
+        .iter()
+        .filter(|(_, record)| record.applied_sha256.is_some() || record.pending_sha256.is_some())
+        .map(|(relative, _)| relative.clone())
+        .collect())
+}
+
 /// Remove verified applied crack bytes: restore backed-up originals for
 /// replaced game files and delete crack-only files (pruning empty parents).
 /// Pristine originals in the backup remain immutable.
@@ -234,6 +273,21 @@ pub fn remove_applied_crack_files(
     game_root: &Path,
     backup: &GameBackup,
 ) -> Result<usize, String> {
+    let mut outcome = CrackRemovalOutcome::default();
+    remove_applied_crack_files_into(app_id, game_root, backup, &mut outcome)?;
+    Ok(outcome.total_removed())
+}
+
+/// Detailed variant of [`remove_applied_crack_files`] that records each
+/// completed restore/delete into `outcome` as it happens, so a caller falling
+/// back after a partial error still knows which originals are now verified on
+/// disk.
+pub(crate) fn remove_applied_crack_files_into(
+    app_id: u32,
+    game_root: &Path,
+    backup: &GameBackup,
+    outcome: &mut CrackRemovalOutcome,
+) -> Result<(), String> {
     check_backup_scope(game_root, backup)?;
     let mut inventory = load_recovery(backup, app_id)?;
     let active: Vec<_> = inventory
@@ -242,10 +296,6 @@ pub fn remove_applied_crack_files(
         .filter(|(_, record)| record.applied_sha256.is_some() || record.pending_sha256.is_some())
         .map(|(relative, _)| relative.clone())
         .collect();
-    let mut removed = 0;
-    let mut restored = 0;
-    let mut deleted = 0;
-    let mut already_original = 0;
     for relative in active {
         let target = game_root.join(&relative);
         let _ = game_relative_path(&target, game_root)?;
@@ -258,32 +308,31 @@ pub fn remove_applied_crack_files(
                     // Already matches the verified original (a pending commit
                     // failed before touching the live file, or an earlier
                     // restore completed before saving the cleared inventory).
-                    already_original += 1;
+                    outcome.already_original.push(target);
                 } else if record.applied_sha256.as_ref() == Some(&current)
                     || record.pending_sha256.as_ref() == Some(&current)
                 {
                     if let Some(original_hash) = record.original_sha256.as_deref() {
                         atomic_copy(&original, &target, original_hash, true)?;
-                        restored += 1;
                         crate::desk_log_info!(
                             "crack",
                             "AppID {}: restored original game file {}",
                             app_id,
                             target.display()
                         );
+                        outcome.restored.push(target);
                     } else {
                         fs::remove_file(&target)
                             .map_err(|e| format!("Remove {}: {e}", target.display()))?;
                         remove_empty_parents(&target, game_root);
-                        deleted += 1;
                         crate::desk_log_info!(
                             "crack",
                             "AppID {}: deleted crack-only file {}",
                             app_id,
                             target.display()
                         );
+                        outcome.deleted.push(target);
                     }
-                    removed += 1;
                 } else {
                     return Err(format!(
                         "Crack target {} has unrecognized bytes; recovery retained",
@@ -295,14 +344,13 @@ pub fn remove_applied_crack_files(
                 // Heal a missing replaced file from the verified original backup.
                 if let Some(original_hash) = record.original_sha256.as_deref() {
                     atomic_copy(&original, &target, original_hash, true)?;
-                    restored += 1;
-                    removed += 1;
                     crate::desk_log_info!(
                         "crack",
                         "AppID {}: healed missing original game file from backup {}",
                         app_id,
                         target.display()
                     );
+                    outcome.restored.push(target);
                 }
             }
         }
@@ -315,13 +363,13 @@ pub fn remove_applied_crack_files(
         "crack",
         "AppID {}: crack removal summary: {} restored, {} deleted, {} already original",
         app_id,
-        restored,
-        deleted,
-        already_original
+        outcome.restored.len(),
+        outcome.deleted.len(),
+        outcome.already_original.len()
     );
     // Also repairs/clears a legacy inventory after an interrupted final save.
     save_recovery(backup, app_id, &inventory)?;
-    Ok(removed)
+    Ok(())
 }
 
 fn recorded_casing(relative: String, game_root: &Path, inventory: &RecoveryInventory) -> String {

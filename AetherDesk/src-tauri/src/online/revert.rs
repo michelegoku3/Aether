@@ -4,11 +4,16 @@
 //! A private restore checkpoint bridges a successful rename and a failed
 //! journal save, so a retry never deletes an original already restored.
 
+use crate::core::backup::GameBackup;
 use crate::core::state_io::write_atomic;
+use crate::crack::apply::{
+    active_tracked_paths, remove_applied_crack_files_into, CrackRemovalOutcome,
+};
 use crate::external_tools::fs::move_path;
 use crate::online::deploy::{backup_dir_for, Journal, JournalEntry};
 use crate::online::state::OnlineStateStore;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -182,16 +187,30 @@ fn cleanup_orphaned_uco2(root: &Path) -> Result<Vec<PathBuf>, String> {
     remove_targets(uco2_targets(root, &report))
 }
 
-/// Removes BOTH the online-fix.me crack files and the UCOnline2 files.
-///
-/// An online-fix.me drop overwrites the UCO2 steam_api/plugins, so the two are
-/// never cleanly separable on disk: the journal-less "Clean" from the OFME
-/// banner wipes both stacks and leaves the folder ready for a fresh choice.
-pub(crate) fn cleanup_online_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+/// Removes BOTH the online-fix.me crack files and the UCOnline2 files,
+/// excluding any paths already verified as pristine originals on disk.
+fn cleanup_online_files_excluding(
+    root: &Path,
+    protected_originals: &HashSet<String>,
+) -> Result<Vec<PathBuf>, String> {
     let report = crate::online::foreign::scan(root);
     let mut targets = uco2_targets(root, &report);
     targets.extend(report.files);
+    targets.retain(|path| !protected_originals.contains(&normalized_path_key(path)));
     remove_targets(targets)
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = resolved.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        raw.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw
+    }
 }
 
 /// Files the UCOnline2 deployment owns: marker scan + the detected steam_api
@@ -273,9 +292,11 @@ pub(crate) const CONFIRM_CLEAN_MESSAGE: &str =
      and any UCOnline2 files it detects in the game folder. Some legitimate game files may also be \
      removed: you can restore them by verifying the game file integrity.\n\nContinue?";
 
-/// Journal-less cleanup from the OFME banner: remove the online-fix.me files
-/// AND the UCOnline2 files, clear the UCO2 state, keep the backup originals and
-/// report a verify-integrity warning. The saved crack is never touched.
+/// Journal-less cleanup from the OFME banner: when the OFME pack was applied
+/// through AetherDesk's tracked crack pipeline, restore its backed-up originals
+/// and delete its crack-only files first; then remove any remaining untracked
+/// online-fix.me or UCOnline2 files (never deleting verified restored
+/// originals). Clears UCO2 state and keeps backup originals and saved cracks.
 ///
 /// Returns `(message, warning)`.
 pub(crate) fn clean_online_conflicts(
@@ -285,7 +306,81 @@ pub(crate) fn clean_online_conflicts(
     game_root: &Path,
 ) -> Result<(String, Option<String>), String> {
     let backup_dir = backup_dir_for(backup_root, app_id);
-    let removed = cleanup_online_files(game_root)?;
+    let initial_report = crate::online::foreign::scan(game_root);
+    let initial_ofme_keys: HashSet<String> = initial_report
+        .files
+        .iter()
+        .map(|p| normalized_path_key(p))
+        .collect();
+
+    let mut tracked_outcome = CrackRemovalOutcome::default();
+    let mut tracked_ran = false;
+    let mut tracked_failed = false;
+
+    if let Some(crack_backup) = GameBackup::open_existing_in(backup_root, app_id) {
+        match active_tracked_paths(app_id, &crack_backup) {
+            Ok(active_paths) if !active_paths.is_empty() => {
+                let tracked_is_ofme = active_paths.iter().any(|rel| {
+                    let full = game_root.join(rel);
+                    crate::online::foreign::named_is_ofme(&full)
+                        || initial_ofme_keys.contains(&normalized_path_key(&full))
+                });
+                if tracked_is_ofme {
+                    tracked_ran = true;
+                    if let Err(err) = remove_applied_crack_files_into(
+                        app_id,
+                        game_root,
+                        &crack_backup,
+                        &mut tracked_outcome,
+                    ) {
+                        tracked_failed = true;
+                        crate::desk_log_warn!(
+                            "online",
+                            "clean_online_conflicts: tracked crack removal incomplete for app={}: {}; falling back to heuristic cleanup",
+                            app_id,
+                            err
+                        );
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                crate::desk_log_warn!(
+                    "online",
+                    "clean_online_conflicts: unreadable crack recovery state for app={}: {}; falling back to heuristic cleanup",
+                    app_id,
+                    err
+                );
+            }
+        }
+    }
+
+    let protected_originals: HashSet<String> = tracked_outcome
+        .verified_originals()
+        .iter()
+        .map(|p| normalized_path_key(p))
+        .collect();
+
+    let has_uco2_state = fs::read_to_string(state_path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<OnlineStateStore>(&content).ok())
+        .is_some_and(|store| store.get(app_id).is_some());
+    let has_uco2_journal =
+        backup_dir.join("journal.json").is_file() || backup_dir.join(RESTORE_CHECKPOINT).is_file();
+
+    let post_report = crate::online::foreign::scan(game_root);
+    let need_heuristic = !tracked_ran
+        || tracked_failed
+        || post_report.ofme
+        || post_report.uco2
+        || has_uco2_state
+        || has_uco2_journal;
+
+    let heuristic_removed = if need_heuristic {
+        cleanup_online_files_excluding(game_root, &protected_originals)?
+    } else {
+        Vec::new()
+    };
 
     // UCO2 is gone: drop the record so the UI reports NotConfigured.
     if let Ok(content) = fs::read_to_string(state_path) {
@@ -300,25 +395,48 @@ pub(crate) fn clean_online_conflicts(
     remove_file_if_present(&backup_dir.join("journal.json"))?;
     remove_file_if_present(&backup_dir.join(RESTORE_CHECKPOINT))?;
 
-    if removed.is_empty() {
+    let restored_count = tracked_outcome.restored.len();
+    let total_deleted = tracked_outcome.deleted.len() + heuristic_removed.len();
+
+    if restored_count == 0 && total_deleted == 0 {
         return Ok((
             "No online-fix.me or UCOnline2 files were found in the game folder.".into(),
             None,
         ));
     }
 
+    if heuristic_removed.is_empty() {
+        let message = if restored_count > 0 {
+            format!(
+                "Removed {} online-fix.me file(s) and restored {} original file(s) from backup.",
+                total_deleted, restored_count
+            )
+        } else {
+            format!(
+                "Removed {} online-fix.me file(s) from the game folder.",
+                total_deleted
+            )
+        };
+        return Ok((message, None));
+    }
+
     let warning = cleanup_warning(
         "Crack and UCOnline2 files were removed.",
-        &removed,
+        &heuristic_removed,
         backup_dir.exists().then_some(backup_dir.as_path()),
     );
-    Ok((
+    let message = if restored_count > 0 {
+        format!(
+            "Removed {} online-fix.me / UCOnline2 file(s) and restored {} original file(s) from backup.",
+            total_deleted, restored_count
+        )
+    } else {
         format!(
             "Removed {} online-fix.me / UCOnline2 file(s) from the game folder.",
-            removed.len()
-        ),
-        Some(warning),
-    ))
+            total_deleted
+        )
+    };
+    Ok((message, Some(warning)))
 }
 
 /// True when the backup dir holds anything worth retaining (originals,
@@ -858,5 +976,221 @@ mod tests {
 
         assert!(message.contains("No "), "got: {message}");
         assert!(warning.is_none());
+    }
+
+    fn setup_big_walk_game(game_root: &Path) {
+        fs::create_dir_all(game_root.join("Big Walk_Data/Managed")).unwrap();
+        fs::create_dir_all(game_root.join("Big Walk_Data/Plugins/x86_64")).unwrap();
+        fs::write(game_root.join("BigWalk.exe"), b"MZorig").unwrap();
+        fs::write(
+            game_root.join("Big Walk_Data/Managed/Assembly-CSharp.dll"),
+            b"asm",
+        )
+        .unwrap();
+        fs::write(
+            game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll"),
+            b"orig-steam",
+        )
+        .unwrap();
+        fs::write(
+            game_root.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"),
+            b"orig-eos",
+        )
+        .unwrap();
+    }
+
+    fn stage_big_walk_ofme(staging: &Path) {
+        fs::create_dir_all(staging.join("Big Walk_Data/Plugins/x86_64")).unwrap();
+        fs::write(
+            staging.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll"),
+            b"ofme-steam",
+        )
+        .unwrap();
+        fs::write(
+            staging.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"),
+            b"ofme-eos",
+        )
+        .unwrap();
+        fs::write(
+            staging.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of"),
+            b"ofme-eos-of",
+        )
+        .unwrap();
+        fs::write(staging.join("OnlineFix.ini"), b"[Main]").unwrap();
+        fs::write(staging.join("OnlineFix.url"), b"[InternetShortcut]").unwrap();
+        fs::write(staging.join("OnlineFix64.dll"), b"ofme-core").unwrap();
+        fs::write(staging.join("SteamOverlay64.dll"), b"ofme-overlay").unwrap();
+        fs::write(staging.join("dlllist.txt"), b"OnlineFix64.dll").unwrap();
+        fs::write(staging.join("winmm.dll"), b"ofme-winmm").unwrap();
+    }
+
+    #[test]
+    fn clean_online_conflicts_restores_tracked_ofme_crack_originals() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        stage_big_walk_ofme(&staging);
+
+        let app_backup_dir = backup_root.join("1478500");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir.clone());
+        crate::crack::apply::apply_staged_files(1478500, &staging, &game_root, &backup).unwrap();
+
+        let (message, warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(
+            message.contains("restored 2"),
+            "expected restore summary, got: {message}"
+        );
+        assert!(
+            warning.is_none(),
+            "clean backup restore should not emit verify-integrity warning: {warning:?}"
+        );
+        // All 7 crack-only files removed.
+        for rel in [
+            "OnlineFix.ini",
+            "OnlineFix.url",
+            "OnlineFix64.dll",
+            "SteamOverlay64.dll",
+            "dlllist.txt",
+            "winmm.dll",
+            "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+        ] {
+            assert!(!game_root.join(rel).exists(), "{rel} should be removed");
+        }
+        // Both replaced originals restored verbatim.
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll")).unwrap(),
+            b"orig-steam"
+        );
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"))
+                .unwrap(),
+            b"orig-eos"
+        );
+        // Saved crack copy remains untouched for future reapply.
+        assert!(app_backup_dir.join("crack/OnlineFix64.dll").is_file());
+    }
+
+    #[test]
+    fn clean_online_conflicts_falls_back_to_heuristic_when_tracked_crack_is_dirty() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        stage_big_walk_ofme(&staging);
+
+        let app_backup_dir = backup_root.join("1478500");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir);
+        crate::crack::apply::apply_staged_files(1478500, &staging, &game_root, &backup).unwrap();
+
+        // Simulate external overwrite of steam_api64.dll after apply_crack.
+        fs::write(
+            game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll"),
+            b"external-dirty-bytes",
+        )
+        .unwrap();
+
+        let (_message, warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(
+            warning.is_some(),
+            "heuristic fallback must emit verify-integrity warning"
+        );
+        // EOSSDK was restored before hitting dirty steam_api64.dll and must stay protected.
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"))
+                .unwrap(),
+            b"orig-eos"
+        );
+        // Dirty steam_api64.dll and all OFME markers are cleaned by fallback.
+        assert!(!game_root
+            .join("Big Walk_Data/Plugins/x86_64/steam_api64.dll")
+            .exists());
+        assert!(!game_root
+            .join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of")
+            .exists());
+        assert!(!game_root.join("OnlineFix64.dll").exists());
+        assert!(!game_root.join("winmm.dll").exists());
+    }
+
+    #[test]
+    fn clean_online_conflicts_leaves_non_ofme_tracked_crack_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        fs::create_dir_all(&game_root).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(game_root.join("Game.exe"), b"MZorig").unwrap();
+        fs::write(staging.join("Game.exe"), b"MZpatched").unwrap();
+        fs::write(staging.join("patch.xp3"), b"vn-patch").unwrap();
+
+        let app_backup_dir = backup_root.join("9999");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir);
+        crate::crack::apply::apply_staged_files(9999, &staging, &game_root, &backup).unwrap();
+
+        // Manually drop OFME on top of the non-OFME crack.
+        fs::write(game_root.join("OnlineFix64.dll"), b"ofme").unwrap();
+        fs::write(game_root.join("OnlineFix.ini"), b"[Main]").unwrap();
+
+        let (_message, warning) =
+            clean_online_conflicts(9999, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(warning.is_some());
+        assert!(!game_root.join("OnlineFix64.dll").exists());
+        assert!(!game_root.join("OnlineFix.ini").exists());
+        // Tracked non-OFME crack files remain untouched.
+        assert_eq!(fs::read(game_root.join("Game.exe")).unwrap(), b"MZpatched");
+        assert_eq!(fs::read(game_root.join("patch.xp3")).unwrap(), b"vn-patch");
+    }
+
+    #[test]
+    fn clean_online_conflicts_removes_manual_ofme_eos_of_wrapper_without_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        // Overwrite with OFME manually (no crack backup / recovery state).
+        stage_big_walk_ofme(&game_root);
+
+        let (_message, warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(warning.is_some());
+        for rel in [
+            "OnlineFix.ini",
+            "OnlineFix.url",
+            "OnlineFix64.dll",
+            "SteamOverlay64.dll",
+            "dlllist.txt",
+            "winmm.dll",
+            "Big Walk_Data/Plugins/x86_64/steam_api64.dll",
+            "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll",
+            "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+        ] {
+            assert!(!game_root.join(rel).exists(), "{rel} should be removed");
+        }
+        assert!(game_root.join("BigWalk.exe").is_file());
+        assert!(game_root
+            .join("Big Walk_Data/Managed/Assembly-CSharp.dll")
+            .is_file());
     }
 }
