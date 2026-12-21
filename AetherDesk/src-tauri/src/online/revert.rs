@@ -190,14 +190,47 @@ fn cleanup_orphaned_uco2(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// Removes BOTH the online-fix.me crack files and the UCOnline2 files,
 /// excluding any paths already verified as pristine originals on disk.
 fn cleanup_online_files_excluding(
+    app_id: u32,
     root: &Path,
     protected_originals: &HashSet<String>,
 ) -> Result<Vec<PathBuf>, String> {
     let report = crate::online::foreign::scan(root);
     let mut targets = uco2_targets(root, &report);
     targets.extend(report.files);
-    targets.retain(|path| !protected_originals.contains(&normalized_path_key(path)));
-    remove_targets(targets)
+    targets.retain(|path| {
+        if protected_originals.contains(&normalized_path_key(path)) {
+            crate::desk_log_info!(
+                "online",
+                "AppID {}: heuristic cleanup preserving verified original {}",
+                app_id,
+                path.display()
+            );
+            false
+        } else {
+            true
+        }
+    });
+    let removed = remove_targets(targets)?;
+    for path in &removed {
+        crate::desk_log_info!(
+            "online",
+            "AppID {}: heuristic cleanup deleted {}",
+            app_id,
+            path.display()
+        );
+    }
+    Ok(removed)
+}
+
+fn format_path_list(paths: &[PathBuf]) -> String {
+    if paths.is_empty() {
+        return "none".to_string();
+    }
+    paths
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn normalized_path_key(path: &Path) -> String {
@@ -307,6 +340,16 @@ pub(crate) fn clean_online_conflicts(
 ) -> Result<(String, Option<String>), String> {
     let backup_dir = backup_dir_for(backup_root, app_id);
     let initial_report = crate::online::foreign::scan(game_root);
+    crate::desk_log_info!(
+        "online",
+        "AppID {}: clean_online_conflicts scan at {}: ofme={} [{}], uco2={} [{}]",
+        app_id,
+        game_root.display(),
+        initial_report.files.len(),
+        format_path_list(&initial_report.files),
+        initial_report.uco2_files.len(),
+        format_path_list(&initial_report.uco2_files)
+    );
     let initial_ofme_keys: HashSet<String> = initial_report
         .files
         .iter()
@@ -327,6 +370,12 @@ pub(crate) fn clean_online_conflicts(
                 });
                 if tracked_is_ofme {
                     tracked_ran = true;
+                    crate::desk_log_info!(
+                        "online",
+                        "AppID {}: clean_online_conflicts running tracked crack removal for {} active file(s)",
+                        app_id,
+                        active_paths.len()
+                    );
                     if let Err(err) = remove_applied_crack_files_into(
                         app_id,
                         game_root,
@@ -336,23 +385,43 @@ pub(crate) fn clean_online_conflicts(
                         tracked_failed = true;
                         crate::desk_log_warn!(
                             "online",
-                            "clean_online_conflicts: tracked crack removal incomplete for app={}: {}; falling back to heuristic cleanup",
+                            "AppID {}: clean_online_conflicts tracked crack removal incomplete ({}); falling back to heuristic cleanup (protected_originals={})",
                             app_id,
-                            err
+                            err,
+                            tracked_outcome.verified_originals().len()
                         );
                     }
+                } else {
+                    crate::desk_log_info!(
+                        "online",
+                        "AppID {}: clean_online_conflicts found {} active tracked crack file(s) with no OFME markers; leaving tracked crack untouched",
+                        app_id,
+                        active_paths.len()
+                    );
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                crate::desk_log_info!(
+                    "online",
+                    "AppID {}: clean_online_conflicts: no active tracked crack files",
+                    app_id
+                );
+            }
             Err(err) => {
                 crate::desk_log_warn!(
                     "online",
-                    "clean_online_conflicts: unreadable crack recovery state for app={}: {}; falling back to heuristic cleanup",
+                    "AppID {}: clean_online_conflicts unreadable crack recovery state ({}); falling back to heuristic cleanup",
                     app_id,
                     err
                 );
             }
         }
+    } else {
+        crate::desk_log_info!(
+            "online",
+            "AppID {}: clean_online_conflicts: no backup directory for tracked crack",
+            app_id
+        );
     }
 
     let protected_originals: HashSet<String> = tracked_outcome
@@ -377,8 +446,13 @@ pub(crate) fn clean_online_conflicts(
         || has_uco2_journal;
 
     let heuristic_removed = if need_heuristic {
-        cleanup_online_files_excluding(game_root, &protected_originals)?
+        cleanup_online_files_excluding(app_id, game_root, &protected_originals)?
     } else {
+        crate::desk_log_info!(
+            "online",
+            "AppID {}: clean_online_conflicts skipped heuristic cleanup (tracked crack restored cleanly, no remaining OFME/UCO2)",
+            app_id
+        );
         Vec::new()
     };
 
@@ -397,6 +471,15 @@ pub(crate) fn clean_online_conflicts(
 
     let restored_count = tracked_outcome.restored.len();
     let total_deleted = tracked_outcome.deleted.len() + heuristic_removed.len();
+    crate::desk_log_info!(
+        "online",
+        "AppID {}: clean_online_conflicts summary: tracked_deleted={}, tracked_restored={}, heuristic_deleted={}, verify_warning={}",
+        app_id,
+        tracked_outcome.deleted.len(),
+        restored_count,
+        heuristic_removed.len(),
+        !heuristic_removed.is_empty()
+    );
 
     if restored_count == 0 && total_deleted == 0 {
         return Ok((
