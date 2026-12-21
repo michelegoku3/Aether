@@ -449,9 +449,9 @@ void Run() {
     std::vector<Slot> slots;
     slots.reserve(watch.luaDirs.size() + watch.acfDirs.size());
     for (const std::string& dir : watch.luaDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = false});
+        slots.push_back(Slot{.path = dir, .acfOnly = false, .knownFiles = {}});
     for (const std::string& dir : watch.acfDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = true});
+        slots.push_back(Slot{.path = dir, .acfOnly = true, .knownFiles = {}});
 
     std::vector<HANDLE> events;
     std::vector<std::size_t> eventSlots;
