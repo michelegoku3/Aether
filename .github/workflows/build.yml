@@ -76,6 +76,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: ./AetherDesk/src-tauri -> target
+          key: rust-gates
 
       - name: Rust formatting (rustfmt check, advisory)
         working-directory: AetherDesk/src-tauri
@@ -86,8 +87,7 @@ jobs:
         working-directory: AetherDesk/src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      # Prebuilt binaries: compiling these two tools from source cost
-      # ~7.5 min of the desk-1.7.0 run for ~5 s of actual gate work.
+      # Prebuilt binaries: avoids compiling these two tools from source on every tag run.
       - name: Install cargo-audit / cargo-machete
         uses: taiki-e/install-action@v2
         with:
@@ -142,6 +142,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: ./AetherDesk/src-tauri -> target
+          key: rust-release
 
       - name: Install Frontend Dependencies
         run: npm ci
@@ -328,11 +329,11 @@ jobs:
               $entry.command = $entry.command -replace '\s/Y[uc][^\s"]*("[^"]*")?', ''
               $entry.command = $entry.command -replace '\s/Fp[^\s"]*("[^"]*")?', ''
               $entry.command = $entry.command -replace '\s/FI[^\s"]*pch[^\s"]*', ''
-            # MSVC-only flags clang rejects as unused arguments, which
-            # --warnings-as-errors then promotes to errors.
-            $entry.command = $entry.command -replace '\s/Zc:preprocessor\b', ''
-            $entry.command = $entry.command -replace '\s/external:[^\s"]+', ''
-            $entry.command = $entry.command -replace '\s/experimental:external\b', ''
+              # MSVC-only flags clang rejects as unused arguments, which
+              # --warnings-as-errors then promotes to errors.
+              $entry.command = $entry.command -replace '\s/Zc:preprocessor\b', ''
+              $entry.command = $entry.command -replace '\s/external:[^\s"]+', ''
+              $entry.command = $entry.command -replace '\s/experimental:external\b', ''
             }
           }
           $db | ConvertTo-Json -Depth 5 | Set-Content "$buildDir/compile_commands.json"
@@ -344,7 +345,7 @@ jobs:
           if (-not $files) { throw "No AetherDLL sources in compile_commands.json" }
           Write-Host "clang-tidy on $($files.Count) files"
           $results = $files | ForEach-Object -Parallel {
-            $output = & $using:tidy --warnings-as-errors='*,-clang-diagnostic-*' --extra-arg=/EHsc -p $using:buildDir $_ 2>&1
+            $output = & $using:tidy --warnings-as-errors='*' --extra-arg=/EHsc -p $using:buildDir $_ 2>&1
             if ($LASTEXITCODE -ne 0) { [pscustomobject]@{ File = $_; Output = ($output -join "`n") } }
           } -ThrottleLimit $env:NUMBER_OF_PROCESSORS
           if ($results) {
@@ -363,8 +364,6 @@ jobs:
     permissions:
       contents: write
     runs-on: windows-latest
-    env:
-      AETHER_LLVM_VERSION: "22.1.3"
 
     steps:
       - name: Checkout Repository
@@ -406,8 +405,8 @@ jobs:
           max-size: 500M
 
       # The configure step applies the cmake/Quality.cmake gates: /W4 /WX,
-      # required clang-tidy, orphan headers/sources, and the unit tests as
-      # part of ALL. Same gates as "Build All" in Visual Studio.
+      # orphan headers/sources, and the unit tests as part of ALL.
+      # Same gates as "Build All" in Visual Studio.
       - name: Configure AetherDLL
         shell: pwsh
         # clang-tidy runs in the parallel dll-clang-tidy job; OFF here
@@ -418,9 +417,6 @@ jobs:
       - name: Build AetherDLL (includes unit tests via aether_run_tests)
         run: cmake --build --preset x64-Release
         working-directory: AetherDLL
-
-      - name: DLL unit tests (explicit report)
-        run: ctest --test-dir AetherDLL/out/build/x64-Release --output-on-failure -C Release
 
       - name: Package AetherDLL Zip
         shell: pwsh
