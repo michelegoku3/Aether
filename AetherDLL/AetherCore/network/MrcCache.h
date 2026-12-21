@@ -125,12 +125,9 @@ class MrcCache {
                     entry.negativeDeadline = now + kNegativeTtl;
                     bool circuitJustOpened = false;
                     RecordRejection(now, circuitJustOpened);
-                    return SendResult{SendDecision::EscalateFallback,
-                                      EscalationReason::RejectedMrc,
-                                      rejected,
-                                      circuitJustOpened,
-                                      consecutiveRejections_,
-                                      CircuitRemaining(now)};
+                    return SendResult{
+                        SendDecision::EscalateFallback, EscalationReason::RejectedMrc, rejected, circuitJustOpened,
+                        consecutiveRejections_,         CircuitRemaining(now)};
                 }
                 break;
             case State::Failed:
@@ -147,12 +144,9 @@ class MrcCache {
             next.rejectedMrc = preservedRejectedMrc;
             next.negativeDeadline = std::min(circuitOpenUntil_, now + kNegativeTtl);
             InsertOrAssign(gid, next);
-            return SendResult{SendDecision::EscalateFallback,
-                              EscalationReason::CircuitOpen,
-                              preservedRejectedMrc,
-                              false,
-                              consecutiveRejections_,
-                              CircuitRemaining(now)};
+            return SendResult{SendDecision::EscalateFallback, EscalationReason::CircuitOpen,
+                              preservedRejectedMrc,           false,
+                              consecutiveRejections_,         CircuitRemaining(now)};
         }
 
         Entry next{};
@@ -209,7 +203,8 @@ class MrcCache {
             return std::nullopt;
 
         Entry& entry = it->second;
-        if ((entry.state == State::Ready || entry.state == State::Served) && now < entry.mrcDeadline && entry.mrc != 0) {
+        if ((entry.state == State::Ready || entry.state == State::Served) && now < entry.mrcDeadline &&
+            entry.mrc != 0) {
             if (entry.state == State::Ready) {
                 entry.state = State::Served;
                 entry.rejectionDeadline = now + kServedRejectionWindow;

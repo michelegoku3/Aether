@@ -20,7 +20,7 @@ namespace {
 constexpr const char* kModule = "Wire.Manifest";
 constexpr std::int32_t kNoChange = -1;
 constexpr std::uint32_t kSteamworksCommonRedistAppId = 228980u;
-constexpr auto kMrcRecvWait = std::chrono::milliseconds(1500);
+constexpr auto kTotalRecvWait = std::chrono::milliseconds(3500);
 
 std::mutex s_mutex;
 manifestbridge::RequestTable s_requests;
@@ -91,17 +91,38 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     if (valveAlreadyAuthorized)
         return kNoChange;
 
-    // Local manifest always wins with code 0 (no wait). Otherwise, if a
-    // ManifestDeX lookup is in flight for this GID, wait briefly (bounded by
-    // kMrcRecvWait, waking immediately on completion) so Steam gets the MRC on
-    // its first attempt instead of showing a transient "No internet connection"
-    // error when ManifestDeX takes ~600-800 ms.
-    const bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
-    const std::optional<std::uint64_t> remoteMrc =
-        local ? std::nullopt : mrcfetch::TryServeWithWait(pending->gid, kMrcRecvWait);
+    // Local manifest always wins with code 0 (no wait). Otherwise, wait within
+    // kTotalRecvWait for either ManifestDeX or a proactive Hubcap fallback so
+    // Steam can succeed on the same attempt instead of bouncing through an
+    // AccessDenied retry cycle.
+    const auto recvStart = std::chrono::steady_clock::now();
+    const auto recvDeadline = recvStart + kTotalRecvWait;
+    bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
+    std::optional<std::uint64_t> remoteMrc;
+    bool waitedForProactive = false;
+    if (!local) {
+        remoteMrc = mrcfetch::TryServeWithWait(pending->gid, kTotalRecvWait);
+        if (!remoteMrc) {
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(recvDeadline - std::chrono::steady_clock::now());
+            if (remaining.count() > 0 &&
+                manifestfetch::WaitForProactiveManifest(pending->appId, pending->depotId, pending->gid, remaining)) {
+                local = true;
+                waitedForProactive = true;
+                mrcfetch::Invalidate(pending->gid);
+            }
+        }
+    }
+    const auto waitedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - recvStart).count();
     const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc, valveAlreadyAuthorized);
-    if (action == manifestbridge::BridgeAction::PassThrough)
+    if (action == manifestbridge::BridgeAction::PassThrough) {
+        AC_LOG_INFO(kModule,
+                    "Manifest request code pass-through (AccessDenied) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
+                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                    static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
         return kNoChange;
+    }
     const std::uint64_t codeToSend = (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) ? *remoteMrc : 0ull;
     hdr.set_eresult(static_cast<std::int32_t>(constants::kEResultOk));
     const std::uint32_t headerSize = static_cast<std::uint32_t>(hdr.ByteSizeLong());
@@ -117,9 +138,15 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
         return kNoChange;
     }
     if (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) {
-        AC_LOG_INFO(kModule, "Manifest request code (ManifestDeX) for job %llu: depot=%u gid=%llu.",
+        AC_LOG_INFO(kModule, "Manifest request code (ManifestDeX) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
                     static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-                    static_cast<unsigned long long>(pending->gid));
+                    static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
+    } else if (waitedForProactive) {
+        AC_LOG_INFO(
+            kModule,
+            "Manifest request code 0 for job %llu: depot=%u gid=%llu ready after proactive Hubcap wait (%lld ms).",
+            static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+            static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
     } else {
         AC_LOG_INFO(kModule, "Manifest request code 0 for job %llu: depot=%u gid=%llu is local.",
                     static_cast<unsigned long long>(jobIdTarget), pending->depotId,
