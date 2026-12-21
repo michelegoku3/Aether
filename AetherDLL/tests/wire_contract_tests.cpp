@@ -166,13 +166,13 @@ void MrcCacheLifecycle() {
     CHECK(cache.OnSend(kGid, t0 + 100ms) == SendDecision::WaitInFlight);
     CHECK(!cache.TryServe(kGid, t0 + 100ms).has_value());
 
-    // Success makes the MRC immediately servable until TTL expires.
+    // Success makes the MRC immediately servable until kReadyTtl expires.
     cache.CompleteSuccess(kGid, 424242ull, t0 + 200ms);
     CHECK(cache.OnSend(kGid, t0 + 300ms) == SendDecision::AlreadyReady);
-    CHECK(cache.TryServe(kGid, t0 + 350ms) == 424242ull);
 
-    // After TTL expiry, TryServe returns nullopt and OnSend starts a fresh fetch.
-    const auto afterTtl = t0 + MrcCache::kPositiveTtl + 1s;
+    // After ready TTL expiry on an unserved Ready entry, TryServe returns
+    // nullopt and OnSend starts a fresh fetch.
+    const auto afterTtl = t0 + MrcCache::kReadyTtl + 1s;
     CHECK(!cache.TryServe(kGid, afterTtl).has_value());
     CHECK(cache.OnSend(kGid, afterTtl) == SendDecision::StartFetch);
 
@@ -180,6 +180,124 @@ void MrcCacheLifecycle() {
     cache.CompleteFailure(kGid, afterTtl + 50ms);
     CHECK(cache.OnSend(kGid, afterTtl + 5s) == SendDecision::EscalateFallback);
     CHECK(cache.OnSend(kGid, afterTtl + MrcCache::kNegativeTtl + 1s) == SendDecision::StartFetch);
+
+    // A served entry stays servable only inside kReadyTtl.
+    cache.CompleteSuccess(kGid, 535353ull, afterTtl + MrcCache::kNegativeTtl + 2s);
+    CHECK(cache.TryServe(kGid, afterTtl + MrcCache::kNegativeTtl + 3s) == 535353ull);
+}
+
+void MrcCacheServedRejectionSurvivesTtl() {
+    using ac::mrccache::EscalationReason;
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid = 8149631470814031682ull;
+
+    CHECK(cache.OnSend(kGid, t0) == SendDecision::StartFetch);
+    cache.CompleteSuccess(kGid, 810374138209113006ull, t0 + 50ms);
+    CHECK(cache.TryServe(kGid, t0 + 100ms) == 810374138209113006ull);
+
+    // Even after kReadyTtl expires (e.g. Steam tried 30+ CDNs and backed off),
+    // the served MRC is still inside kServedRejectionWindow so the retry must
+    // count as a CDN rejection and escalate to Hubcap instead of re-fetching.
+    const auto afterReadyTtl = t0 + MrcCache::kReadyTtl + 30s;
+    const auto res = cache.EvaluateSend(kGid, afterReadyTtl);
+    CHECK(res.decision == SendDecision::EscalateFallback);
+    CHECK(res.reason == EscalationReason::RejectedMrc);
+    CHECK(res.rejectedMrc == 810374138209113006ull);
+
+    // Past kServedRejectionWindow, a brand-new attempt is allowed to query ManifestDeX again.
+    const auto afterRejectionWindow = t0 + MrcCache::kServedRejectionWindow + 1s;
+    CHECK(cache.OnSend(kGid, afterRejectionWindow) == SendDecision::StartFetch);
+}
+
+void MrcCacheDuplicateRejectedMrc() {
+    using ac::mrccache::CompleteOutcome;
+    using ac::mrccache::EscalationReason;
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid = 7105302597459202220ull;
+    constexpr std::uint64_t kStaleMrc = 6367118869097097771ull;
+    constexpr std::uint64_t kFreshMrc = 4344780441404503002ull;
+
+    CHECK(cache.OnSend(kGid, t0) == SendDecision::StartFetch);
+    CHECK(cache.CompleteSuccess(kGid, kStaleMrc, t0 + 50ms) == CompleteOutcome::Ready);
+    CHECK(cache.TryServe(kGid, t0 + 100ms) == kStaleMrc);
+
+    // Steam retries without manifest -> rejected MRC recorded.
+    const auto rej = cache.EvaluateSend(kGid, t0 + 5s);
+    CHECK(rej.decision == SendDecision::EscalateFallback);
+    CHECK(rej.reason == EscalationReason::RejectedMrc);
+    CHECK(rej.rejectedMrc == kStaleMrc);
+
+    // After negative cooldown, ManifestDeX returns the exact same stale MRC.
+    // Duplicate guard must reject it immediately and keep escalating.
+    const auto afterCooldown = t0 + 5s + MrcCache::kNegativeTtl + 1s;
+    CHECK(cache.OnSend(kGid, afterCooldown) == SendDecision::StartFetch);
+    CHECK(cache.CompleteSuccess(kGid, kStaleMrc, afterCooldown + 50ms) == CompleteOutcome::RejectedDuplicate);
+    CHECK(!cache.TryServe(kGid, afterCooldown + 60ms).has_value());
+    CHECK(cache.EvaluateSend(kGid, afterCooldown + 1s).decision == SendDecision::EscalateFallback);
+
+    // Once ManifestDeX rotates to a new MRC after cooldown (with fallback
+    // unavailable so the circuit breaker does not mask the rotation check), it is accepted.
+    const auto afterSecondCooldown = afterCooldown + MrcCache::kNegativeTtl + 1s;
+    CHECK(cache.OnSend(kGid, afterSecondCooldown, false) == SendDecision::StartFetch);
+    CHECK(cache.CompleteSuccess(kGid, kFreshMrc, afterSecondCooldown + 50ms) == CompleteOutcome::Ready);
+    CHECK(cache.TryServe(kGid, afterSecondCooldown + 60ms) == kFreshMrc);
+}
+
+void MrcCacheCircuitBreaker() {
+    using ac::mrccache::EscalationReason;
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid1 = 1001ull;
+    constexpr std::uint64_t kGid2 = 1002ull;
+    constexpr std::uint64_t kGid3 = 1003ull;
+    constexpr std::uint64_t kGid4 = 1004ull;
+
+    // Rejection #1 does not open the circuit yet.
+    CHECK(cache.OnSend(kGid1, t0) == SendDecision::StartFetch);
+    cache.CompleteSuccess(kGid1, 111ull, t0 + 10ms);
+    CHECK(cache.TryServe(kGid1, t0 + 20ms) == 111ull);
+    const auto r1 = cache.EvaluateSend(kGid1, t0 + 2s);
+    CHECK(r1.decision == SendDecision::EscalateFallback);
+    CHECK(r1.reason == EscalationReason::RejectedMrc);
+    CHECK(!r1.circuitJustOpened);
+    CHECK(r1.consecutiveRejections == 1);
+
+    // Rejection #2 opens the circuit breaker for kCircuitBreakerCooldown.
+    CHECK(cache.OnSend(kGid2, t0 + 3s) == SendDecision::StartFetch);
+    cache.CompleteSuccess(kGid2, 222ull, t0 + 3010ms);
+    CHECK(cache.TryServe(kGid2, t0 + 3020ms) == 222ull);
+    const auto r2 = cache.EvaluateSend(kGid2, t0 + 5s);
+    CHECK(r2.decision == SendDecision::EscalateFallback);
+    CHECK(r2.reason == EscalationReason::RejectedMrc);
+    CHECK(r2.circuitJustOpened);
+
+    // New GID bypasses ManifestDeX while fallback is available and circuit is open.
+    const auto r3 = cache.EvaluateSend(kGid3, t0 + 10s, true);
+    CHECK(r3.decision == SendDecision::EscalateFallback);
+    CHECK(r3.reason == EscalationReason::CircuitOpen);
+    CHECK(r3.circuitRemaining.count() > 0);
+
+    // When fallback is NOT available, circuit breaker does not block ManifestDeX.
+    const auto r4 = cache.EvaluateSend(kGid4, t0 + 10s, false);
+    CHECK(r4.decision == SendDecision::StartFetch);
+
+    // After cooldown expires, new GIDs can query ManifestDeX again.
+    const auto afterCircuit = t0 + 5s + MrcCache::kCircuitBreakerCooldown + 1s;
+    CHECK(cache.EvaluateSend(kGid3, afterCircuit, true).decision == SendDecision::StartFetch);
 }
 
 void MrcCacheRetryEscalation() {
@@ -725,6 +843,9 @@ int main(int argc, char** argv) {
         {"mrc_parse", MrcParseValidation},
         {"mrc_cache_lifecycle", MrcCacheLifecycle},
         {"mrc_cache_retry_escalation", MrcCacheRetryEscalation},
+        {"mrc_cache_served_rejection_survives_ttl", MrcCacheServedRejectionSurvivesTtl},
+        {"mrc_cache_duplicate_rejected_mrc", MrcCacheDuplicateRejectedMrc},
+        {"mrc_cache_circuit_breaker", MrcCacheCircuitBreaker},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
