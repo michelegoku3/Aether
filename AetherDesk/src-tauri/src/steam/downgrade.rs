@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -48,6 +48,9 @@ const REQUIRED_STEAM_CORE_FILES: [&str; 4] = [
     "steamclient64.dll",
     "bin/x86launcher.exe",
 ];
+const BOOTSTRAP_LOG_MAX_DELTA_BYTES: u64 = 64 * 1024;
+const MAX_CLEANUP_WARNINGS: usize = 8;
+const MAX_LOG_DETAIL_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -771,6 +774,106 @@ pub fn verify_installed_steam_files(steam_dir: &Path) -> SteamInstallIntegrity {
     SteamInstallIntegrity { missing_or_empty }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BootstrapLogReport {
+    pub non_atomic_fallback: bool,
+    pub commit_failed: bool,
+    pub commit_failed_detail: Option<String>,
+    pub verify_mismatch: Option<String>,
+    pub cleanup_warnings: Vec<String>,
+    pub update_complete: bool,
+}
+
+fn truncate_log_detail(line: &str) -> String {
+    if line.chars().count() <= MAX_LOG_DETAIL_CHARS {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(MAX_LOG_DETAIL_CHARS - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// Captures the byte length of `<steam_dir>/logs/bootstrap_log.txt` before
+/// running the bootstrapper so post-sync diagnostics only inspect new lines.
+pub fn snapshot_bootstrap_log_offset(steam_dir: &Path) -> u64 {
+    let path = steam_dir.join("logs").join("bootstrap_log.txt");
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Reads the bounded tail appended to `bootstrap_log.txt` since `start_offset`.
+/// If the file rotated or truncated below `start_offset`, reads from the tail.
+pub fn read_bootstrap_log_delta(steam_dir: &Path, start_offset: u64, max_bytes: u64) -> String {
+    let path = steam_dir.join("logs").join("bootstrap_log.txt");
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    if len == 0 || max_bytes == 0 {
+        return String::new();
+    }
+
+    let seek_pos = if len < start_offset || len.saturating_sub(start_offset) > max_bytes {
+        len.saturating_sub(max_bytes)
+    } else {
+        start_offset
+    };
+
+    if file.seek(SeekFrom::Start(seek_pos)).is_err() {
+        return String::new();
+    }
+
+    let mut buf = Vec::new();
+    if file.take(max_bytes).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Extracts bootstrapper health signals from a `bootstrap_log.txt` delta.
+pub fn analyze_bootstrap_log_delta(delta: &str) -> BootstrapLogReport {
+    let mut report = BootstrapLogReport::default();
+
+    for raw_line in delta.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains("Bad NTFS transaction canary detected")
+            || line.contains("using non-atomic replacement")
+        {
+            report.non_atomic_fallback = true;
+        }
+        if line.contains("BCommitUpdatedFiles: failed") {
+            report.commit_failed = true;
+            if report.commit_failed_detail.is_none() {
+                report.commit_failed_detail = Some(truncate_log_detail(line));
+            }
+        }
+        if line.contains("Failed to apply update, reverting") {
+            report.commit_failed = true;
+            if report.commit_failed_detail.is_none() {
+                report.commit_failed_detail = Some(truncate_log_detail(line));
+            }
+        }
+        if line.contains("BVerifyInstalledFiles:") && report.verify_mismatch.is_none() {
+            report.verify_mismatch = Some(truncate_log_detail(line));
+        }
+        if (line.contains("Could not remove backup file")
+            || line.contains("Failed to clean up after update"))
+            && report.cleanup_warnings.len() < MAX_CLEANUP_WARNINGS
+        {
+            report.cleanup_warnings.push(truncate_log_detail(line));
+        }
+        if line.contains("Update complete") {
+            report.update_complete = true;
+        }
+    }
+
+    report
+}
+
 /// Runs the end-to-end native Steam client update/downgrade to the approved
 /// Stable build published in `MigoReleases/state/steam_update.json`.
 pub async fn run_steam_downgrade<F>(
@@ -1159,6 +1262,99 @@ mod tests {
             report.missing_or_empty,
             vec!["steamui.dll", "steamclient64.dll", "bin/x86launcher.exe"]
         );
+    }
+
+    #[test]
+    fn analyze_bootstrap_log_delta_detects_clean_update() {
+        let delta = "\
+[2026-12-18 09:50:22] Installing update...\n\
+[2026-12-18 09:50:23] Extracting package...\n\
+[2026-12-18 09:50:29] Cleaning up...\n\
+[2026-12-18 09:50:29] Update complete, launching Steam...\n\
+[2026-12-18 09:50:29] Shutdown\n";
+
+        let report = analyze_bootstrap_log_delta(delta);
+        assert!(!report.non_atomic_fallback);
+        assert!(!report.commit_failed);
+        assert!(report.commit_failed_detail.is_none());
+        assert!(report.verify_mismatch.is_none());
+        assert!(report.cleanup_warnings.is_empty());
+        assert!(report.update_complete);
+    }
+
+    #[test]
+    fn analyze_bootstrap_log_delta_detects_non_atomic_fallback_and_cleanup_warnings() {
+        let delta = "\
+[2026-12-18 09:50:28] Bad NTFS transaction canary detected, using non-atomic replacement\n\
+[2026-12-18 09:50:28] Installing update...\n\
+[2026-12-18 09:50:28] Could not remove backup file (5): ./crashhandler64.dll.old\n\
+[2026-12-18 09:50:29] Could not remove backup file (5): ./steam.exe.old\n\
+[2026-12-18 09:50:29] Failed to clean up after update, continuing...\n\
+[2026-12-18 09:50:29] Update complete, launching Steam...\n";
+
+        let report = analyze_bootstrap_log_delta(delta);
+        assert!(report.non_atomic_fallback);
+        assert!(!report.commit_failed);
+        assert!(report.update_complete);
+        assert_eq!(report.cleanup_warnings.len(), 3);
+        assert!(report.cleanup_warnings[0].contains("crashhandler64.dll.old"));
+        assert!(report.cleanup_warnings[1].contains("steam.exe.old"));
+        assert!(report.cleanup_warnings[2].contains("Failed to clean up after update"));
+    }
+
+    #[test]
+    fn analyze_bootstrap_log_delta_detects_commit_failure_and_verify_mismatch() {
+        let delta = "\
+[2026-12-18 09:52:15] BVerifyInstalledFiles: bin\\x86launcher.exe is -1 bytes, expected 402584\n\
+[2026-12-18 09:52:20] Bad NTFS transaction canary detected, using non-atomic replacement\n\
+[2026-12-18 09:52:23] BCommitUpdatedFiles: failed to process ./graphics\n\
+[2026-12-18 09:52:23] Failed to apply update, reverting...\n\
+[2026-12-18 09:52:23] Shutdown\n";
+
+        let report = analyze_bootstrap_log_delta(delta);
+        assert!(report.non_atomic_fallback);
+        assert!(report.commit_failed);
+        assert!(!report.update_complete);
+        assert!(report
+            .commit_failed_detail
+            .as_deref()
+            .is_some_and(|s| s.contains("BCommitUpdatedFiles: failed to process ./graphics")));
+        assert!(report
+            .verify_mismatch
+            .as_deref()
+            .is_some_and(|s| s.contains("bin\\x86launcher.exe")));
+    }
+
+    #[test]
+    fn read_bootstrap_log_delta_slices_from_offset_and_handles_truncation_and_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let logs = dir.path().join("logs");
+        fs::create_dir_all(&logs).expect("logs dir");
+        let log_path = logs.join("bootstrap_log.txt");
+
+        assert_eq!(snapshot_bootstrap_log_offset(dir.path()), 0);
+        assert_eq!(read_bootstrap_log_delta(dir.path(), 0, 64), "");
+
+        fs::write(&log_path, "OLD-LINE\n").expect("write old");
+        let offset = snapshot_bootstrap_log_offset(dir.path());
+        assert_eq!(offset, 9);
+
+        fs::write(&log_path, "OLD-LINE\nNEW-ENTRY\n").expect("append new");
+        assert_eq!(
+            read_bootstrap_log_delta(dir.path(), offset, 64),
+            "NEW-ENTRY\n"
+        );
+
+        // Log rotation/truncation: file smaller than previous offset reads tail.
+        fs::write(&log_path, "ROTATED\n").expect("rotate");
+        assert_eq!(
+            read_bootstrap_log_delta(dir.path(), offset, 64),
+            "ROTATED\n"
+        );
+
+        // Cap: when delta exceeds max_bytes, keep the trailing max_bytes.
+        fs::write(&log_path, "0123456789ABCDEF").expect("write long");
+        assert_eq!(read_bootstrap_log_delta(dir.path(), 0, 6), "ABCDEF");
     }
 
     #[tokio::test]
