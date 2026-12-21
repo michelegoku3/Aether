@@ -1,4 +1,4 @@
-use crate::online::foreign::{has_ofme, scan, ForeignOnlineReport};
+use crate::online::foreign::{conflict_for_ofme_file, has_ofme, scan, ForeignOnlineReport};
 use crate::online::types::Conflict;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,98 @@ fn lookalike_names_without_stems_are_not_ofme() {
     write(tmp.path(), "online.dll", b"legit");
     write(tmp.path(), "fixer.dll", b"legit");
     write(tmp.path(), "steam_api64.dll", b"legit");
+
+    let report = scan(tmp.path());
+    assert!(!report.ofme);
+    assert!(report.files.is_empty());
+}
+
+#[test]
+fn of_companion_pair_detected_when_ofme_pack_present() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "BigWalk.exe", b"MZ");
+    write(tmp.path(), "OnlineFix64.dll", b"ofme");
+    write(
+        tmp.path(),
+        "Big Walk_Data/Plugins/x86_64/CustomWrapper.of",
+        b"of",
+    );
+    write(
+        tmp.path(),
+        "Big Walk_Data/Plugins/x86_64/CustomWrapper.dll",
+        b"wrapper",
+    );
+    write(
+        tmp.path(),
+        "Big Walk_Data/Plugins/x86_64/LegitPlugin.dll",
+        b"legit",
+    );
+
+    let report = scan(tmp.path());
+    assert!(report.ofme);
+    let names: Vec<_> = report
+        .files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .collect();
+    assert!(names.contains(&"OnlineFix64.dll"), "got: {names:?}");
+    assert!(names.contains(&"CustomWrapper.of"), "got: {names:?}");
+    assert!(names.contains(&"CustomWrapper.dll"), "got: {names:?}");
+    assert!(!names.contains(&"LegitPlugin.dll"), "got: {names:?}");
+}
+
+#[test]
+fn known_eos_and_steam_of_wrappers_detected_without_root_markers() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "BigWalk.exe", b"MZ");
+    write(
+        tmp.path(),
+        "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+        b"of",
+    );
+    write(
+        tmp.path(),
+        "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll",
+        b"wrapper",
+    );
+
+    let report = scan(tmp.path());
+    assert!(
+        report.ofme,
+        "orphaned EOS .of wrapper pair must be detected"
+    );
+    let names: Vec<_> = report
+        .files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .collect();
+    assert!(
+        names.contains(&"EOSSDK-Win64-Shipping.of"),
+        "got: {names:?}"
+    );
+    assert!(
+        names.contains(&"EOSSDK-Win64-Shipping.dll"),
+        "got: {names:?}"
+    );
+
+    let conflicts: Vec<_> = report
+        .files
+        .iter()
+        .map(|p| conflict_for_ofme_file(p))
+        .collect();
+    assert!(
+        has_ofme(&conflicts),
+        "conflicts built from orphaned .of pair must classify as OFME"
+    );
+}
+
+#[test]
+fn unrelated_of_files_without_ofme_pack_are_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Game.exe", b"MZ");
+    write(tmp.path(), "data.of", b"data");
+    write(tmp.path(), "Plugins/CustomThing.of", b"of");
+    write(tmp.path(), "Plugins/CustomThing.dll", b"dll");
 
     let report = scan(tmp.path());
     assert!(!report.ofme);

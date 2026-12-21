@@ -8,6 +8,7 @@
 
 use crate::online::types::Conflict;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,12 @@ const OFME_SUPPORT: &[&str] = &[
     "stubdrm64.dll",
     "photonbridge.dll",
 ];
+
+/// Stem prefixes of known OFME `.of` + `.dll` companion wrappers (e.g.
+/// `EOSSDK-Win64-Shipping.of` paired with `EOSSDK-Win64-Shipping.dll`).
+/// These are distinctive enough to classify as OFME even if root markers
+/// were already removed by an earlier partial cleanup.
+const KNOWN_OF_WRAPPER_PREFIXES: &[&str] = &["eossdk-", "steam_api"];
 
 /// UCO2 markers (not OFME). `union-crax.ini` is the signature; plugins/proxies
 /// carry UCOnline2 release proper names.
@@ -119,31 +126,76 @@ fn has_ofme_stem(lower: &str) -> bool {
     lower.contains("onlinefix") || lower.contains("steamfix")
 }
 
+fn is_known_of_wrapper_stem(stem_lower: &str) -> bool {
+    KNOWN_OF_WRAPPER_PREFIXES
+        .iter()
+        .any(|prefix| stem_lower.starts_with(prefix))
+}
+
 /// Engine-independent recursive scan: works even when `GameInspector`
 /// does not recognize the game.
 pub fn scan(root: &Path) -> ForeignOnlineReport {
+    let walked = walk_marker_files(root);
+    let mut by_dir_and_name: HashMap<(PathBuf, String), PathBuf> =
+        HashMap::with_capacity(walked.len());
+    for path in &walked {
+        if let (Some(parent), Some(lower)) = (path.parent(), file_name_lower(path)) {
+            by_dir_and_name.insert((parent.to_path_buf(), lower), path.clone());
+        }
+    }
+
     let mut ofme = Vec::new();
     let mut uco2 = Vec::new();
 
-    for path in walk_marker_files(root) {
-        let Some(lower) = file_name_lower(&path) else {
+    for path in &walked {
+        let Some(lower) = file_name_lower(path) else {
             continue;
         };
         if UCO2_MARKERS.iter().any(|n| *n == lower) {
-            uco2.push(path);
+            uco2.push(path.clone());
             continue;
         }
         if OFME_STRONG.iter().any(|n| *n == lower)
             || OFME_SUPPORT.iter().any(|n| *n == lower)
             || has_ofme_stem(&lower)
         {
-            ofme.push(path);
+            ofme.push(path.clone());
             continue;
         }
-        if is_winmm_name(&lower) && ofme_sibling(&path) {
-            ofme.push(path);
+        if is_winmm_name(&lower) && ofme_sibling(path) {
+            ofme.push(path.clone());
         }
     }
+
+    // Pass 2: OFME `.of` + `.dll` companion wrappers (e.g. EOS/Steamworks
+    // proxy pairs in nested `Plugins/x86_64/` folders). Any `<stem>.of` +
+    // `<stem>.dll` pair counts when an OFME pack is already present in the
+    // tree; known EOS/Steam wrapper stems count even on their own.
+    let has_pack_marker = !ofme.is_empty();
+    for path in &walked {
+        let (Some(parent), Some(lower)) = (path.parent(), file_name_lower(path)) else {
+            continue;
+        };
+        let Some(stem) = lower.strip_suffix(".of") else {
+            continue;
+        };
+        if stem.is_empty() {
+            continue;
+        }
+        if !has_pack_marker && !is_known_of_wrapper_stem(stem) {
+            continue;
+        }
+        let sibling_key = (parent.to_path_buf(), format!("{stem}.dll"));
+        if let Some(dll_path) = by_dir_and_name.get(&sibling_key) {
+            ofme.push(path.clone());
+            ofme.push(dll_path.clone());
+        }
+    }
+
+    ofme.sort();
+    ofme.dedup();
+    uco2.sort();
+    uco2.dedup();
 
     ForeignOnlineReport {
         ofme: !ofme.is_empty(),
@@ -181,7 +233,7 @@ pub fn has_ofme(conflicts: &[Conflict]) -> bool {
     !ofme_files(conflicts).is_empty()
 }
 
-fn named_is_ofme(path: &Path) -> bool {
+pub(crate) fn named_is_ofme(path: &Path) -> bool {
     let Some(lower) = file_name_lower(path) else {
         return false;
     };
@@ -191,7 +243,39 @@ fn named_is_ofme(path: &Path) -> bool {
     {
         return true;
     }
-    is_winmm_name(&lower) && ofme_sibling(path)
+    if is_winmm_name(&lower) && ofme_sibling(path) {
+        return true;
+    }
+    is_known_of_wrapper_pair(path, &lower)
+}
+
+fn is_known_of_wrapper_pair(path: &Path, lower: &str) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if let Some(stem) = lower.strip_suffix(".of") {
+        return is_known_of_wrapper_stem(stem) && has_sibling_ci(dir, &format!("{stem}.dll"));
+    }
+    if let Some(stem) = lower.strip_suffix(".dll") {
+        return is_known_of_wrapper_stem(stem) && has_sibling_ci(dir, &format!("{stem}.of"));
+    }
+    false
+}
+
+fn has_sibling_ci(dir: &Path, target_lower: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.to_ascii_lowercase() == target_lower)
+    })
 }
 
 fn is_winmm_name(lower: &str) -> bool {
