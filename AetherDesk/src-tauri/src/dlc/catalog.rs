@@ -78,6 +78,9 @@ pub struct RawDepotInfo {
 #[derive(Debug, Clone, Default)]
 pub struct SteamCmdAppInfo {
     pub name: Option<String>,
+    pub app_type: Option<String>,
+    pub release_state: Option<String>,
+    pub is_retired: bool,
     pub list_of_dlc: Vec<u32>,
     /// Maps `dlc_app_id` -> depots whose `dlcappid` equals `dlc_app_id` (or
     /// self-depots with a valid public manifest GID).
@@ -90,6 +93,54 @@ pub struct SteamCmdAppInfo {
     pub own_depots: Vec<RawDepotInfo>,
     /// True when Steam marks `depots.hasdepotsindlc` or `extended.hasdepotsindlc`.
     pub has_depots_in_dlc: bool,
+}
+
+impl SteamCmdAppInfo {
+    /// Returns true when this appinfo represents a real released (or retired/delisted)
+    /// DLC rather than an unreleased (`prerelease`/`preloadonly`/`unavailable`/`disabled`)
+    /// or empty/private placeholder entry.
+    pub fn is_released_non_empty_dlc(&self) -> bool {
+        let has_name = self.name.as_deref().is_some_and(|n| !n.trim().is_empty());
+        if !has_name {
+            return false;
+        }
+        !matches!(
+            self.release_state
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("prerelease" | "preloadonly" | "unavailable" | "disabled")
+        )
+    }
+
+    /// Returns true when SteamCMD reports this app as a standalone Soundtrack (`Music`).
+    pub fn is_music(&self) -> bool {
+        self.app_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("music"))
+    }
+}
+
+/// Selects candidate DLC/soundtrack IDs whose own SteamCMD appinfo should be
+/// probed for `own_depots`:
+/// - All candidates without depots when `has_depots_in_dlc` is set;
+/// - Any candidate flagged as `music` (Soundtrack) or absent from `listofdlc`
+///   (store-only standalone items like soundtracks), even when `has_depots_in_dlc`
+///   is false.
+pub fn collect_own_depot_probe_ids(
+    sc: &SteamCmdAppInfo,
+    dlc_ids: &[u32],
+    music_ids: &HashSet<u32>,
+) -> Vec<u32> {
+    let list_set: HashSet<u32> = sc.list_of_dlc.iter().copied().collect();
+    dlc_ids
+        .iter()
+        .copied()
+        .filter(|id| !sc.dlc_depots.contains_key(id))
+        .filter(|id| sc.has_depots_in_dlc || music_ids.contains(id) || !list_set.contains(id))
+        .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -152,11 +203,22 @@ pub fn parse_steamcmd_json(
         .and_then(|d| d.get(&app_key))
         .ok_or_else(|| format!("SteamCMD response missing data.{app_id}"))?;
 
+    let common = app_node.get("common");
     let mut info = SteamCmdAppInfo {
-        name: app_node
-            .get("common")
+        name: common
             .and_then(|c| c.get("name"))
             .and_then(json_non_empty_str),
+        app_type: common
+            .and_then(|c| c.get("type"))
+            .and_then(json_non_empty_str)
+            .map(|s| s.to_ascii_lowercase()),
+        release_state: common
+            .and_then(|c| c.get("releasestate"))
+            .and_then(json_non_empty_str)
+            .map(|s| s.to_ascii_lowercase()),
+        is_retired: common
+            .and_then(|c| c.get("app_retired_publisher_request"))
+            .is_some_and(json_truthy),
         has_depots_in_dlc: app_node
             .get("depots")
             .and_then(|d| d.get("hasdepotsindlc"))
@@ -292,6 +354,117 @@ pub async fn fetch_steamcmd_appinfo(
     Ok(parsed)
 }
 
+/// Monotonically persists merged DLC-owned depots into the in-memory SteamCMD
+/// cache for `base_app_id` so subsequent `apply`/`toggle`/`remove` commands see
+/// depots discovered via `HasDepotsInDLC` or standalone `music` probing.
+pub fn cache_merged_dlc_depots(base_app_id: u32, merged: &SteamCmdAppInfo) {
+    let Ok(mut guard) = steamcmd_cache().lock() else {
+        return;
+    };
+    if let Some((cached, _)) = guard.get_mut(&base_app_id) {
+        for (&dlc_id, depots) in &merged.dlc_depots {
+            let slot = cached.dlc_depots.entry(dlc_id).or_default();
+            for depot in depots {
+                if depot.public_gid.is_some()
+                    && !cached.base_depot_ids.contains(&depot.depot_id)
+                    && !slot.iter().any(|d| d.depot_id == depot.depot_id)
+                {
+                    slot.push(depot.clone());
+                }
+            }
+            if slot.is_empty() {
+                cached.dlc_depots.remove(&dlc_id);
+            } else {
+                slot.sort_by_key(|d| d.depot_id);
+            }
+        }
+    } else {
+        guard.insert(base_app_id, (merged.clone(), Instant::now()));
+    }
+}
+
+/// Resolves `dlc_id -> Vec<depot_id>` for `target_dlc_ids`, probing individual
+/// DLC/soundtrack appinfos for any target missing from the base app's cached
+/// depot map (safe across cache TTL expiry and concurrent refreshes).
+pub async fn resolve_dlc_depot_map(
+    base_app_id: u32,
+    target_dlc_ids: &[u32],
+) -> (Option<SteamCmdAppInfo>, HashMap<u32, Vec<u32>>) {
+    let mut steamcmd = fetch_steamcmd_appinfo(base_app_id, false).await.ok();
+
+    let mut unique_targets: Vec<u32> = Vec::new();
+    let mut seen = HashSet::new();
+    for &id in target_dlc_ids {
+        if id > 0 && id != base_app_id && seen.insert(id) {
+            let already_known = steamcmd
+                .as_ref()
+                .is_some_and(|sc| sc.dlc_depots.contains_key(&id));
+            if !already_known {
+                unique_targets.push(id);
+            }
+        }
+    }
+
+    let mut fallback_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+    if !unique_targets.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(
+            HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+        ));
+        let mut join_set = tokio::task::JoinSet::new();
+        for id in unique_targets
+            .into_iter()
+            .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+        {
+            let permit_sem = Arc::clone(&sem);
+            join_set.spawn(async move {
+                let _permit = permit_sem.acquire_owned().await.ok()?;
+                let info = fetch_steamcmd_appinfo(id, false).await.ok()?;
+                Some((id, info))
+            });
+        }
+        let mut any_merged = false;
+        while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+            if let Some(ref mut sc) = steamcmd {
+                if merge_dlc_own_depots(sc, id, &dlc_info) > 0 {
+                    any_merged = true;
+                }
+            } else {
+                let ids: Vec<u32> = dlc_info
+                    .own_depots
+                    .iter()
+                    .filter(|d| d.public_gid.is_some() && d.depot_id != base_app_id)
+                    .map(|d| d.depot_id)
+                    .collect();
+                if !ids.is_empty() {
+                    fallback_depots.insert(id, ids);
+                }
+            }
+        }
+        if any_merged {
+            if let Some(ref sc) = steamcmd {
+                cache_merged_dlc_depots(base_app_id, sc);
+            }
+        }
+        crate::desk_log_debug!(
+            "dlc",
+            "Resolve depot map: app={} targets={:?} probed_merged={} fallback_dlcs={}",
+            base_app_id,
+            target_dlc_ids,
+            any_merged,
+            fallback_depots.len()
+        );
+    }
+
+    let mut map: HashMap<u32, Vec<u32>> = steamcmd
+        .as_ref()
+        .map(|sc| dlc_depot_map_from_steamcmd(sc).into_iter().collect())
+        .unwrap_or_default();
+    for (dlc_id, depots) in fallback_depots {
+        map.entry(dlc_id).or_insert(depots);
+    }
+    (steamcmd, map)
+}
+
 fn is_windows_compatible(os_list: Option<&str>) -> bool {
     let Some(raw) = os_list.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
@@ -324,6 +497,8 @@ pub fn build_dlc_entries(
     base_app_id: u32,
     steamcmd: Option<&SteamCmdAppInfo>,
     store_dlc_ids: &[u32],
+    verified_extra_dlcs: &HashSet<u32>,
+    forced_depot_dlcs: &HashSet<u32>,
     names: &HashMap<u32, String>,
     images: &HashMap<u32, String>,
     lua_state: &DlcLuaState,
@@ -388,9 +563,11 @@ pub fn build_dlc_entries(
         let disabled_in_steam_acf = acf_disabled_dlcs.contains(&dlc_id);
 
         // Filter out unreleased/phantom entries in `listofdlc` when the Store
-        // list is available, unless backed by a real depot or already in Lua.
+        // list is available, unless verified as released/delisted via SteamCMD,
+        // backed by a real depot, or already in Lua.
         if !store_set.is_empty()
             && !store_set.contains(&dlc_id)
+            && !verified_extra_dlcs.contains(&dlc_id)
             && !has_real_depot
             && !in_lua_active
             && !in_lua_disabled
@@ -424,10 +601,10 @@ pub fn build_dlc_entries(
             })
             .collect();
 
-        let kind = if depots.is_empty() {
-            DlcKind::Entitlement
-        } else {
+        let kind = if !depots.is_empty() || forced_depot_dlcs.contains(&dlc_id) {
             DlcKind::Depot
+        } else {
+            DlcKind::Entitlement
         };
 
         let size_bytes = compute_windows_size(&depots);
@@ -548,6 +725,14 @@ pub async fn discover_game_dlcs(
     };
 
     let (steamcmd_res, appdetails_opt) = tokio::join!(steamcmd_fut, appdetails_fut);
+    if let Err(ref err) = steamcmd_res {
+        crate::desk_log_warn!(
+            "dlc",
+            "Discover DLCs: SteamCMD fetch failed for app={}: {}",
+            base_app_id,
+            err
+        );
+    }
     let mut steamcmd = steamcmd_res.ok();
 
     let (store_name, store_dlc_ids, base_image_url) = appdetails_opt
@@ -566,6 +751,17 @@ pub async fn discover_game_dlcs(
             (name, dlcs, image)
         })
         .unwrap_or((None, Vec::new(), None));
+
+    crate::desk_log_info!(
+        "dlc",
+        "Discover DLCs: app={} force_refresh={} steamcmd_ok={} listofdlc={} store_dlcs={} has_depots_in_dlc={}",
+        base_app_id,
+        force_refresh,
+        steamcmd.is_some(),
+        steamcmd.as_ref().map_or(0, |s| s.list_of_dlc.len()),
+        store_dlc_ids.len(),
+        steamcmd.as_ref().is_some_and(|s| s.has_depots_in_dlc)
+    );
 
     let compat = SteamCompat::new(&steam_root.to_string_lossy());
     let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
@@ -594,12 +790,106 @@ pub async fn discover_game_dlcs(
         (HashSet::new(), BTreeSet::new())
     };
 
+    // Probe `listofdlc` entries absent from the Store list (e.g. delisted or
+    // hidden pre-order DLCs) via SteamCMD so we keep released/retired DLCs and
+    // filter out only genuinely unreleased or empty phantom entries.
+    let mut verified_extra_dlcs: HashSet<u32> = HashSet::new();
+    let mut forced_depot_dlcs: HashSet<u32> = HashSet::new();
+    let mut extra_names: HashMap<u32, String> = HashMap::new();
+    if !store_dlc_ids.is_empty() {
+        let store_set: HashSet<u32> = store_dlc_ids.iter().copied().collect();
+        let extra_candidates: Vec<u32> = steamcmd
+            .as_ref()
+            .map(|sc| {
+                sc.list_of_dlc
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        !store_set.contains(id)
+                            && !sc
+                                .dlc_depots
+                                .get(id)
+                                .is_some_and(|ds| ds.iter().any(|d| d.public_gid.is_some()))
+                            && !lua_state.active_app_ids.contains(id)
+                            && !lua_state.disabled_app_ids.contains(id)
+                    })
+                    .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !extra_candidates.is_empty() {
+            let candidate_count = extra_candidates.len();
+            let sem = Arc::new(tokio::sync::Semaphore::new(
+                HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+            ));
+            let mut join_set = tokio::task::JoinSet::new();
+            for id in extra_candidates {
+                let permit_sem = Arc::clone(&sem);
+                join_set.spawn(async move {
+                    let _permit = permit_sem.acquire_owned().await.ok()?;
+                    let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
+                    Some((id, info))
+                });
+            }
+            let mut kept_count = 0usize;
+            let mut filtered_count = 0usize;
+            while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+                if dlc_info.is_released_non_empty_dlc() {
+                    kept_count += 1;
+                    verified_extra_dlcs.insert(id);
+                    if dlc_info.is_music() {
+                        forced_depot_dlcs.insert(id);
+                    }
+                    if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
+                        extra_names.insert(id, n.clone());
+                    }
+                    let merged = steamcmd
+                        .as_mut()
+                        .map_or(0, |sc| merge_dlc_own_depots(sc, id, &dlc_info));
+                    crate::desk_log_debug!(
+                        "dlc",
+                        "Extra listofdlc kept: app={} dlc={} name={:?} release_state={:?} retired={} music={} merged_depots={}",
+                        base_app_id,
+                        id,
+                        dlc_info.name,
+                        dlc_info.release_state,
+                        dlc_info.is_retired,
+                        dlc_info.is_music(),
+                        merged
+                    );
+                } else {
+                    filtered_count += 1;
+                    crate::desk_log_debug!(
+                        "dlc",
+                        "Extra listofdlc filtered: app={} dlc={} name={:?} release_state={:?}",
+                        base_app_id,
+                        id,
+                        dlc_info.name,
+                        dlc_info.release_state
+                    );
+                }
+            }
+            crate::desk_log_info!(
+                "dlc",
+                "Extra listofdlc probe: app={} candidates={} kept={} filtered={} unreachable={}",
+                base_app_id,
+                candidate_count,
+                kept_count,
+                filtered_count,
+                candidate_count.saturating_sub(kept_count + filtered_count)
+            );
+        }
+    }
+
     // Collect candidate IDs first so we can batch-fetch names & covers in one
     // `IStoreBrowseService/GetItems/v1` call.
     let pre_entries = build_dlc_entries(
         base_app_id,
         steamcmd.as_ref(),
         &store_dlc_ids,
+        &verified_extra_dlcs,
+        &forced_depot_dlcs,
         &HashMap::new(),
         &HashMap::new(),
         &lua_state,
@@ -609,11 +899,14 @@ pub async fn discover_game_dlcs(
     );
     let dlc_ids: Vec<u32> = pre_entries.iter().map(|e| e.app_id).collect();
 
-    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut names: HashMap<u32, String> = extra_names;
     let mut images: HashMap<u32, String> = HashMap::new();
     if !dlc_ids.is_empty() {
         let metas = store_items::fetch_store_items_for_country(dlc_ids.clone(), "US").await;
         for (id, meta) in metas {
+            if meta.kind.eq_ignore_ascii_case("music") {
+                forced_depot_dlcs.insert(id);
+            }
             if let Some(n) = meta.name.filter(|s| !s.trim().is_empty()) {
                 names.insert(id, n);
             }
@@ -623,58 +916,55 @@ pub async fn discover_game_dlcs(
         }
 
         if let Some(ref mut sc) = steamcmd {
-            if sc.has_depots_in_dlc {
-                let probe_ids: Vec<u32> = dlc_ids
-                    .iter()
-                    .copied()
-                    .filter(|id| !sc.dlc_depots.contains_key(id))
-                    .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
-                    .collect();
-                if !probe_ids.is_empty() {
-                    let probed_count = probe_ids.len();
-                    let sem = Arc::new(tokio::sync::Semaphore::new(
-                        HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
-                    ));
-                    let mut join_set = tokio::task::JoinSet::new();
-                    for id in probe_ids {
-                        let permit_sem = Arc::clone(&sem);
-                        join_set.spawn(async move {
-                            let _permit = permit_sem.acquire_owned().await.ok()?;
-                            let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
-                            Some((id, info))
-                        });
-                    }
-                    let mut merged_depots_total = 0usize;
-                    let mut merged_dlcs = 0usize;
-                    while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
-                        if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
-                            if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty())
-                            {
-                                slot.insert(n.clone());
-                            }
-                        }
-                        let added = merge_dlc_own_depots(sc, id, &dlc_info);
-                        if added > 0 {
-                            merged_depots_total += added;
-                            merged_dlcs += 1;
-                            crate::desk_log_debug!(
-                                "dlc",
-                                "HasDepotsInDLC: app={} dlc={} merged_depots={}",
-                                base_app_id,
-                                id,
-                                added
-                            );
-                        }
-                    }
-                    crate::desk_log_info!(
-                        "dlc",
-                        "HasDepotsInDLC: app={} probed_dlcs={} dlcs_with_depots={} merged_depots={}",
-                        base_app_id,
-                        probed_count,
-                        merged_dlcs,
-                        merged_depots_total
-                    );
+            let probe_ids = collect_own_depot_probe_ids(sc, &dlc_ids, &forced_depot_dlcs);
+            if !probe_ids.is_empty() {
+                let probed_count = probe_ids.len();
+                let sem = Arc::new(tokio::sync::Semaphore::new(
+                    HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+                ));
+                let mut join_set = tokio::task::JoinSet::new();
+                for id in probe_ids {
+                    let permit_sem = Arc::clone(&sem);
+                    join_set.spawn(async move {
+                        let _permit = permit_sem.acquire_owned().await.ok()?;
+                        let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
+                        Some((id, info))
+                    });
                 }
+                let mut merged_depots_total = 0usize;
+                let mut merged_dlcs = 0usize;
+                while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+                    if dlc_info.is_music() {
+                        forced_depot_dlcs.insert(id);
+                    }
+                    if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id) {
+                        if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
+                            slot.insert(n.clone());
+                        }
+                    }
+                    let added = merge_dlc_own_depots(sc, id, &dlc_info);
+                    if added > 0 {
+                        merged_depots_total += added;
+                        merged_dlcs += 1;
+                        crate::desk_log_debug!(
+                            "dlc",
+                            "Own-depot probe: app={} dlc={} music={} merged_depots={}",
+                            base_app_id,
+                            id,
+                            dlc_info.is_music(),
+                            added
+                        );
+                    }
+                }
+                crate::desk_log_info!(
+                    "dlc",
+                    "Own-depot probe: app={} has_depots_in_dlc={} probed={} dlcs_with_depots={} merged_depots={}",
+                    base_app_id,
+                    sc.has_depots_in_dlc,
+                    probed_count,
+                    merged_dlcs,
+                    merged_depots_total
+                );
             }
         }
 
@@ -705,16 +995,41 @@ pub async fn discover_game_dlcs(
         }
     }
 
+    if let Some(ref sc) = steamcmd {
+        if !sc.dlc_depots.is_empty() {
+            cache_merged_dlc_depots(base_app_id, sc);
+        }
+    }
+
     let entries = build_dlc_entries(
         base_app_id,
         steamcmd.as_ref(),
         &store_dlc_ids,
+        &verified_extra_dlcs,
+        &forced_depot_dlcs,
         &names,
         &images,
         &lua_state,
         &local_manifests,
         &acf_installed_depots,
         &acf_disabled_dlcs,
+    );
+
+    let entitlement_count = entries
+        .iter()
+        .filter(|e| e.kind == DlcKind::Entitlement)
+        .count();
+    let depot_count = entries.len().saturating_sub(entitlement_count);
+    crate::desk_log_info!(
+        "dlc",
+        "Catalog ready: app={} total={} entitlement={} depot={} forced_depot={} has_lua={} dlc_only={}",
+        base_app_id,
+        entries.len(),
+        entitlement_count,
+        depot_count,
+        forced_depot_dlcs.len(),
+        has_lua,
+        lua_state.is_dlc_only
     );
 
     let base_name = store_name
@@ -856,6 +1171,8 @@ mod tests {
             1000,
             Some(&sc),
             &[2001, 2002, 2003],
+            &HashSet::new(),
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &lua_state,
@@ -980,6 +1297,8 @@ mod tests {
             1000,
             Some(&base),
             &[2005],
+            &HashSet::new(),
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &DlcLuaState::default(),
@@ -1005,5 +1324,229 @@ mod tests {
         assert_eq!(parsed.name.as_deref(), Some("Cosmetic Pass"));
         assert!(parsed.own_depots.is_empty());
         assert!(!parsed.has_depots_in_dlc);
+    }
+
+    #[test]
+    fn parse_steamcmd_classifies_released_delisted_vs_unreleased_and_empty_dlcs() {
+        let delisted = parse_steamcmd_json(
+            1844910,
+            &json!({
+                "data": {
+                    "1844910": {
+                        "common": {
+                            "name": "Ready or Not: Supporter Edition",
+                            "type": "DLC",
+                            "releasestate": "released",
+                            "app_retired_publisher_request": "1"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("delisted dlc");
+        assert_eq!(delisted.app_type.as_deref(), Some("dlc"));
+        assert_eq!(delisted.release_state.as_deref(), Some("released"));
+        assert!(delisted.is_retired);
+        assert!(delisted.is_released_non_empty_dlc());
+
+        let prerelease = parse_steamcmd_json(
+            9999001,
+            &json!({
+                "data": {
+                    "9999001": {
+                        "common": {
+                            "name": "Upcoming Expansion",
+                            "type": "DLC",
+                            "releasestate": "prerelease"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("prerelease dlc");
+        assert!(!prerelease.is_released_non_empty_dlc());
+
+        let empty_phantom = parse_steamcmd_json(
+            9999002,
+            &json!({
+                "data": {
+                    "9999002": {
+                        "_missing_token": true
+                    }
+                }
+            }),
+        )
+        .expect("empty phantom");
+        assert!(!empty_phantom.is_released_non_empty_dlc());
+
+        let hidden_no_state = parse_steamcmd_json(
+            9999003,
+            &json!({
+                "data": {
+                    "9999003": {
+                        "common": {
+                            "name": "Pre-Order Bonus",
+                            "type": "DLC"
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("hidden dlc without releasestate");
+        assert!(hidden_no_state.is_released_non_empty_dlc());
+    }
+
+    #[test]
+    fn build_entries_keeps_verified_delisted_dlcs_and_filters_unreleased_phantoms() {
+        let sc = SteamCmdAppInfo {
+            name: Some("Ready or Not".into()),
+            list_of_dlc: vec![1844910, 3015760, 9999001],
+            ..Default::default()
+        };
+        let verified_extra: HashSet<u32> = [1844910].into_iter().collect();
+        let names: HashMap<u32, String> = [
+            (1844910, "Ready or Not: Supporter Edition".into()),
+            (3015760, "Ready or Not: Home Invasion".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        let entries = build_dlc_entries(
+            1144200,
+            Some(&sc),
+            &[3015760],
+            &verified_extra,
+            &HashSet::new(),
+            &names,
+            &HashMap::new(),
+            &DlcLuaState::default(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+
+        let ids: Vec<u32> = entries.iter().map(|e| e.app_id).collect();
+        assert!(ids.contains(&1844910));
+        assert!(ids.contains(&3015760));
+        assert!(!ids.contains(&9999001));
+    }
+
+    #[test]
+    fn soundtrack_app_is_classified_as_depot_with_own_depots_and_even_when_probe_empty() {
+        let ost = parse_steamcmd_json(
+            1403070,
+            &json!({
+                "data": {
+                    "1403070": {
+                        "common": {
+                            "name": "A Monster's Expedition Soundtrack",
+                            "type": "Music",
+                            "releasestate": "released"
+                        },
+                        "depots": {
+                            "1403071": {
+                                "manifests": {
+                                    "public": { "gid": "8719023380982046788", "size": "88384447" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+        .expect("ost json");
+        assert!(ost.is_music());
+        assert_eq!(ost.own_depots.len(), 1);
+        assert_eq!(ost.own_depots[0].depot_id, 1403071);
+
+        let mut base = SteamCmdAppInfo {
+            name: Some("A Monster's Expedition".into()),
+            ..Default::default()
+        };
+        assert_eq!(merge_dlc_own_depots(&mut base, 1403070, &ost), 1);
+
+        let forced_depot: HashSet<u32> = [1403070, 1476780].into_iter().collect();
+        let lua_state = inspect_dlc_lua("addappid(1476780)\n", 1052990);
+        let entries = build_dlc_entries(
+            1052990,
+            Some(&base),
+            &[1403070, 1476780],
+            &HashSet::new(),
+            &forced_depot,
+            &HashMap::new(),
+            &HashMap::new(),
+            &lua_state,
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+
+        let e_ost = entries.iter().find(|e| e.app_id == 1403070).unwrap();
+        assert_eq!(e_ost.kind, DlcKind::Depot);
+        assert_eq!(e_ost.size_bytes, Some(88384447));
+        assert_eq!(e_ost.status, DlcLocalStatus::Missing);
+
+        // Even if probe returned no depots, a music app must never become Entitlement.
+        let e_empty_ost = entries.iter().find(|e| e.app_id == 1476780).unwrap();
+        assert_eq!(e_empty_ost.kind, DlcKind::Depot);
+        assert_eq!(e_empty_ost.status, DlcLocalStatus::NeedsManifest);
+    }
+
+    #[test]
+    fn collect_own_depot_probe_ids_selects_music_and_store_only_without_hasdepotsindlc() {
+        let base = SteamCmdAppInfo {
+            name: Some("Ready or Not".into()),
+            list_of_dlc: vec![3015760, 3174120],
+            has_depots_in_dlc: false,
+            ..Default::default()
+        };
+        let dlc_ids = vec![3015760, 3174120, 3089910];
+        let music_ids: HashSet<u32> = [3089910].into_iter().collect();
+
+        let to_probe = collect_own_depot_probe_ids(&base, &dlc_ids, &music_ids);
+        assert_eq!(to_probe, vec![3089910]);
+
+        // Even if GetItems missed `music`, store-only IDs absent from `listofdlc` are probed.
+        let to_probe_fallback = collect_own_depot_probe_ids(&base, &dlc_ids, &HashSet::new());
+        assert_eq!(to_probe_fallback, vec![3089910]);
+    }
+
+    #[test]
+    fn cache_merged_dlc_depots_persists_own_depots_for_subsequent_cache_reads() {
+        let base_id = 99_991_052;
+        let mut raw_base = SteamCmdAppInfo {
+            name: Some("Cache Test Base".into()),
+            ..Default::default()
+        };
+        if let Ok(mut guard) = steamcmd_cache().lock() {
+            guard.insert(base_id, (raw_base.clone(), Instant::now()));
+        }
+
+        let ost = SteamCmdAppInfo {
+            name: Some("Cache Test OST".into()),
+            app_type: Some("music".into()),
+            own_depots: vec![RawDepotInfo {
+                depot_id: 1403071,
+                public_gid: Some("8719023380982046788".into()),
+                public_size: Some(88_384_447),
+                os_list: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(merge_dlc_own_depots(&mut raw_base, 1403070, &ost), 1);
+        cache_merged_dlc_depots(base_id, &raw_base);
+
+        let cached = steamcmd_cache()
+            .lock()
+            .unwrap()
+            .get(&base_id)
+            .map(|(info, _)| info.clone())
+            .expect("cached entry");
+        let map = dlc_depot_map_from_steamcmd(&cached);
+        assert_eq!(map.get(&1403070), Some(&vec![1403071]));
+
+        if let Ok(mut guard) = steamcmd_cache().lock() {
+            guard.remove(&base_id);
+        }
     }
 }
