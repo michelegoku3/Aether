@@ -874,6 +874,66 @@ pub fn analyze_bootstrap_log_delta(delta: &str) -> BootstrapLogReport {
     report
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OldBackupCleanupReport {
+    pub removed: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Removes direct-child `*.old` backups left behind by Steam's non-atomic
+/// updater only when the matching live sibling exists with the same file/dir
+/// kind and neither entry is a symlink. Never recurses into subdirectories.
+pub fn cleanup_stale_steam_old_backups(steam_dir: &Path) -> OldBackupCleanupReport {
+    let mut report = OldBackupCleanupReport::default();
+    let Ok(entries) = fs::read_dir(steam_dir) else {
+        return report;
+    };
+
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.len() <= 4 || !name[name.len() - 4..].eq_ignore_ascii_case(".old") {
+            continue;
+        }
+        let base_name = &name[..name.len() - 4];
+        if base_name.is_empty() {
+            continue;
+        }
+
+        let entry_path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() {
+            continue;
+        }
+
+        let base_path = steam_dir.join(base_name);
+        let Ok(base_meta) = fs::symlink_metadata(&base_path) else {
+            continue;
+        };
+        if base_meta.file_type().is_symlink() {
+            continue;
+        }
+
+        let result = if entry_meta.is_file() && base_meta.is_file() {
+            fs::remove_file(&entry_path)
+        } else if entry_meta.is_dir() && base_meta.is_dir() {
+            fs::remove_dir_all(&entry_path)
+        } else {
+            continue;
+        };
+
+        match result {
+            Ok(()) => report.removed.push(name),
+            Err(err) => report.failed.push((name, err.to_string())),
+        }
+    }
+
+    report
+}
+
 /// Runs the end-to-end native Steam client update/downgrade to the approved
 /// Stable build published in `MigoReleases/state/steam_update.json`.
 pub async fn run_steam_downgrade<F>(
@@ -1355,6 +1415,47 @@ mod tests {
         // Cap: when delta exceeds max_bytes, keep the trailing max_bytes.
         fs::write(&log_path, "0123456789ABCDEF").expect("write long");
         assert_eq!(read_bootstrap_log_delta(dir.path(), 0, 6), "ABCDEF");
+    }
+
+    #[test]
+    fn cleanup_stale_steam_old_backups_removes_paired_files_and_dirs_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Paired file: both exist as files -> .old removed, base kept.
+        fs::write(dir.path().join("steam.exe"), b"live").expect("steam.exe");
+        fs::write(dir.path().join("steam.exe.old"), b"old").expect("steam.exe.old");
+
+        // Paired directory: both exist as directories -> .old removed, base kept.
+        fs::create_dir_all(dir.path().join("graphics")).expect("graphics");
+        fs::create_dir_all(dir.path().join("graphics.old")).expect("graphics.old");
+        fs::write(dir.path().join("graphics.old").join("stale.tga"), b"x").expect("stale.tga");
+
+        // Orphan .old without base sibling -> preserved.
+        fs::write(dir.path().join("orphan.old"), b"keep").expect("orphan.old");
+
+        // Type mismatch: file .old next to directory base -> preserved.
+        fs::create_dir_all(dir.path().join("mismatch")).expect("mismatch dir");
+        fs::write(dir.path().join("mismatch.old"), b"keep").expect("mismatch.old");
+
+        // Nested .old inside subdirectory (e.g. steamapps) -> untouched.
+        fs::create_dir_all(dir.path().join("steamapps")).expect("steamapps");
+        fs::write(dir.path().join("steamapps").join("nested"), b"live").expect("nested");
+        fs::write(dir.path().join("steamapps").join("nested.old"), b"keep").expect("nested.old");
+
+        let report = cleanup_stale_steam_old_backups(dir.path());
+        assert!(report.failed.is_empty());
+
+        let mut removed = report.removed;
+        removed.sort();
+        assert_eq!(removed, vec!["graphics.old", "steam.exe.old"]);
+
+        assert!(dir.path().join("steam.exe").is_file());
+        assert!(!dir.path().join("steam.exe.old").exists());
+        assert!(dir.path().join("graphics").is_dir());
+        assert!(!dir.path().join("graphics.old").exists());
+        assert!(dir.path().join("orphan.old").is_file());
+        assert!(dir.path().join("mismatch.old").is_file());
+        assert!(dir.path().join("steamapps").join("nested.old").is_file());
     }
 
     #[tokio::test]
