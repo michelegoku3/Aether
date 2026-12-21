@@ -85,6 +85,12 @@ enum class CompleteOutcome {
     Invalid,
 };
 
+struct CompleteRejectedResult {
+    bool circuitJustOpened = false;
+    int consecutiveRejections = 0;
+    std::chrono::seconds circuitRemaining{0};
+};
+
 class MrcCache {
   public:
     using Clock = std::chrono::steady_clock;
@@ -195,6 +201,32 @@ class MrcCache {
         next.rejectedMrc = preservedRejectedMrc;
         next.negativeDeadline = now + kNegativeTtl;
         InsertOrAssign(gid, next);
+    }
+
+    CompleteRejectedResult CompleteRejected(std::uint64_t gid, std::uint64_t rejectedMrc, TimePoint now,
+                                            bool fallbackAvailable = true) {
+        CompleteRejectedResult result{};
+        if (gid == 0)
+            return result;
+        Entry next{};
+        next.state = State::Failed;
+        next.mrc = 0;
+        next.rejectedMrc = rejectedMrc;
+        next.negativeDeadline = now + kNegativeTtl;
+        InsertOrAssign(gid, next);
+        if (fallbackAvailable) {
+            RecordRejection(now, result.circuitJustOpened);
+            result.consecutiveRejections = consecutiveRejections_;
+            result.circuitRemaining = CircuitRemaining(now);
+        }
+        return result;
+    }
+
+    bool IsRejectedMrc(std::uint64_t gid, std::uint64_t mrc) const {
+        if (mrc == 0)
+            return false;
+        const auto it = entries_.find(gid);
+        return it != entries_.end() && it->second.rejectedMrc == mrc;
     }
 
     std::optional<std::uint64_t> TryServe(std::uint64_t gid, TimePoint now) {

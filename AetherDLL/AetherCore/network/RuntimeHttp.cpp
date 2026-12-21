@@ -220,6 +220,11 @@ Response GetUnchecked(std::string_view url, int timeoutSec, std::wstring_view us
     return Request(L"GET", url, ms, userAgent, {}, {}, kLuaMaxBodyBytes);
 }
 
+Response HeadUnchecked(std::string_view url, int timeoutSec, std::wstring_view userAgent) {
+    DWORD ms = timeoutSec > 0 ? static_cast<DWORD>(timeoutSec) * 1000u : kTimeoutMs;
+    return Request(L"HEAD", url, ms, userAgent, {}, {}, 0);
+}
+
 Response GetUncheckedWithHeaders(std::string_view url, int timeoutSec, const std::vector<std::string>& headers,
                                  std::wstring_view userAgent, std::size_t maxBodyBytes) {
     DWORD ms = timeoutSec > 0 ? static_cast<DWORD>(timeoutSec) * 1000u : kTimeoutMs;

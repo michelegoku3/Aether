@@ -39,6 +39,11 @@ Response Post(std::string_view url, std::string_view body, const std::vector<std
 // Never throws.
 Response GetUnchecked(std::string_view url, int timeoutSec, std::wstring_view userAgent = L"AetherCore/1.0");
 
+// Performs a HEAD WITHOUT the host allowlist, for lightweight internal probes
+// (such as pre-validating a manifest request code against a Steam CDN host).
+// timeoutSec <= 0 falls back to the default budget. Never throws.
+Response HeadUnchecked(std::string_view url, int timeoutSec, std::wstring_view userAgent = L"AetherCore/1.0");
+
 // Internal authenticated GET. The caller owns the allowlist decision and must
 // only pass headers built from trusted configuration. Header values are never
 // logged by RuntimeHttp.

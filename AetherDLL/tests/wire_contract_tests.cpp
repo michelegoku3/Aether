@@ -302,6 +302,55 @@ void MrcCacheCircuitBreaker() {
     CHECK(cache.EvaluateSend(kGid3, afterCircuit, true).decision == SendDecision::StartFetch);
 }
 
+void MrcCachePrecheckRejection() {
+    using ac::mrccache::CompleteOutcome;
+    using ac::mrccache::EscalationReason;
+    using ac::mrccache::MrcCache;
+    using ac::mrccache::SendDecision;
+    using Clock = std::chrono::steady_clock;
+
+    MrcCache cache;
+    const auto t0 = Clock::now();
+    constexpr std::uint64_t kGid1 = 101ull;
+    constexpr std::uint64_t kGid2 = 102ull;
+    constexpr std::uint64_t kGid3 = 103ull;
+    constexpr std::uint64_t kGid4 = 104ull;
+
+    // First pre-check rejection records rejectedMrc and negative cooldown, without opening circuit.
+    CHECK(cache.EvaluateSend(kGid1, t0, true).decision == SendDecision::StartFetch);
+    const auto r1 = cache.CompleteRejected(kGid1, 5555ull, t0 + 1s, true);
+    CHECK(!r1.circuitJustOpened);
+    CHECK(r1.consecutiveRejections == 1);
+    CHECK(r1.circuitRemaining.count() == 0);
+    CHECK(cache.IsRejectedMrc(kGid1, 5555ull));
+    CHECK(!cache.IsRejectedMrc(kGid1, 6666ull));
+
+    const auto send1 = cache.EvaluateSend(kGid1, t0 + 2s, true);
+    CHECK(send1.decision == SendDecision::EscalateFallback);
+    CHECK(send1.reason == EscalationReason::NegativeCooldown);
+
+    // Second pre-check rejection opens the circuit breaker when fallback is available.
+    CHECK(cache.EvaluateSend(kGid2, t0 + 2s, true).decision == SendDecision::StartFetch);
+    const auto r2 = cache.CompleteRejected(kGid2, 7777ull, t0 + 3s, true);
+    CHECK(r2.circuitJustOpened);
+    CHECK(r2.consecutiveRejections == 0);
+    CHECK(r2.circuitRemaining == MrcCache::kCircuitBreakerCooldown);
+
+    // After negative cooldown, returning the same rejected MRC reports RejectedDuplicate.
+    CHECK(cache.CompleteSuccess(kGid1, 5555ull, t0 + 70s) == CompleteOutcome::RejectedDuplicate);
+
+    // When fallback is unavailable, two consecutive pre-check rejections do not open the circuit breaker.
+    MrcCache noFallback;
+    CHECK(noFallback.EvaluateSend(kGid3, t0, false).decision == SendDecision::StartFetch);
+    const auto nf1 = noFallback.CompleteRejected(kGid3, 8888ull, t0 + 1s, false);
+    CHECK(!nf1.circuitJustOpened);
+    CHECK(nf1.consecutiveRejections == 0);
+    CHECK(noFallback.EvaluateSend(kGid4, t0 + 2s, false).decision == SendDecision::StartFetch);
+    const auto nf2 = noFallback.CompleteRejected(kGid4, 9999ull, t0 + 3s, false);
+    CHECK(!nf2.circuitJustOpened);
+    CHECK(nf2.circuitRemaining.count() == 0);
+}
+
 void MrcCacheRetryEscalation() {
     using ac::mrccache::MrcCache;
     using ac::mrccache::SendDecision;
@@ -1083,6 +1132,7 @@ int main(int argc, char** argv) {
         {"mrc_cache_served_rejection_survives_ttl", MrcCacheServedRejectionSurvivesTtl},
         {"mrc_cache_duplicate_rejected_mrc", MrcCacheDuplicateRejectedMrc},
         {"mrc_cache_circuit_breaker", MrcCacheCircuitBreaker},
+        {"mrc_cache_precheck_rejection", MrcCachePrecheckRejection},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
         {"proactive_manifest_wait", ProactiveManifestWait},
         {"proactive_manifest_luatools_mirror", ProactiveManifestLuaToolsMirror},
