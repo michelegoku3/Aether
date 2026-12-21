@@ -386,6 +386,63 @@ void ProactiveManifestWait() {
     ac::workers::Shutdown();
 }
 
+void MrcFetchEscalatesBeforeWakeupAndCircuit() {
+    Fixture f;
+    static std::atomic<int> s_calls{0};
+    static std::atomic<int> s_escalations{0};
+    static std::atomic<bool> s_escalatedBeforeWake{false};
+    s_calls.store(0);
+    s_escalations.store(0);
+    s_escalatedBeforeWake.store(false);
+
+    ac::mrcfetch::ResetForTest();
+    ac::mrcfetch::SetFetcherForTest([](std::uint64_t gid) -> std::optional<std::uint64_t> {
+        s_calls.fetch_add(1);
+        std::this_thread::sleep_for(30ms);
+        if (gid == 50001ull)
+            return std::nullopt;
+        return 900000ull + gid;
+    });
+    ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t gid) {
+        if (gid == 50001ull)
+            s_escalatedBeforeWake.store(true);
+        s_escalations.fetch_add(1);
+    });
+
+    // Miss on ManifestDeX must invoke escalateFn BEFORE TryServeWithWait wakes up.
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50001ull);
+    CHECK(!ac::mrcfetch::TryServeWithWait(50001ull, 1000ms).has_value());
+    CHECK(s_escalatedBeforeWake.load());
+    CHECK(s_escalations.load() == 1);
+
+    // Trigger 2 consecutive CDN rejections with fallback enabled -> opens circuit breaker.
+    ac::mrcfetch::SetFallbackAvailableForTest(true);
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50002ull);
+    CHECK(ac::mrcfetch::TryServeWithWait(50002ull, 1000ms) == 950002ull);
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50002ull); // rejection #1
+
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50003ull);
+    CHECK(ac::mrcfetch::TryServeWithWait(50003ull, 1000ms) == 950003ull);
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50003ull); // rejection #2 -> circuit open
+
+    const int callsBeforeCircuit = s_calls.load();
+    const int escalationsBeforeCircuit = s_escalations.load();
+
+    // New GID bypasses ManifestDeX completely while fallback is available.
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50004ull);
+    CHECK(s_calls.load() == callsBeforeCircuit);
+    CHECK(s_escalations.load() == escalationsBeforeCircuit + 1);
+
+    // With fallback unavailable, a new GID still queries ManifestDeX.
+    ac::mrcfetch::SetFallbackAvailableForTest(false);
+    ac::mrcfetch::RequestOrEscalate(108600, 108600, 50005ull);
+    CHECK(ac::mrcfetch::TryServeWithWait(50005ull, 1000ms) == 950005ull);
+    CHECK(s_calls.load() == callsBeforeCircuit + 1);
+
+    ac::workers::Shutdown();
+    ac::mrcfetch::ResetForTest();
+}
+
 void BridgeCorrelatesJobs() {
     using ac::hooks::manifestbridge::RequestTable;
     RequestTable table;
@@ -878,6 +935,7 @@ int main(int argc, char** argv) {
         {"mrc_cache_circuit_breaker", MrcCacheCircuitBreaker},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
         {"proactive_manifest_wait", ProactiveManifestWait},
+        {"mrc_fetch_escalates_before_wakeup_and_circuit", MrcFetchEscalatesBeforeWakeupAndCircuit},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
     try {

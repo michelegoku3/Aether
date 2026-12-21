@@ -61,6 +61,7 @@ struct AetherCoreState {
     std::string luaDir;
     std::string deskDataDir;
     std::atomic<bool> shuttingDown{false};
+    std::atomic<int> hubcapKeyState{0};
     struct UninstallCleanupState {
         mutable std::mutex mutex;
         std::unordered_map<steam::AppId, std::vector<ac::cleanup::policy::InstalledLocation>> installedByApp;
