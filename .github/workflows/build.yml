@@ -14,6 +14,101 @@ on:
       - 'tdll-*'
 
 jobs:
+  # Desk gates run in parallel with the release build below: publish-desk
+  # needs every job green, so no gate is skipped, the wall time is just the
+  # slowest job instead of the sum. The draft release may exist before the
+  # gates finish; it stays unreachable until publish-desk is approved.
+  desk-frontend:
+    name: AetherDesk Frontend Gates
+    if: startsWith(github.ref_name, 'desk-') || startsWith(github.ref_name, 'tdesk-')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: AetherDesk/package-lock.json
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+        working-directory: AetherDesk
+
+      # Formatting is reported, never enforced: a tag that already cost a
+      # full build must not die over whitespace. The .githooks/pre-commit
+      # hook is what keeps drift out of history; the check only annotates
+      # the run when a clone skipped the hook.
+      - name: Frontend dependency audit
+        working-directory: AetherDesk
+        run: npm audit --audit-level=high
+
+      - name: Frontend formatting (prettier, advisory)
+        working-directory: AetherDesk
+        continue-on-error: true
+        run: npm run format:check
+
+      - name: Frontend verification (build, lint, tests with coverage, wiring, docs, unused)
+        working-directory: AetherDesk
+        run: npm run verify:ci
+
+
+  desk-rust-gates:
+    name: AetherDesk Rust Gates
+    if: startsWith(github.ref_name, 'desk-') || startsWith(github.ref_name, 'tdesk-')
+    permissions:
+      contents: read
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache Setup
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./AetherDesk/src-tauri -> target
+
+      - name: Rust formatting (rustfmt check, advisory)
+        working-directory: AetherDesk/src-tauri
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: Rust lint (clippy, warnings are errors)
+        working-directory: AetherDesk/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Prebuilt binaries: compiling these two tools from source cost
+      # ~7.5 min of the desk-1.7.0 run for ~5 s of actual gate work.
+      - name: Install cargo-audit / cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-machete
+
+      - name: Rust dependency audit (RustSec CVE database)
+        working-directory: AetherDesk/src-tauri
+        # AetherDesk is Windows-only: the GTK/webkit stack advisories are ignored
+        # (Linux-only tauri target, never compiled into the exe): unsound glib and
+        # unmaintained proc-macro-error. See the comment in build_desk.cmd.
+        run: cargo audit --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2024-0370
+
+      - name: Rust unused dependencies (cargo machete)
+        working-directory: AetherDesk/src-tauri
+        run: cargo machete
+
+      - name: Rust tests
+        working-directory: AetherDesk/src-tauri
+        run: cargo test --locked
+
+
   release-desk:
     name: Build and Release AetherDesk
     if: startsWith(github.ref_name, 'desk-') || startsWith(github.ref_name, 'tdesk-')
@@ -51,57 +146,6 @@ jobs:
       - name: Install Frontend Dependencies
         run: npm ci
         working-directory: AetherDesk
-
-      # ---- Quality gates: the same gates as build_desk.cmd; CI runs them in
-      # ---- sequence and adds the coverage thresholds (verify:ci = verify:build
-      # ---- minus formatting, plus test:ci) -----------------------------------
-      #
-      # ---- Formatting is reported, never enforced: a tag that already cost a
-      # ---- full build must not die over whitespace. The .githooks/pre-commit
-      # ---- hook is what keeps drift out of history; those two checks only
-      # ---- annotate the run when a clone skipped the hook. -------------------
-      - name: Frontend dependency audit
-        working-directory: AetherDesk
-        run: npm audit --audit-level=high
-
-      - name: Frontend formatting (prettier, advisory)
-        working-directory: AetherDesk
-        continue-on-error: true
-        run: npm run format:check
-
-      - name: Frontend verification (build, lint, tests with coverage, wiring, docs, unused)
-        working-directory: AetherDesk
-        run: npm run verify:ci
-
-      - name: Rust formatting (rustfmt check, advisory)
-        working-directory: AetherDesk/src-tauri
-        continue-on-error: true
-        run: cargo fmt --all -- --check
-
-      - name: Rust lint (clippy, warnings are errors)
-        working-directory: AetherDesk/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Install cargo-audit / cargo-machete
-        shell: pwsh
-        run: |
-          cargo audit --version 2>$null;   if ($LASTEXITCODE -ne 0) { cargo install cargo-audit --locked }
-          cargo machete --version 2>$null; if ($LASTEXITCODE -ne 0) { cargo install cargo-machete --locked }
-
-      - name: Rust dependency audit (RustSec CVE database)
-        working-directory: AetherDesk/src-tauri
-        # AetherDesk is Windows-only: the GTK/webkit stack advisories are ignored
-        # (Linux-only tauri target, never compiled into the exe): unsound glib and
-        # unmaintained proc-macro-error. See the comment in build_desk.cmd.
-        run: cargo audit --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2024-0370
-
-      - name: Rust unused dependencies (cargo machete)
-        working-directory: AetherDesk/src-tauri
-        run: cargo machete
-
-      - name: Rust tests
-        working-directory: AetherDesk/src-tauri
-        run: cargo test --locked
 
       - name: Sync App Version
         shell: pwsh
@@ -184,7 +228,7 @@ jobs:
 
   publish-desk:
     name: Publish AetherDesk (approval gate)
-    needs: release-desk
+    needs: [desk-frontend, desk-rust-gates, release-desk]
     if: startsWith(github.ref_name, 'desk-') || startsWith(github.ref_name, 'tdesk-')
     permissions:
       contents: write
@@ -207,6 +251,100 @@ jobs:
           else
             gh release edit "$TAG" --draft=false --latest --repo "$REPO"
           fi
+
+  # clang-tidy parses every translation unit a second time. Running it
+  # inside the release build puts that parsing on the critical path, so it
+  # gets its own job: configure only, then clang-tidy over the compilation
+  # database for the same three targets aether_apply_quality covers.
+  # publish-dll needs this job green, so the gate is unchanged.
+  dll-clang-tidy:
+    name: AetherDLL clang-tidy
+    if: startsWith(github.ref_name, 'dll-') || startsWith(github.ref_name, 'tdll-')
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    env:
+      AETHER_LLVM_VERSION: "22.1.3"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@master
+
+      # The VS 2026 image ships MSVC 14.52, whose STL refuses Clang < 22
+      # (STL1000), and it provides LLVM 20.1.8 plus the VS clang/clang-cl
+      # components, but no clang-tidy. Install a matching LLVM in its own
+      # directory instead of the image's copy.
+      - name: Cache LLVM (clang-tidy)
+        id: cache-llvm
+        uses: actions/cache@v4
+        with:
+          path: C:\LLVM-${{ env.AETHER_LLVM_VERSION }}
+          key: llvm-windows-${{ env.AETHER_LLVM_VERSION }}-v1
+
+      - name: Install LLVM (clang-tidy)
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = "C:\LLVM-$env:AETHER_LLVM_VERSION"
+          $installer = Join-Path $env:RUNNER_TEMP "LLVM-$env:AETHER_LLVM_VERSION-win64.exe"
+          Invoke-WebRequest -UseBasicParsing `
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:AETHER_LLVM_VERSION/LLVM-$env:AETHER_LLVM_VERSION-win64.exe" `
+            -OutFile $installer
+          $p = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "LLVM installer failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\bin\clang-tidy.exe")) { throw "LLVM install produced no clang-tidy" }
+          & "$dir\bin\clang-tidy.exe" --version
+
+      - name: Configure AetherDLL (compilation database only)
+        shell: pwsh
+        # OFF here only stops CMake wiring clang-tidy into the compile
+        # rules; the step below runs the same binary with the same flags
+        # Quality.cmake uses (--warnings-as-errors=*, /EHsc forwarded).
+        run: cmake --preset x64-Release "-DAETHER_CLANG_TIDY=OFF" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        working-directory: AetherDLL
+
+      - name: Run clang-tidy
+        shell: pwsh
+        run: |
+          $buildDir = "AetherDLL/out/build/x64-Release"
+          $tidy = "C:/LLVM-$env:AETHER_LLVM_VERSION/bin/clang-tidy.exe"
+          # Sources include pch.h themselves, so drop the MSVC PCH flags
+          # (/Yu, /Fp, forced include) clang-tidy cannot consume; CMake
+          # strips the same flags when it wires clang-tidy into a build.
+          $db = Get-Content "$buildDir/compile_commands.json" -Raw | ConvertFrom-Json
+          foreach ($entry in $db) {
+            if ($entry.command) {
+              $entry.command = $entry.command -replace '\s/Y[uc][^\s"]*("[^"]*")?', ''
+              $entry.command = $entry.command -replace '\s/Fp[^\s"]*("[^"]*")?', ''
+              $entry.command = $entry.command -replace '\s/FI[^\s"]*pch[^\s"]*', ''
+            }
+          }
+          $db | ConvertTo-Json -Depth 5 | Set-Content "$buildDir/compile_commands.json"
+          # Same scope as aether_apply_quality: the three DLL targets, not
+          # tests or generated protobuf sources. One entry per file.
+          $files = $db | Where-Object {
+            $_.file -match 'AetherDLL[\\/](AetherCore|AetherPayload|AetherXInput)[\\/]'
+          } | ForEach-Object { $_.file } | Sort-Object -Unique
+          if (-not $files) { throw "No AetherDLL sources in compile_commands.json" }
+          Write-Host "clang-tidy on $($files.Count) files"
+          $failed = $files | ForEach-Object -Parallel {
+            & $using:tidy --warnings-as-errors='*' --quiet --extra-arg=/EHsc -p $using:buildDir $_
+            if ($LASTEXITCODE -ne 0) { $_ }
+          } -ThrottleLimit $env:NUMBER_OF_PROCESSORS
+          if ($failed) {
+            Write-Host "clang-tidy failed on:"
+            $failed | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
 
   release-dll:
     name: Build and Release AetherDLL
@@ -246,30 +384,24 @@ jobs:
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@master
 
-      # The VS 2026 image ships MSVC 14.52, whose STL refuses Clang < 22
-      # (STL1000), and it provides LLVM 20.1.8 plus the VS clang/clang-cl
-      # components, but no clang-tidy. Install a matching LLVM in its own
-      # directory instead of the image's copy.
-      - name: Install LLVM (clang-tidy)
-        shell: pwsh
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $dir = "C:\LLVM-$env:AETHER_LLVM_VERSION"
-          $installer = Join-Path $env:RUNNER_TEMP "LLVM-$env:AETHER_LLVM_VERSION-win64.exe"
-          Invoke-WebRequest -UseBasicParsing `
-            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:AETHER_LLVM_VERSION/LLVM-$env:AETHER_LLVM_VERSION-win64.exe" `
-            -OutFile $installer
-          $p = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$dir" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "LLVM installer failed: $($p.ExitCode)" }
-          if (-not (Test-Path "$dir\bin\clang-tidy.exe")) { throw "LLVM install produced no clang-tidy" }
-          & "$dir\bin\clang-tidy.exe" --version
+      # Compiler cache: CMakeLists AUTO-detects sccache in PATH and wires it
+      # as the compiler launcher. The cache persists across tag runs, so
+      # unchanged translation units skip recompilation.
+      - name: Compiler cache (sccache)
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: sccache
+          key: dll-windows-sccache
+          max-size: 500M
 
       # The configure step applies the cmake/Quality.cmake gates: /W4 /WX,
       # required clang-tidy, orphan headers/sources, and the unit tests as
       # part of ALL. Same gates as "Build All" in Visual Studio.
       - name: Configure AetherDLL
         shell: pwsh
-        run: cmake --preset x64-Release "-DAETHER_CLANG_TIDY=C:/LLVM-$env:AETHER_LLVM_VERSION/bin/clang-tidy.exe"
+        # clang-tidy runs in the parallel dll-clang-tidy job; OFF here
+        # keeps its parsing off this job's critical path.
+        run: cmake --preset x64-Release "-DAETHER_CLANG_TIDY=OFF"
         working-directory: AetherDLL
 
       - name: Build AetherDLL (includes unit tests via aether_run_tests)
@@ -338,7 +470,7 @@ jobs:
 
   publish-dll:
     name: Publish AetherDLL (approval gate)
-    needs: release-dll
+    needs: [dll-clang-tidy, release-dll]
     if: startsWith(github.ref_name, 'dll-') || startsWith(github.ref_name, 'tdll-')
     permissions:
       contents: write

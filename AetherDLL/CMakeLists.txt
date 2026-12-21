@@ -289,7 +289,11 @@ if(AETHER_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
     add_custom_target(aether_run_tests ALL
-        COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C $<CONFIG>
+        COMMAND ${CMAKE_COMMAND}
+            -DCTEST=${CMAKE_CTEST_COMMAND}
+            -DCONFIG=$<CONFIG>
+            -DBINARY_DIR=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunTestsQuiet.cmake
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
         DEPENDS core_unit_tests backup_lifecycle_tests wire_contract_tests
         COMMENT "[AetherDLL] Running unit tests (ctest)"
