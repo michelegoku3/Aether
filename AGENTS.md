@@ -149,3 +149,10 @@ model changes.
   `node_modules/` are ignored).
 - When a shared rule in `docs/shared_contracts.md` changes, update **both**
   implementations, that page and the contract tests in the same commit.
+
+## Log bundles
+- Never read AetherLogs bundles raw (desk.log, aetherdll_main.log, Steam logs).
+- First run: `python Tools/log_scan.py <extracted-bundle-folder> --max-chars 8000`
+- Diagnose from the scan packet. Expand only with targeted slices
+  (±30-80 lines) around the first anomaly or a specific app/depot.
+- Subagents get the same rule: scan packet first, no raw log reads.
