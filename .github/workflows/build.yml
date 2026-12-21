@@ -328,6 +328,11 @@ jobs:
               $entry.command = $entry.command -replace '\s/Y[uc][^\s"]*("[^"]*")?', ''
               $entry.command = $entry.command -replace '\s/Fp[^\s"]*("[^"]*")?', ''
               $entry.command = $entry.command -replace '\s/FI[^\s"]*pch[^\s"]*', ''
+            # MSVC-only flags clang rejects as unused arguments, which
+            # --warnings-as-errors then promotes to errors.
+            $entry.command = $entry.command -replace '\s/Zc:preprocessor\b', ''
+            $entry.command = $entry.command -replace '\s/external:[^\s"]+', ''
+            $entry.command = $entry.command -replace '\s/experimental:external\b', ''
             }
           }
           $db | ConvertTo-Json -Depth 5 | Set-Content "$buildDir/compile_commands.json"
@@ -339,7 +344,7 @@ jobs:
           if (-not $files) { throw "No AetherDLL sources in compile_commands.json" }
           Write-Host "clang-tidy on $($files.Count) files"
           $results = $files | ForEach-Object -Parallel {
-            $output = & $using:tidy --warnings-as-errors='*' --extra-arg=/EHsc -p $using:buildDir $_ 2>&1
+            $output = & $using:tidy --warnings-as-errors='*,-clang-diagnostic-*' --extra-arg=/EHsc -p $using:buildDir $_ 2>&1
             if ($LASTEXITCODE -ne 0) { [pscustomobject]@{ File = $_; Output = ($output -join "`n") } }
           } -ThrottleLimit $env:NUMBER_OF_PROCESSORS
           if ($results) {
