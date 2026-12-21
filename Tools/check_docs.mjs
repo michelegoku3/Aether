@@ -34,7 +34,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 const INDEX = 'docs/INDEX.md';
 const ENTRY_POINTS = new Set(['README.md', 'AGENTS.md', INDEX]);
-const ROOT_DIRS = ['AetherDesk', 'AetherDLL', 'tools', 'docs', 'licenses'];
+const ROOT_DIRS = ['AetherDesk', 'AetherDLL', 'Tools', 'docs', 'Licenses'];
 const ROOT_FILES = ['build_desk.cmd', 'build_dll.cmd'];
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -144,7 +144,17 @@ for (const [file, source] of sources) {
 // ---------------------------------------------------------------------------
 // 3. Cited repository paths exist.
 // ---------------------------------------------------------------------------
-const rooted = (token) => ROOT_FILES.includes(token) || ROOT_DIRS.includes(token.split('/')[0].toLowerCase());
+const rooted = (token) =>
+  ROOT_FILES.includes(token) ||
+  ROOT_DIRS.some((dir) => dir.toLowerCase() === token.split('/')[0].toLowerCase());
+// Docs cite root dirs in prose case ("tools" the commit scope, "Tools/"
+// the folder); resolve the first segment to the on-disk spelling so the
+// check gives the same answer on case-sensitive filesystems.
+const resolveCandidate = (candidate) => {
+  const [first, ...rest] = candidate.split('/');
+  const actual = ROOT_DIRS.find((dir) => dir.toLowerCase() === first.toLowerCase());
+  return actual ? [actual, ...rest].join('/') : candidate;
+};
 
 for (const [file, source] of sources) {
   for (const match of source.matchAll(/`([^`\n]+)`/g)) {
@@ -152,8 +162,12 @@ for (const [file, source] of sources) {
     if (!rooted(token)) continue;
     if (token.includes('<') || token.includes('>') || token.includes(' ')) continue;
     const wildcard = token.indexOf('*');
-    const candidate = wildcard === -1 ? token : token.slice(0, wildcard);
-    if (!existsSync(join(root, candidate))) {
+    // `path::symbol` cites a symbol inside the file; check the file part.
+    // Build output (out/) and locally provisioned ExternalTools are not in
+    // a fresh clone, so citing them is not a broken reference.
+    const candidate = (wildcard === -1 ? token : token.slice(0, wildcard)).split('::')[0];
+    if (candidate.split('/').some((segment) => segment === 'out' || segment === 'ExternalTools')) continue;
+    if (!existsSync(join(root, resolveCandidate(candidate)))) {
       problems.push(`${toRepoPath(file)} cites a missing path: ${token}`);
     }
   }

@@ -309,13 +309,15 @@ jobs:
         # OFF here only stops CMake wiring clang-tidy into the compile
         # rules; the step below runs the same binary with the same flags
         # Quality.cmake uses (--warnings-as-errors=*, /EHsc forwarded).
-        run: cmake --preset x64-Release "-DAETHER_CLANG_TIDY=OFF" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        run: cmake --preset x64-Release "-DAETHER_CLANG_TIDY=OFF" "-DAETHER_COMPILER_CACHE=OFF" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
         working-directory: AetherDLL
 
       - name: Run clang-tidy
         shell: pwsh
         run: |
-          $buildDir = "AetherDLL/out/build/x64-Release"
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $buildDir = (Resolve-Path "AetherDLL/out/build/x64-Release").Path
           $tidy = "C:/LLVM-$env:AETHER_LLVM_VERSION/bin/clang-tidy.exe"
           # Sources include pch.h themselves, so drop the MSVC PCH flags
           # (/Yu, /Fp, forced include) clang-tidy cannot consume; CMake
@@ -336,13 +338,15 @@ jobs:
           } | ForEach-Object { $_.file } | Sort-Object -Unique
           if (-not $files) { throw "No AetherDLL sources in compile_commands.json" }
           Write-Host "clang-tidy on $($files.Count) files"
-          $failed = $files | ForEach-Object -Parallel {
-            & $using:tidy --warnings-as-errors='*' --quiet --extra-arg=/EHsc -p $using:buildDir $_
-            if ($LASTEXITCODE -ne 0) { $_ }
+          $results = $files | ForEach-Object -Parallel {
+            $output = & $using:tidy --warnings-as-errors='*' --extra-arg=/EHsc -p $using:buildDir $_ 2>&1
+            if ($LASTEXITCODE -ne 0) { [pscustomobject]@{ File = $_; Output = ($output -join "`n") } }
           } -ThrottleLimit $env:NUMBER_OF_PROCESSORS
-          if ($failed) {
-            Write-Host "clang-tidy failed on:"
-            $failed | ForEach-Object { Write-Host "  $_" }
+          if ($results) {
+            Write-Host "clang-tidy failed on $($results.Count) file(s):"
+            $results | ForEach-Object { Write-Host "  $($_.File)" }
+            Write-Host "--- first failure output ---"
+            Write-Host $results[0].Output
             exit 1
           }
 
