@@ -319,9 +319,25 @@ struct ProactiveState {
 
 std::mutex g_proactiveMutex;
 std::condition_variable g_proactiveCv;
+std::condition_variable g_proactiveDoneCv;
 std::deque<LookupKey> g_proactiveQueue;
 std::unordered_map<LookupKey, ProactiveState, LookupKeyHash> g_proactiveStates;
 bool g_proactiveWorkerStarted = false;
+
+bool IsProactiveActiveLocked(std::uint32_t appId, std::uint32_t depotId, std::uint64_t manifestGid) {
+    const LookupKey exact{manifestGid, appId, depotId};
+    if (const auto it = g_proactiveStates.find(exact); it != g_proactiveStates.end()) {
+        if (it->second.phase == ProactivePhase::Queued || it->second.phase == ProactivePhase::InFlight)
+            return true;
+    }
+    for (const auto& [key, state] : g_proactiveStates) {
+        if (key.depotId == depotId && key.gid == manifestGid &&
+            (state.phase == ProactivePhase::Queued || state.phase == ProactivePhase::InFlight)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void RecordProactiveFailure(const LookupKey& key) {
     int attempts = 0;
@@ -346,6 +362,7 @@ void RecordProactiveFailure(const LookupKey& key) {
     AC_LOG_WARN(kModule, "sm=proactive_manifest event=failed depot=%u gid=%llu attempt=%d/%d next_phase=%s",
                 key.depotId, static_cast<unsigned long long>(key.gid), attempts, kMaxProactiveRetries,
                 exhausted ? "Exhausted" : "Backoff");
+    g_proactiveDoneCv.notify_all();
 }
 
 void ProactiveWorkerLoop(std::atomic<bool>& stop) {
@@ -357,8 +374,20 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             // sets `stop` without knowing about this module's private CV.
             g_proactiveCv.wait_for(lock, std::chrono::milliseconds(200),
                                    [&] { return stop.load() || !g_proactiveQueue.empty(); });
-            if (stop.load())
+            if (stop.load()) {
+                g_proactiveQueue.clear();
+                for (auto it = g_proactiveStates.begin(); it != g_proactiveStates.end();) {
+                    if (it->second.phase == ProactivePhase::Queued || it->second.phase == ProactivePhase::InFlight) {
+                        it = g_proactiveStates.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                g_proactiveWorkerStarted = false;
+                lock.unlock();
+                g_proactiveDoneCv.notify_all();
                 return;
+            }
             if (g_proactiveQueue.empty())
                 continue;
             key = g_proactiveQueue.front();
@@ -371,8 +400,11 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             // Another path (ManifestRestore, AetherDesk) may have installed
             // the manifest meanwhile: re-check before spending shared quota.
             if (HasLocalManifest(key.gid, key.depotId)) {
-                std::lock_guard<std::mutex> lock(g_proactiveMutex);
-                g_proactiveStates.erase(key);
+                {
+                    std::lock_guard<std::mutex> lock(g_proactiveMutex);
+                    g_proactiveStates.erase(key);
+                }
+                g_proactiveDoneCv.notify_all();
                 AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=local_hit_skip depot=%u gid=%llu", key.depotId,
                              static_cast<unsigned long long>(key.gid));
                 continue;
@@ -380,8 +412,11 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             if (InstallHubcapManifest(key.gid, key.depotId)) {
                 AC_LOG_INFO(kModule, "sm=proactive_manifest event=ready depot=%u gid=%llu", key.depotId,
                             static_cast<unsigned long long>(key.gid));
-                std::lock_guard<std::mutex> lock(g_proactiveMutex);
-                g_proactiveStates.erase(key);
+                {
+                    std::lock_guard<std::mutex> lock(g_proactiveMutex);
+                    g_proactiveStates.erase(key);
+                }
+                g_proactiveDoneCv.notify_all();
             } else {
                 RecordProactiveFailure(key);
             }
@@ -466,6 +501,32 @@ void EnsureManifestAvailable(std::uint32_t appId, std::uint32_t depotId, std::ui
         AC_LOG_INFO(kModule, "Proactive manifest fetch queued: app=%u depot=%u gid=%llu.", appId, depotId,
                     static_cast<unsigned long long>(manifestGid));
     }
+}
+
+bool WaitForProactiveManifest(std::uint32_t appId, std::uint32_t depotId, std::uint64_t manifestGid,
+                              std::chrono::milliseconds maxWait) {
+    if (depotId == 0 || manifestGid == 0 || maxWait.count() <= 0)
+        return false;
+
+    const auto start = std::chrono::steady_clock::now();
+    bool waited = false;
+    {
+        std::unique_lock<std::mutex> lock(g_proactiveMutex);
+        if (IsProactiveActiveLocked(appId, depotId, manifestGid)) {
+            waited = true;
+            g_proactiveDoneCv.wait_for(lock, maxWait,
+                                       [&] { return !IsProactiveActiveLocked(appId, depotId, manifestGid); });
+        }
+    }
+
+    const bool ready = HasLocalManifest(manifestGid, depotId);
+    if (waited || ready) {
+        const auto waitedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        AC_LOG_DEBUG(kModule, "Proactive manifest wait finished: depot=%u gid=%llu ready=%d waited_ms=%lld.", depotId,
+                     static_cast<unsigned long long>(manifestGid), ready ? 1 : 0, static_cast<long long>(waitedMs));
+    }
+    return ready;
 }
 
 } // namespace ac::manifestfetch

@@ -356,6 +356,36 @@ void MrcFetchAsyncRoundtrip() {
     ac::mrcfetch::ResetForTest();
 }
 
+void ProactiveManifestWait() {
+    Fixture f;
+    constexpr std::uint32_t kAppId = 108600u;
+    constexpr std::uint32_t kDepotId = 108600u;
+    constexpr std::uint64_t kMissingGid = 777000111222333444ull;
+    constexpr std::uint64_t kPresentGid = 777000111222333555ull;
+
+    // Nothing queued and missing on disk -> returns false promptly.
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kMissingGid, 1000ms));
+    const auto elapsedMiss =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+    CHECK(elapsedMiss < 250ms);
+
+    // Already present in depotcache -> returns true promptly.
+    f.Write(f.depotcache / "108600_777000111222333555.manifest", std::string("\xD0\x17\xF6\x71\x01\x02\x03\x04", 8));
+    CHECK(ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kPresentGid, 1000ms));
+
+    // Queued proactive fetch with no Hubcap key fails fast on the worker and
+    // wakes the waiter well before the full timeout.
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kMissingGid);
+    const auto t1 = std::chrono::steady_clock::now();
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kMissingGid, 2000ms));
+    const auto elapsedWake =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1);
+    CHECK(elapsedWake < 1000ms);
+
+    ac::workers::Shutdown();
+}
+
 void BridgeCorrelatesJobs() {
     using ac::hooks::manifestbridge::RequestTable;
     RequestTable table;
@@ -847,6 +877,7 @@ int main(int argc, char** argv) {
         {"mrc_cache_duplicate_rejected_mrc", MrcCacheDuplicateRejectedMrc},
         {"mrc_cache_circuit_breaker", MrcCacheCircuitBreaker},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
+        {"proactive_manifest_wait", ProactiveManifestWait},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
     try {
