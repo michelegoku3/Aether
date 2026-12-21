@@ -91,10 +91,12 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     if (valveAlreadyAuthorized)
         return kNoChange;
 
-    // Local manifest always wins with code 0 (no wait). Otherwise, wait within
-    // kTotalRecvWait for either ManifestDeX or a proactive manifest fallback so
-    // Steam can succeed on the same attempt instead of bouncing through an
-    // AccessDenied retry cycle.
+    // Never rewrite a reply to code 0 when the manifest is already local:
+    // once Steam has issued GetManifestRequestCode it still sends a CDN request
+    // without an MRC, triggering 401 storms across its content-server pool.
+    // Wait within kTotalRecvWait for either ManifestDeX or a proactive manifest
+    // fallback so a non-zero MRC succeeds inline or the manifest lands in
+    // depotcache before AccessDenied passes through for Steam's retry.
     const auto recvStart = std::chrono::steady_clock::now();
     const auto recvDeadline = recvStart + kTotalRecvWait;
     bool local = manifestfetch::HasLocalManifest(pending->gid, pending->depotId);
@@ -117,13 +119,27 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - recvStart).count();
     const manifestbridge::BridgeAction action = manifestbridge::Decide(true, local, remoteMrc, valveAlreadyAuthorized);
     if (action == manifestbridge::BridgeAction::PassThrough) {
-        AC_LOG_INFO(kModule,
-                    "Manifest request code pass-through (AccessDenied) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
-                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-                    static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
+        if (waitedForProactive) {
+            AC_LOG_INFO(kModule,
+                        "Manifest request code pass-through (AccessDenied) for job %llu: depot=%u gid=%llu ready in "
+                        "depotcache after proactive manifest fallback (%lld ms).",
+                        static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                        static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
+        } else if (local) {
+            AC_LOG_INFO(kModule,
+                        "Manifest request code pass-through (AccessDenied) for job %llu: depot=%u gid=%llu already "
+                        "local in depotcache (waited_ms=%lld).",
+                        static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                        static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
+        } else {
+            AC_LOG_INFO(
+                kModule,
+                "Manifest request code pass-through (AccessDenied) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
+                static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
+        }
         return kNoChange;
     }
-    const std::uint64_t codeToSend = (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) ? *remoteMrc : 0ull;
     hdr.set_eresult(static_cast<std::int32_t>(constants::kEResultOk));
     const std::uint32_t headerSize = static_cast<std::uint32_t>(hdr.ByteSizeLong());
     if (headerSize > outHeaderCap || !hdr.SerializeToArray(outHeader, static_cast<int>(outHeaderCap)))
@@ -131,27 +147,15 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     *outHeaderLen = static_cast<std::int32_t>(headerSize);
 
     CContentServerDirectory_GetManifestRequestCode_Response resp;
-    resp.set_manifest_request_code(codeToSend);
+    resp.set_manifest_request_code(*remoteMrc);
     const std::uint32_t bodySize = static_cast<std::uint32_t>(resp.ByteSizeLong());
     if (bodySize > outCap || !resp.SerializeToArray(out, static_cast<int>(outCap))) {
         *outHeaderLen = kNoChange; // abort the header edit too
         return kNoChange;
     }
-    if (action == manifestbridge::BridgeAction::SatisfyRemoteMrc) {
-        AC_LOG_INFO(kModule, "Manifest request code (ManifestDeX) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
-                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-                    static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
-    } else if (waitedForProactive) {
-        AC_LOG_INFO(
-            kModule,
-            "Manifest request code 0 for job %llu: depot=%u gid=%llu ready after proactive manifest wait (%lld ms).",
-            static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-            static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
-    } else {
-        AC_LOG_INFO(kModule, "Manifest request code 0 for job %llu: depot=%u gid=%llu is local.",
-                    static_cast<unsigned long long>(jobIdTarget), pending->depotId,
-                    static_cast<unsigned long long>(pending->gid));
-    }
+    AC_LOG_INFO(kModule, "Manifest request code (ManifestDeX) for job %llu: depot=%u gid=%llu waited_ms=%lld.",
+                static_cast<unsigned long long>(jobIdTarget), pending->depotId,
+                static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
     return static_cast<std::int32_t>(bodySize);
 }
 

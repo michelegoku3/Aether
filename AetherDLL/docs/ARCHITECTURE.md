@@ -466,11 +466,12 @@ instead of skipping the new donor as "already tried". Probe requests are paced
 
 ## Manifest acquisition, presence session and module splits
 
-* Manifest acquisition is local-index + authenticated Hubcap generation. The
-  request-code bridge (`hooks/wire/ManifestBridge`) only earns Steam a
-  `manifest_request_code = 0`: it answers a correlated job and only when the
-  exact manifest is already in depotcache or the AetherData backup, on Steam's
-  network thread, without waiting and without rewriting the request.
+* Manifest acquisition is local-index + ManifestDeX MRC + proactive manifest
+  fallback (public LuaTools mirror, then authenticated Hubcap generation). The
+  request-code bridge (`hooks/wire/ManifestBridge`) only rewrites a correlated
+  job reply with a non-zero remote MRC; once a local or proactively-fetched
+  manifest is in `depotcache`, it passes `AccessDenied` through so Steam reads
+  `depotcache` on retry instead of sending MRC-less CDN requests.
   `[manifest_fetch]` TOML keys are deprecated: Settings logs a one-shot WARN
   and ignores them.
 * Depot plan: Steam builds an app's depot rows from the depots its AppInfo lists

@@ -11,13 +11,11 @@
 //
 // Steam asks the CM for a `ContentServerDirectory.GetManifestRequestCode` code
 // before it will download a depot whose manifest it does not consider owned.
-// Aether obtains the exact manifest locally (depotcache or the AetherData
-// backup) or through the Hubcap pipeline; once it is on disk the right answer
-// is code 0. The bridge therefore answers only two questions:
-//
-//   * did this session send a matching request (so the reply is ours to edit)?
-//   * is the exact manifest on disk right now (never wait: this runs on Steam's
-//     network thread, and Steam retries on its own)?
+// Aether rewrites a reply only when a non-zero remote MRC is available. When
+// the exact manifest is already on disk (depotcache or the AetherData backup)
+// or is installed proactively by a fallback, leaving Steam's AccessDenied reply
+// untouched avoids MRC-less CDN requests (which trigger 401 storms across all
+// content servers) so Steam reads `depotcache` on the next retry.
 //
 // Kept header-only and free of protobuf/Steam state so the correlation table and
 // the decision are unit-testable.
@@ -73,16 +71,13 @@ class RequestTable {
 
 enum class BridgeAction {
     PassThrough,      // leave Steam's reply (typically AccessDenied) alone
-    SatisfyLocal,     // manifest is already on disk: answer OK with code 0
     SatisfyRemoteMrc, // valid remote MRC cached: answer OK with that MRC
 };
 
 inline BridgeAction Decide(bool hadRequest, bool localManifest, std::optional<std::uint64_t> remoteMrc,
                            bool valveAlreadyAuthorized = false) {
-    if (!hadRequest || valveAlreadyAuthorized)
+    if (!hadRequest || valveAlreadyAuthorized || localManifest)
         return BridgeAction::PassThrough;
-    if (localManifest)
-        return BridgeAction::SatisfyLocal;
     if (remoteMrc && *remoteMrc != 0)
         return BridgeAction::SatisfyRemoteMrc;
     return BridgeAction::PassThrough;

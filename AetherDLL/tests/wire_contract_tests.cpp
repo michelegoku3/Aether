@@ -102,11 +102,13 @@ struct Fixture {
 void BridgeDecidesFromRequestAndLocalManifest() {
     using ac::hooks::manifestbridge::BridgeAction;
     using ac::hooks::manifestbridge::Decide;
-    // Local manifest always wins over a remote MRC; a remote MRC satisfies a
-    // tracked request when no local manifest exists; untracked replies always
-    // pass through untouched.
-    CHECK(Decide(true, true, std::nullopt) == BridgeAction::SatisfyLocal);
-    CHECK(Decide(true, true, 123456789ull) == BridgeAction::SatisfyLocal);
+    // Once Steam has already issued GetManifestRequestCode, a local manifest
+    // must pass through (AccessDenied) rather than returning MRC = 0, so Steam
+    // does not hit the CDN without an MRC and instead reads depotcache on the
+    // next retry. A non-zero remote MRC satisfies a tracked request when no
+    // local manifest exists; untracked replies always pass through untouched.
+    CHECK(Decide(true, true, std::nullopt) == BridgeAction::PassThrough);
+    CHECK(Decide(true, true, 123456789ull) == BridgeAction::PassThrough);
     CHECK(Decide(true, false, 123456789ull) == BridgeAction::SatisfyRemoteMrc);
     CHECK(Decide(true, false, 0ull) == BridgeAction::PassThrough);
     CHECK(Decide(true, false, std::nullopt) == BridgeAction::PassThrough);
