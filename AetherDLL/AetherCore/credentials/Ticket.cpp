@@ -17,7 +17,6 @@ namespace {
 
 constexpr const char* kModule = "Ticket";
 constexpr steam::AppId kPreferredForgeSourceAppId = 7;
-constexpr std::size_t kForgedTailGap = kAppTicketSignatureSize + sizeof(steam::AppId);
 
 template <typename T> bool ReadValue(const std::vector<std::uint8_t>& data, std::size_t offset, T& out) {
     if (offset > data.size() || sizeof(T) > data.size() - offset)

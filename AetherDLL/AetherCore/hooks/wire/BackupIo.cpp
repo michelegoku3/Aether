@@ -18,8 +18,6 @@
 namespace ac::backup::io {
 namespace {
 
-constexpr const char* kModule = "Wire.Achievement";
-
 std::tm LocalTime(std::time_t tt) {
     std::tm tmBuf{};
 #if defined(_WIN32)

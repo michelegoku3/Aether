@@ -350,8 +350,10 @@ jobs:
           if ($results) {
             Write-Host "clang-tidy failed on $($results.Count) file(s):"
             $results | ForEach-Object { Write-Host "  $($_.File)" }
-            Write-Host "--- first failure output ---"
-            Write-Host $results[0].Output
+            $results | ForEach-Object {
+              Write-Host "--- $($_.File) ---"
+              Write-Host $_.Output
+            }
             exit 1
           }
 
