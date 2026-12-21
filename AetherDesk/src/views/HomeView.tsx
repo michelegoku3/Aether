@@ -358,7 +358,7 @@ export const HomeView = memo(function HomeView() {
           onClose={() => setShowFindCrack(false)}
           onSelect={(site) => {
             setShowFindCrack(false);
-            openResource(site);
+            void openResource(site);
           }}
         />
       )}

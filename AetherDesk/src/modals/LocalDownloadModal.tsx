@@ -151,10 +151,10 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
             tabIndex={0}
             aria-label="Select files, folders, or archives"
             onClick={() => {
-              if (!isInstalling) openFilePicker();
+              if (!isInstalling) void openFilePicker();
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !isInstalling) openFilePicker();
+              if (event.key === 'Enter' && !isInstalling) void openFilePicker();
             }}
           >
             {fileNames.length > 0 ? (

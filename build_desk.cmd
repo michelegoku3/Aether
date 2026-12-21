@@ -141,7 +141,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
 if errorlevel 1 goto :fail
 
 REM --- Step 4: frontend gates and Rust lint/tests in parallel -------------
-REM  lint:ci runs with --quiet: only ESLint errors show in the build, not the
+REM  lint:ci runs with --quiet: only Oxlint errors show in the build, not the
 REM  warnings (still visible via `npm run lint`). Without --quiet every build
 REM  would close with "SUCCEEDED WITH WARNINGS" over unactionable noise.
 REM

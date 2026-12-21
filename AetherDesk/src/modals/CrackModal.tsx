@@ -99,10 +99,10 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
             tabIndex={0}
             aria-label="Select crack file(s)"
             onClick={() => {
-              if (!isApplying) openFilePicker();
+              if (!isApplying) void openFilePicker();
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !isApplying) openFilePicker();
+              if (event.key === 'Enter' && !isApplying) void openFilePicker();
             }}
           >
             {fileNames.length > 0 ? (

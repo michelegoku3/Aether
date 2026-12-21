@@ -7,7 +7,7 @@
     "type": true
   },
   "vite": true,
-  "eslint": true,
+  "oxlint": true,
   "rules": {
     "files": "error",
     "exports": "error",

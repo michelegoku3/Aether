@@ -36,7 +36,7 @@ export interface AppSettings {
   /** Store front filter criterion. */
   store_front_filter?: string;
   /** Preferred Steam store currency for prices. */
-  store_currency?: StoreCurrency | string;
+  store_currency?: StoreCurrency | (string & {});
   /** Selected custom-theme filename. */
   theme_selected_file?: string;
   /** Selected wallpaper filename. */

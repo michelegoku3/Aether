@@ -166,7 +166,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       setIsRequesting(false);
       setSelectedGame(null);
       toast.success(result);
-      onRefreshUsage?.();
+      void onRefreshUsage?.();
     } catch (error) {
       toast.error(`Download failed: ${error}`);
       setIsRequesting(false);
@@ -188,7 +188,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       setVersionGame(selectedGame);
       setSelectedGame(null);
       setIsRequesting(false);
-      onRefreshUsage?.();
+      void onRefreshUsage?.();
     } catch (error) {
       toast.error(`Specific version setup failed: ${error}`);
       setIsRequesting(false);

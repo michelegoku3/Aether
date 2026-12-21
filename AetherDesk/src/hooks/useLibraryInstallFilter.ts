@@ -13,9 +13,7 @@ const FILTER_CYCLE: readonly LibraryInstallFilter[] = ['all', 'installed', 'inst
 const LOCAL_FILTER_KEY = 'aether.library_install_filter';
 
 const normalizeLibraryInstallFilter = (value: unknown): LibraryInstallFilter => {
-  const raw = String(value ?? '')
-    .trim()
-    .toLowerCase();
+  const raw = (typeof value === 'string' ? value : '').trim().toLowerCase();
   if (raw === 'installed') return 'installed';
   if (raw === 'installing' || raw === 'downloading' || raw === 'in-progress') {
     return 'installing';

@@ -40,7 +40,7 @@ export const StoreView = memo(function StoreView({
 
   const cardActions = useMemo<Array<GameCardAction<StoreGameResult>>>(
     () => [
-      { label: 'Download', variant: 'primary', onClick: download.openDownload },
+      { label: 'Download', variant: 'primary', onClick: (game) => void download.openDownload(game) },
       { label: 'Info', variant: 'secondary', onClick: setInfoGame },
     ],
     [download.openDownload]
@@ -123,7 +123,7 @@ export const StoreView = memo(function StoreView({
         <LocalDownloadModal
           onClose={() => setShowBulkLocalImport(false)}
           onInstalled={() => {
-            onRefreshUsage?.();
+            void onRefreshUsage?.();
           }}
         />
       )}

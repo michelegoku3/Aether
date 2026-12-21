@@ -254,7 +254,7 @@ export const LibraryGameActionsModal = ({
   };
 
   useEffect(() => {
-    refreshUpdateState();
+    void refreshUpdateState();
   }, [game.appId]);
 
   useModalDismiss(onClose, disabled || childPopupOpen);

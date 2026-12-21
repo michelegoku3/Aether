@@ -73,7 +73,7 @@ export default function App() {
       deskIsTest: updates.deskUpdateIsTest,
       steamAdvisory: updates.steamUpdateAdvisory,
       onRefreshSteamAdvisory: updates.checkSteamClientUpdate,
-      onComplete: updates.checkAllUpdates,
+      onComplete: () => void updates.checkAllUpdates(),
     }),
     [
       updates.dllUpdateAvailable,

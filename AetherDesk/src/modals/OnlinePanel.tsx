@@ -75,7 +75,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
   );
 
   useEffect(() => {
-    refresh();
+    void refresh();
   }, [refresh]);
 
   useModalDismiss(onClose, busy || cleanupConfirm !== null || cleanupWarning !== null || uco2InstallStatus !== null);

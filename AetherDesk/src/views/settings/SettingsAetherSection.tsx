@@ -70,7 +70,7 @@ export const SettingsAetherSection: React.FC<SettingsAetherSectionProps> = ({
           <input
             type="checkbox"
             checked={downloadGamesWithUpdatesOn}
-            onChange={(e) => void onDownloadGamesWithUpdatesChange(e.target.checked)}
+            onChange={(e) => onDownloadGamesWithUpdatesChange(e.target.checked)}
           />
           <span></span>
         </label>

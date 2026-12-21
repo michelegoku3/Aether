@@ -83,7 +83,7 @@ export const useStoreSearch = () => {
       if (cached.cacheState === 'stale') {
         applyResults(query, cached.results || []);
         setIsLoading(false);
-        refreshInBackground(query, currentRequest);
+        void refreshInBackground(query, currentRequest);
         return;
       }
 

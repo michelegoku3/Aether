@@ -163,7 +163,7 @@ describe('useStoreDownload', () => {
       apiKey: 'depotbox-key',
     });
 
-    await act(() => result.current.closeVersion());
+    act(() => result.current.closeVersion());
     await act(() => result.current.openDownload(game));
     await act(() => result.current.downloadLatest());
     expect(invokeMock).toHaveBeenCalledWith('trigger_depotbox_download', {

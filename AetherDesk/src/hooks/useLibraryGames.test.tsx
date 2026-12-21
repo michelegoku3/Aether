@@ -39,7 +39,7 @@ describe('LibraryGamesProvider', () => {
     expect(warmCalls()[0][1]).toEqual({ appIds: [10, 20] });
 
     act(() => {
-      void result.current.loadInstalledGames();
+      result.current.loadInstalledGames();
     });
     await waitFor(() =>
       expect(invokeMock.mock.calls.filter(([command]) => command === 'get_installed_library_games')).toHaveLength(2)

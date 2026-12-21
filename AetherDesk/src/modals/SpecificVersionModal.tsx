@@ -126,7 +126,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
   // cache, so the StrictMode double mount does not read the Lua twice.
   React.useEffect(() => {
     let cancelled = false;
-    (async () => {
+    void (async () => {
       try {
         const fresh = await queryGameState<LuaManifestRow[]>(Number(game.appId), 'get_installed_lua_manifest_rows');
         if (cancelled) return;

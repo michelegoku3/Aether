@@ -55,9 +55,7 @@ export function resetTauriMocks() {
   });
 }
 
-export function mockInvokeCommands(
-  handlers: Record<string, unknown | ((args: unknown) => unknown | Promise<unknown>)>
-) {
+export function mockInvokeCommands(handlers: Record<string, unknown>) {
   invokeMock.mockImplementation((command: string, args?: unknown) => {
     if (!(command in handlers)) {
       return Promise.reject(new Error(`Unexpected Tauri command: ${command}`));
