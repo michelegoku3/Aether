@@ -115,19 +115,16 @@ impl HubcapClient {
                 continue;
             }
             if !response.status().is_success() {
+                let status = response.status();
                 crate::desk_log_error!(
                     "hubcap",
                     "Manifest ZIP request failed app_id={} class={} HTTP {} after {} attempt(s)",
                     app_id,
-                    http_failure_class(response.status()),
-                    response.status(),
+                    http_failure_class(status),
+                    status,
                     attempt + 1
                 );
-                return Err(format!(
-                    "Failed to retrieve manifest ZIP ({}) HTTP Status: {}",
-                    http_failure_class(response.status()),
-                    response.status()
-                ));
+                return Err(format_zip_http_error(app_id, status));
             }
             let content_type = response
                 .headers()
@@ -315,5 +312,33 @@ impl HubcapClient {
                 .unwrap_or_else(|| "-".to_string())
         );
         Ok(contents)
+    }
+}
+
+fn format_zip_http_error(app_id: u32, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return format!("Hubcap does not have this game (App ID {app_id})");
+    }
+    format!(
+        "Failed to retrieve manifest ZIP ({}) HTTP Status: {}",
+        http_failure_class(status),
+        status
+    )
+}
+
+#[cfg(test)]
+mod zip_error_tests {
+    use super::*;
+
+    #[test]
+    fn not_found_reports_hubcap_does_not_have_game() {
+        let msg = format_zip_http_error(5586510, reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(msg, "Hubcap does not have this game (App ID 5586510)");
+    }
+
+    #[test]
+    fn server_error_preserves_http_status() {
+        let msg = format_zip_http_error(5586510, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(msg.contains("500"), "unexpected error: {msg}");
     }
 }

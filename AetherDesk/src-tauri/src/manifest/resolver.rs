@@ -510,11 +510,19 @@ async fn fetch_public_mirror_manifests(
                     bytes,
                 });
             }
-            Ok(None) => still_missing.push(pin),
-            Err(error) => {
+            Ok(None) => {
                 crate::desk_log_debug!(
                     "manifest",
-                    "Public LuaTools mirror miss depot_id={} manifest_id={}: {}",
+                    "Public LuaTools mirror 404 depot_id={} manifest_id={}",
+                    pin.depot_id,
+                    pin.manifest_id
+                );
+                still_missing.push(pin);
+            }
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "manifest",
+                    "Public LuaTools mirror failed depot_id={} manifest_id={}: {}",
                     pin.depot_id,
                     pin.manifest_id,
                     error

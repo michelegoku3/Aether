@@ -7,9 +7,11 @@ export interface StoreGameResult {
   name: string;
   appId: string;
   has_manifest: boolean;
+  has_luatools_manifest?: boolean;
   has_denuvo: boolean;
   has_nsfw?: boolean;
   has_delisted?: boolean;
+  store_kind?: string;
   imageUrl?: string;
   heroImageUrl?: string;
 }

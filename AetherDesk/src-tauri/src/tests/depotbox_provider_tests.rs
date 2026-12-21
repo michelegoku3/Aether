@@ -48,7 +48,7 @@ fn describes_http_failures_without_leaking_the_key() {
     assert!(forbidden.contains("Invalid API Key"));
 
     let missing = describe_api_error(404, "");
-    assert!(missing.contains("404"));
+    assert!(missing.contains("does not have this game"));
 
     let limited = describe_api_error(
         429,
