@@ -42,6 +42,12 @@ const PACKAGE_READ_TIMEOUT: Duration = Duration::from_secs(180);
 const BOOTSTRAPPER_TIMEOUT: Duration = Duration::from_secs(300);
 const STEAM_RUNNING_REFUSE_ERROR: &str =
     "Steam is currently running. Close Steam completely before downgrading the Steam client.";
+const REQUIRED_STEAM_CORE_FILES: [&str; 4] = [
+    "steam.exe",
+    "steamui.dll",
+    "steamclient64.dll",
+    "bin/x86launcher.exe",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -734,6 +740,37 @@ pub(crate) fn sync_action_past_tense(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamInstallIntegrity {
+    pub missing_or_empty: Vec<String>,
+}
+
+impl SteamInstallIntegrity {
+    pub fn is_ok(&self) -> bool {
+        self.missing_or_empty.is_empty()
+    }
+}
+
+/// Checks that the essential Steam client binaries exist as non-empty files.
+/// Reading `package/steam_client_win64.manifest` alone can report a target
+/// build even when non-atomic replacement left core executables missing.
+pub fn verify_installed_steam_files(steam_dir: &Path) -> SteamInstallIntegrity {
+    let mut missing_or_empty = Vec::new();
+    for rel in REQUIRED_STEAM_CORE_FILES {
+        let mut path = steam_dir.to_path_buf();
+        for component in rel.split('/') {
+            path = path.join(component);
+        }
+        let ok = fs::metadata(&path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false);
+        if !ok {
+            missing_or_empty.push(rel.to_string());
+        }
+    }
+    SteamInstallIntegrity { missing_or_empty }
+}
+
 /// Runs the end-to-end native Steam client update/downgrade to the approved
 /// Stable build published in `MigoReleases/state/steam_update.json`.
 pub async fn run_steam_downgrade<F>(
@@ -1089,6 +1126,39 @@ mod tests {
         assert!(require_stable_channel(SteamChannel::Stable).is_ok());
         assert!(require_stable_channel(SteamChannel::Beta).is_err());
         assert!(require_stable_channel(SteamChannel::Unknown).is_err());
+    }
+
+    #[test]
+    fn verify_installed_steam_files_passes_when_all_core_files_are_non_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("bin")).expect("bin dir");
+        for rel in REQUIRED_STEAM_CORE_FILES {
+            let mut path = dir.path().to_path_buf();
+            for part in rel.split('/') {
+                path.push(part);
+            }
+            fs::write(&path, b"ok").expect("write core file");
+        }
+
+        let report = verify_installed_steam_files(dir.path());
+        assert!(report.is_ok());
+        assert!(report.missing_or_empty.is_empty());
+    }
+
+    #[test]
+    fn verify_installed_steam_files_reports_missing_and_empty_core_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("bin")).expect("bin dir");
+        fs::write(dir.path().join("steam.exe"), b"mz").expect("steam.exe");
+        // steamui.dll and bin/x86launcher.exe are missing; steamclient64.dll is empty.
+        fs::write(dir.path().join("steamclient64.dll"), b"").expect("empty steamclient64.dll");
+
+        let report = verify_installed_steam_files(dir.path());
+        assert!(!report.is_ok());
+        assert_eq!(
+            report.missing_or_empty,
+            vec!["steamui.dll", "steamclient64.dll", "bin/x86launcher.exe"]
+        );
     }
 
     #[tokio::test]
