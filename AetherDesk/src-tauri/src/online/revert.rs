@@ -7,7 +7,8 @@
 use crate::core::backup::GameBackup;
 use crate::core::state_io::write_atomic;
 use crate::crack::apply::{
-    active_tracked_paths, remove_applied_crack_files_into, CrackRemovalOutcome,
+    active_tracked_paths, clear_deleted_recovery_entries, remove_applied_crack_files_into,
+    verified_original_paths_on_disk, CrackCleanupPolicy, CrackRemovalOutcome,
 };
 use crate::external_tools::fs::move_path;
 use crate::online::deploy::{backup_dir_for, Journal, JournalEntry};
@@ -359,9 +360,10 @@ pub(crate) fn clean_online_conflicts(
     let mut tracked_outcome = CrackRemovalOutcome::default();
     let mut tracked_ran = false;
     let mut tracked_failed = false;
+    let crack_backup = GameBackup::open_existing_in(backup_root, app_id);
 
-    if let Some(crack_backup) = GameBackup::open_existing_in(backup_root, app_id) {
-        match active_tracked_paths(app_id, &crack_backup) {
+    if let Some(crack_backup) = crack_backup.as_ref() {
+        match active_tracked_paths(app_id, crack_backup) {
             Ok(active_paths) if !active_paths.is_empty() => {
                 let tracked_is_ofme = active_paths.iter().any(|rel| {
                     let full = game_root.join(rel);
@@ -379,17 +381,29 @@ pub(crate) fn clean_online_conflicts(
                     if let Err(err) = remove_applied_crack_files_into(
                         app_id,
                         game_root,
-                        &crack_backup,
+                        crack_backup,
+                        CrackCleanupPolicy::OnlineConflictCleanup,
                         &mut tracked_outcome,
                     ) {
                         tracked_failed = true;
                         crate::desk_log_warn!(
                             "online",
-                            "AppID {}: clean_online_conflicts tracked crack removal incomplete ({}); falling back to heuristic cleanup (protected_originals={})",
+                            "AppID {}: clean_online_conflicts tracked crack removal error ({}); falling back to heuristic cleanup (protected_originals={})",
                             app_id,
                             err,
                             tracked_outcome.verified_originals().len()
                         );
+                    } else if !tracked_outcome.skipped_unrecognized.is_empty() {
+                        tracked_failed = true;
+                        for (_rel, path, reason) in &tracked_outcome.skipped_unrecognized {
+                            crate::desk_log_warn!(
+                                "online",
+                                "AppID {}: clean_online_conflicts skipped unrecognized tracked file {}: {}; falling back to heuristic cleanup",
+                                app_id,
+                                path.display(),
+                                reason
+                            );
+                        }
                     }
                 } else {
                     crate::desk_log_info!(
@@ -424,11 +438,20 @@ pub(crate) fn clean_online_conflicts(
         );
     }
 
-    let protected_originals: HashSet<String> = tracked_outcome
+    let mut protected_originals: HashSet<String> = tracked_outcome
         .verified_originals()
         .iter()
         .map(|p| normalized_path_key(p))
         .collect();
+    if let Some(crack_backup) = crack_backup.as_ref() {
+        if let Ok(verified_on_disk) =
+            verified_original_paths_on_disk(app_id, game_root, crack_backup)
+        {
+            for path in verified_on_disk {
+                protected_originals.insert(normalized_path_key(&path));
+            }
+        }
+    }
 
     let has_uco2_state = fs::read_to_string(state_path)
         .ok()
@@ -455,6 +478,43 @@ pub(crate) fn clean_online_conflicts(
         );
         Vec::new()
     };
+
+    // Sync crack recovery state for any skipped entries that the heuristic
+    // fallback just deleted from disk, so stale active entries never poison
+    // subsequent cleanups.
+    if let Some(crack_backup) = crack_backup.as_ref() {
+        if !tracked_outcome.skipped_unrecognized.is_empty() {
+            let skipped_relatives: Vec<String> = tracked_outcome
+                .skipped_unrecognized
+                .iter()
+                .map(|(rel, _, _)| rel.clone())
+                .collect();
+            match clear_deleted_recovery_entries(
+                app_id,
+                game_root,
+                crack_backup,
+                &skipped_relatives,
+            ) {
+                Ok(cleared) if cleared > 0 => {
+                    crate::desk_log_info!(
+                        "online",
+                        "AppID {}: clean_online_conflicts cleared {} stale recovery entry(ies) removed by heuristic fallback",
+                        app_id,
+                        cleared
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    crate::desk_log_warn!(
+                        "online",
+                        "AppID {}: clean_online_conflicts failed to clear stale recovery entries: {}",
+                        app_id,
+                        err
+                    );
+                }
+            }
+        }
+    }
 
     // UCO2 is gone: drop the record so the UI reports NotConfigured.
     if let Ok(content) = fs::read_to_string(state_path) {
@@ -1275,5 +1335,146 @@ mod tests {
         assert!(game_root
             .join("Big Walk_Data/Managed/Assembly-CSharp.dll")
             .is_file());
+    }
+
+    #[test]
+    fn clean_online_conflicts_deletes_runtime_modified_ofme_ini_without_warning() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        stage_big_walk_ofme(&staging);
+
+        let app_backup_dir = backup_root.join("1478500");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir);
+        crate::crack::apply::apply_staged_files(1478500, &staging, &game_root, &backup).unwrap();
+
+        // Simulate OFME rewriting OnlineFix.ini when the game launches.
+        fs::write(
+            game_root.join("OnlineFix.ini"),
+            b"[Main]\nLanguage=english\nPlayerName=Yens\n",
+        )
+        .unwrap();
+
+        let (message, warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(
+            message.contains("restored 2"),
+            "expected full restore summary, got: {message}"
+        );
+        assert!(
+            warning.is_none(),
+            "runtime-edited OnlineFix.ini should not force heuristic fallback: {warning:?}"
+        );
+        for rel in [
+            "OnlineFix.ini",
+            "OnlineFix.url",
+            "OnlineFix64.dll",
+            "SteamOverlay64.dll",
+            "dlllist.txt",
+            "winmm.dll",
+            "Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+        ] {
+            assert!(!game_root.join(rel).exists(), "{rel} should be deleted");
+        }
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll")).unwrap(),
+            b"orig-steam"
+        );
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"))
+                .unwrap(),
+            b"orig-eos"
+        );
+        assert!(
+            active_tracked_paths(1478500, &backup).unwrap().is_empty(),
+            "recovery inventory must have no active entries left"
+        );
+    }
+
+    #[test]
+    fn clean_online_conflicts_clears_stale_recovery_entries_after_dirty_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        stage_big_walk_ofme(&staging);
+
+        let app_backup_dir = backup_root.join("1478500");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir);
+        crate::crack::apply::apply_staged_files(1478500, &staging, &game_root, &backup).unwrap();
+
+        // Dirty steam_api64.dll (replaced original) + runtime-edited OnlineFix.ini.
+        fs::write(
+            game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll"),
+            b"external-dirty-bytes",
+        )
+        .unwrap();
+        fs::write(game_root.join("OnlineFix.ini"), b"[Main]\nEdited=1\n").unwrap();
+
+        let (_message, warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(warning.is_some());
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll"))
+                .unwrap(),
+            b"orig-eos"
+        );
+        assert!(!game_root
+            .join("Big Walk_Data/Plugins/x86_64/steam_api64.dll")
+            .exists());
+        assert!(!game_root.join("OnlineFix.ini").exists());
+        assert!(!game_root.join("winmm.dll").exists());
+        assert!(
+            active_tracked_paths(1478500, &backup).unwrap().is_empty(),
+            "heuristic-deleted entries must be cleared from crack recovery state"
+        );
+    }
+
+    #[test]
+    fn clean_online_conflicts_preserves_verified_original_steam_api_on_manual_ofme_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_root = temp.path().join("game");
+        let staging = temp.path().join("staging");
+        let backup_root = temp.path().join("backup");
+        let state_path = temp.path().join("state.json");
+        setup_big_walk_game(&game_root);
+        stage_big_walk_ofme(&staging);
+
+        let app_backup_dir = backup_root.join("1478500");
+        for sub in ["lua", "original", "crack"] {
+            fs::create_dir_all(app_backup_dir.join(sub)).unwrap();
+        }
+        let backup = crate::core::backup::GameBackup::for_tests(app_backup_dir);
+        crate::crack::apply::apply_staged_files(1478500, &staging, &game_root, &backup).unwrap();
+        // Clean once so recovery has recorded original_sha256 but 0 active entries.
+        clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        // Manually drop only OnlineFix.ini + OnlineFix64.dll without touching steam_api64.dll.
+        fs::write(game_root.join("OnlineFix.ini"), b"[Main]").unwrap();
+        fs::write(game_root.join("OnlineFix64.dll"), b"ofme").unwrap();
+
+        let (_message, _warning) =
+            clean_online_conflicts(1478500, &backup_root, &state_path, &game_root).unwrap();
+
+        assert!(!game_root.join("OnlineFix.ini").exists());
+        assert!(!game_root.join("OnlineFix64.dll").exists());
+        assert_eq!(
+            fs::read(game_root.join("Big Walk_Data/Plugins/x86_64/steam_api64.dll")).unwrap(),
+            b"orig-steam",
+            "pristine steam_api64.dll matching verified backup original must be preserved"
+        );
     }
 }
