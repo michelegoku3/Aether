@@ -28,7 +28,7 @@ ANOMALY = re.compile(
     r"\[(ERROR|FATAL|CRITICAL)\]|\b(fatal|panic|exception|traceback|"
     r"timed out|denied|forbidden|crashed|segfault|access violation)\b|"
     r"\b(fail|failed|failure|timeout|crash|abort)\b(?!\s*=\s*0\b)|"
-    r"\berror\b(?!s\s*=\s*0\b)",
+    r"\berrors?\b(?!\s*=\s*0\b)",
     re.I,
 )
 TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?")
@@ -108,7 +108,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--max-chars", type=int, default=8000)
-    ap.add_argument("--context", type=int, default=40, help="lines around first anomaly per file")
+    ap.add_argument("--context", type=int, default=16, help="lines around first anomaly per file")
     ap.add_argument("--top", type=int, default=12, help="unique anomalies per file")
     args = ap.parse_args()
 
@@ -172,8 +172,8 @@ def main():
         fa = r["best_anomaly"] or r["first_anomaly"]
         if not fa:
             continue
-        lo = max(1, fa - min(args.context, 16) // 2)
-        hi = min(len(r["lines"]), fa + min(args.context, 16) // 2)
+        lo = max(1, fa - args.context // 2)
+        hi = min(len(r["lines"]), fa + args.context // 2)
         out.append(f"\n### Worst anomaly context {rel(r['path'])} L{lo}-L{hi} (at L{fa})")
         prev = None; run = 0
         for i in range(lo, hi + 1):
