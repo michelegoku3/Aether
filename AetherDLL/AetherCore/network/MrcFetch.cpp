@@ -10,13 +10,11 @@
 #include <string>
 #include <unordered_set>
 
-#include "core/AetherCoreState.h"
 #include "core/Logger.h"
 #include "core/Workers.h"
 #include "network/ManifestFetch.h"
 #include "network/MrcCache.h"
 #include "network/RuntimeHttp.h"
-#include "security/HubcapKeyCheck.h"
 
 namespace ac::mrcfetch {
 namespace {
@@ -66,7 +64,7 @@ std::atomic<EscalateFn> s_escalator{&manifestfetch::EnsureManifestAvailable};
 bool IsFallbackAvailableLocked() {
     if (s_fallbackAvailableOverride.has_value())
         return *s_fallbackAvailableOverride;
-    return g_state.hubcapKeyState.load() == static_cast<int>(ac::hubcapkey::State::Active);
+    return manifestfetch::IsRemoteFallbackAvailable();
 }
 
 void MrcWorkerLoop(std::atomic<bool>& stop) {
@@ -122,7 +120,7 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                 } else {
                     AC_LOG_WARN(kModule,
                                 "ManifestDeX returned previously rejected MRC (mrc=%llu) for app=%u depot=%u gid=%llu "
-                                "elapsed_ms=%lld; escalating to Hubcap.",
+                                "elapsed_ms=%lld; escalating to manifest fallback.",
                                 static_cast<unsigned long long>(*mrc), job.appId, job.depotId,
                                 static_cast<unsigned long long>(job.gid), static_cast<long long>(elapsedMs));
                     if (const EscalateFn escalateFn = s_escalator.load()) {
@@ -141,7 +139,8 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                     s_escalating.insert(job.gid);
                 }
                 AC_LOG_INFO(kModule,
-                            "ManifestDeX miss for app=%u depot=%u gid=%llu (elapsed_ms=%lld); escalating to Hubcap.",
+                            "ManifestDeX miss for app=%u depot=%u gid=%llu (elapsed_ms=%lld); "
+                            "escalating to manifest fallback.",
                             job.appId, job.depotId, static_cast<unsigned long long>(job.gid),
                             static_cast<long long>(elapsedMs));
                 if (const EscalateFn escalateFn = s_escalator.load()) {
@@ -225,19 +224,20 @@ void RequestOrEscalate(std::uint32_t appId, std::uint32_t depotId, std::uint64_t
         case mrccache::EscalationReason::RejectedMrc:
             AC_LOG_INFO(kModule,
                         "ManifestDeX MRC rejected by CDN (retry while not local): app=%u depot=%u gid=%llu "
-                        "rejected_mrc=%llu; escalating to Hubcap (consecutive_rejections=%d).",
+                        "rejected_mrc=%llu; escalating to manifest fallback (consecutive_rejections=%d).",
                         appId, depotId, static_cast<unsigned long long>(gid),
                         static_cast<unsigned long long>(result.rejectedMrc), result.consecutiveRejections);
             break;
         case mrccache::EscalationReason::CircuitOpen:
             AC_LOG_INFO(kModule,
                         "ManifestDeX circuit breaker open (%lld s remaining): app=%u depot=%u gid=%llu; escalating "
-                        "directly to Hubcap.",
+                        "directly to manifest fallback.",
                         static_cast<long long>(result.circuitRemaining.count()), appId, depotId,
                         static_cast<unsigned long long>(gid));
             break;
         case mrccache::EscalationReason::NegativeCooldown:
-            AC_LOG_DEBUG(kModule, "ManifestDeX in negative cooldown: app=%u depot=%u gid=%llu; escalating to Hubcap.",
+            AC_LOG_DEBUG(kModule,
+                         "ManifestDeX in negative cooldown: app=%u depot=%u gid=%llu; escalating to manifest fallback.",
                          appId, depotId, static_cast<unsigned long long>(gid));
             break;
         case mrccache::EscalationReason::InvalidGid:

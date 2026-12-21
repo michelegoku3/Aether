@@ -92,7 +92,7 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
         return kNoChange;
 
     // Local manifest always wins with code 0 (no wait). Otherwise, wait within
-    // kTotalRecvWait for either ManifestDeX or a proactive Hubcap fallback so
+    // kTotalRecvWait for either ManifestDeX or a proactive manifest fallback so
     // Steam can succeed on the same attempt instead of bouncing through an
     // AccessDenied retry cycle.
     const auto recvStart = std::chrono::steady_clock::now();
@@ -144,7 +144,7 @@ std::int32_t HandleRecv(const WireFrame& frame, std::uint64_t jobIdTarget, std::
     } else if (waitedForProactive) {
         AC_LOG_INFO(
             kModule,
-            "Manifest request code 0 for job %llu: depot=%u gid=%llu ready after proactive Hubcap wait (%lld ms).",
+            "Manifest request code 0 for job %llu: depot=%u gid=%llu ready after proactive manifest wait (%lld ms).",
             static_cast<unsigned long long>(jobIdTarget), pending->depotId,
             static_cast<unsigned long long>(pending->gid), static_cast<long long>(waitedMs));
     } else {

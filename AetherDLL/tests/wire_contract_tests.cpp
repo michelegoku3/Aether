@@ -488,6 +488,52 @@ void ProactiveManifestLuaToolsMirror() {
     ac::g_state.hubcapKeyState.store(0);
 }
 
+void MrcFetchCircuitUsesPublicMirrorWithoutHubcap() {
+    Fixture f;
+    ac::mrcfetch::ResetForTest();
+    ac::manifestfetch::ResetForTest();
+    ac::g_state.hubcapKeyState.store(0); // no Hubcap key
+
+    constexpr std::uint32_t kAppId = 108600u;
+    constexpr std::uint32_t kDepotId = 108600u;
+    constexpr std::uint64_t kGid1 = 999000111222333001ull;
+    constexpr std::uint64_t kGid2 = 999000111222333002ull;
+    constexpr std::uint64_t kGid3 = 999000111222333003ull;
+
+    static std::atomic<int> s_fetchCalls{0};
+    static std::atomic<int> s_escalations{0};
+    s_fetchCalls.store(0);
+    s_escalations.store(0);
+
+    ac::mrcfetch::SetFetcherForTest([](std::uint64_t gid) -> std::optional<std::uint64_t> {
+        s_fetchCalls.fetch_add(1);
+        return gid + 100ull;
+    });
+    ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
+
+    // Rejection 1
+    ac::mrcfetch::RequestOrEscalate(kAppId, kDepotId, kGid1);
+    CHECK(ac::mrcfetch::TryServeWithWait(kGid1, 1000ms) == std::optional<std::uint64_t>{kGid1 + 100ull});
+    ac::mrcfetch::RequestOrEscalate(kAppId, kDepotId, kGid1);
+    CHECK(s_escalations.load() == 1);
+
+    // Rejection 2 -> opens circuit breaker because public mirror fallback is available
+    ac::mrcfetch::RequestOrEscalate(kAppId, kDepotId, kGid2);
+    CHECK(ac::mrcfetch::TryServeWithWait(kGid2, 1000ms) == std::optional<std::uint64_t>{kGid2 + 100ull});
+    ac::mrcfetch::RequestOrEscalate(kAppId, kDepotId, kGid2);
+    CHECK(s_escalations.load() == 2);
+    CHECK(s_fetchCalls.load() == 2);
+
+    // GID3 must escalate directly without querying ManifestDeX.
+    ac::mrcfetch::RequestOrEscalate(kAppId, kDepotId, kGid3);
+    CHECK(s_fetchCalls.load() == 2);
+    CHECK(s_escalations.load() == 3);
+
+    ac::workers::Shutdown();
+    ac::mrcfetch::ResetForTest();
+    ac::manifestfetch::ResetForTest();
+}
+
 void MrcFetchEscalatesBeforeWakeupAndCircuit() {
     Fixture f;
     static std::atomic<int> s_calls{0};
@@ -1039,6 +1085,7 @@ int main(int argc, char** argv) {
         {"proactive_manifest_wait", ProactiveManifestWait},
         {"proactive_manifest_luatools_mirror", ProactiveManifestLuaToolsMirror},
         {"mrc_fetch_escalates_before_wakeup_and_circuit", MrcFetchEscalatesBeforeWakeupAndCircuit},
+        {"mrc_fetch_circuit_uses_public_mirror_without_hubcap", MrcFetchCircuitUsesPublicMirrorWithoutHubcap},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
     try {
