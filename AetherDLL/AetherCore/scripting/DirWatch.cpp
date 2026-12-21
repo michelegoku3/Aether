@@ -122,7 +122,7 @@ struct Slot {
     HANDLE event = nullptr;
     OVERLAPPED ov{};
     std::vector<std::uint8_t> buffer = std::vector<std::uint8_t>(kBufferBytes);
-    std::unordered_set<std::string> knownFiles;
+    std::unordered_set<std::string> knownFiles{};
 
     bool Open() {
         event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
@@ -449,9 +449,9 @@ void Run() {
     std::vector<Slot> slots;
     slots.reserve(watch.luaDirs.size() + watch.acfDirs.size());
     for (const std::string& dir : watch.luaDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = false, .knownFiles = {}});
+        slots.push_back(Slot{.path = dir, .acfOnly = false});
     for (const std::string& dir : watch.acfDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = true, .knownFiles = {}});
+        slots.push_back(Slot{.path = dir, .acfOnly = true});
 
     std::vector<HANDLE> events;
     std::vector<std::size_t> eventSlots;
