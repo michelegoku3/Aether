@@ -288,7 +288,6 @@ bool Refresh() {
         }
     }
 
-    bool reconciled = false;
     for (const steam::AppId app : ac::luadata::MapDerivedFamilyAppIds()) {
         const auto it = lenderSnapshot.find(app);
         const std::uint32_t currentLender = it != lenderSnapshot.end() ? it->second : 0;
@@ -304,7 +303,6 @@ bool Refresh() {
                         "re-queuing package-0 license.",
                         app, currentLender, ownBannerNow ? 1 : 0);
             ac::hooks::LicenseManager::RequestAppInPackage0(app);
-            reconciled = true;
             affectsConfigured = true;
         }
     }

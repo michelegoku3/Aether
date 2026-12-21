@@ -62,7 +62,7 @@ void CaptureProcessIdentity() {
     char buf[64] = {};
     if (GetEnvironmentVariableA("SteamAppId", buf, sizeof(buf))) {
         DWORD appId = static_cast<DWORD>(std::strtoul(buf, nullptr, 10));
-        (void)std::snprintf(s_steamAppId, sizeof(s_steamAppId), "%u", appId);
+        (void)std::snprintf(s_steamAppId, sizeof(s_steamAppId), "%lu", static_cast<unsigned long>(appId));
     } else {
         (void)std::snprintf(s_steamAppId, sizeof(s_steamAppId), "-");
     }
