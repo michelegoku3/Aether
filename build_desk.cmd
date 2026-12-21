@@ -170,7 +170,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$testTemp=Join-Path $env:LOCALAPPDATA 'Temp\AetherDesk-tests'; New-Item -ItemType Directory -Force -Path $testTemp | Out-Null; $env:TEMP=$testTemp; $env:TMP=$testTemp;" ^
   "& cmd.exe /d /s /c 'cargo fmt --all 2>&1 && cargo fmt --all -- --check 2>&1 && cargo clippy --locked --all-targets --color always -- -D warnings 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; $clippy=$LASTEXITCODE;" ^
   "$tests=0;" ^
-  "if ('%SKIP_TESTS%' -eq '1') { Write-Host 'Rust tests skipped.' } else { & cmd.exe /d /s /c 'cargo test --locked --color always 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; $tests=$LASTEXITCODE }" ^
+  "if ('%SKIP_TESTS%' -eq '1') { Write-Host 'Rust tests skipped.' } else { & cmd.exe /d /s /c 'cargo test --locked --color always 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append | Where-Object { (($_ -replace '\x1b\[[0-9;]*m','')) -notmatch '^test .+ \.\.\. ok$' }; $tests=$LASTEXITCODE }" ^
   "$p.WaitForExit(); $verifyCode=$p.ExitCode; $vout=($stdout.Result + $stderr.Result); $vout | Tee-Object -FilePath '%BUILD_LOG%' -Append | Out-Null;" ^
   "if ($verifyCode -ne 0) { Write-Host ''; Write-Host '--- npm run verify:build (last 60 lines) ---'; ($vout.Split([char]10) | Select-Object -Last 60) | ForEach-Object { Write-Host $_ } }" ^
   "if ($verifyCode -ne 0 -or $clippy -ne 0 -or $tests -ne 0) { exit 1 }"

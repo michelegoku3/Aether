@@ -147,7 +147,7 @@ echo.
 echo [5/6] Running C++ unit tests (ctest)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
-  "& cmd.exe /d /s /c 'ctest --test-dir out/build/x64-Release --output-on-failure -C Release 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; $code=$LASTEXITCODE; exit $code"
+  "& cmd.exe /d /s /c 'ctest --test-dir out/build/x64-Release --output-on-failure -C Release 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append | Where-Object { $_ -notmatch '^\s*Start\s+\d+:' -and $_ -notmatch '^\s*\d+/\d+ Test\s+#\d+:.*\sPassed\s' }; $code=$LASTEXITCODE; exit $code"
 if errorlevel 1 goto :fail
 goto :after_tests
 
