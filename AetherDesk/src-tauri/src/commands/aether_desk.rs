@@ -97,6 +97,16 @@ pub fn get_install_location_status(
     Ok(status)
 }
 
+/// Creates (or updates) a Desktop `.lnk` shortcut pointing to the running
+/// `AetherDesk.exe`. Runs on a blocking worker so PowerShell never stalls the
+/// async runtime.
+#[tauri::command]
+pub async fn create_desktop_shortcut() -> Result<String, String> {
+    tokio::task::spawn_blocking(crate::core::shell_shortcuts::create_desktop_shortcut)
+        .await
+        .map_err(|e| format!("Shortcut task failed: {e}"))?
+}
+
 /// Instant, local-only report of the running AetherDesk version. Unlike
 /// `check_aether_desk_update` it performs no network call, so the UI can show
 /// the correct version from the first render instead of a placeholder.

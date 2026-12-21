@@ -100,3 +100,66 @@ describe('SettingsAetherSection cache clearing', () => {
     expect(localStorage.getItem('aether_cover_v4_10')).toBe('{"v":4}');
   });
 });
+
+describe('SettingsAetherSection desktop shortcut', () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  it('renders the Shortcut button directly below Clear Cache with matching classes', () => {
+    const view = render(<SettingsAetherSection {...baseProps()} />);
+    const clearBtn = view.getByRole('button', { name: 'Clear Cache' });
+    const shortcutBtn = view.getByRole('button', { name: 'Shortcut' });
+
+    const clearRow = clearBtn.closest('.settings-toggle-row');
+    const shortcutRow = shortcutBtn.closest('.settings-toggle-row');
+    expect(clearRow?.nextElementSibling).toBe(shortcutRow);
+    expect(shortcutBtn).toHaveClass('settings-small-btn', 'settings-action-btn');
+    expect(shortcutRow?.textContent).toContain('Create desktop shortcut');
+  });
+
+  it('invokes create_desktop_shortcut and reports success', async () => {
+    const props = baseProps();
+    const view = render(<SettingsAetherSection {...props} />);
+    invokeMock.mockResolvedValueOnce('Desktop shortcut created.');
+
+    fireEvent.click(view.getByRole('button', { name: 'Shortcut' }));
+
+    await waitFor(() => expect(props.showStatus).toHaveBeenCalledWith('Desktop shortcut created.', 'success'));
+    expect(invokeMock).toHaveBeenCalledWith('create_desktop_shortcut');
+  });
+
+  it('reports backend errors when shortcut creation fails', async () => {
+    const props = baseProps();
+    const view = render(<SettingsAetherSection {...props} />);
+    invokeMock.mockRejectedValueOnce(new Error('permission denied'));
+
+    fireEvent.click(view.getByRole('button', { name: 'Shortcut' }));
+
+    await waitFor(() =>
+      expect(props.showStatus).toHaveBeenCalledWith(expect.stringContaining('Failed to create shortcut'), 'error')
+    );
+  });
+
+  it('ignores double clicks and disables Shortcut while creation is in flight', async () => {
+    let resolveInvoke!: (value: string) => void;
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveInvoke = resolve;
+        })
+    );
+    const props = baseProps();
+    const view = render(<SettingsAetherSection {...props} />);
+    const btn = view.getByRole('button', { name: 'Shortcut' });
+
+    fireEvent.click(btn);
+    expect(btn).toBeDisabled();
+    fireEvent.click(btn);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    resolveInvoke('Desktop shortcut created.');
+    await waitFor(() => expect(btn).not.toBeDisabled());
+    expect(props.showStatus).toHaveBeenCalledWith('Desktop shortcut created.', 'success');
+  });
+});

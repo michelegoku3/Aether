@@ -26,6 +26,8 @@ export const SettingsAetherSection: React.FC<SettingsAetherSectionProps> = ({
   onDownloadGamesWithUpdatesChange,
   showStatus,
 }) => {
+  const [creatingShortcut, setCreatingShortcut] = React.useState(false);
+
   return (
     <div className="settings-group">
       <label className="settings-label">Aether</label>
@@ -92,6 +94,29 @@ export const SettingsAetherSection: React.FC<SettingsAetherSectionProps> = ({
           }}
         >
           Clear Cache
+        </button>
+      </div>
+
+      <div className="settings-toggle-row">
+        <span className="settings-toggle-text">Create desktop shortcut</span>
+        <button
+          type="button"
+          className="settings-small-btn settings-action-btn"
+          disabled={creatingShortcut}
+          onClick={async () => {
+            if (creatingShortcut) return;
+            setCreatingShortcut(true);
+            try {
+              const result: string = await invoke('create_desktop_shortcut');
+              showStatus(result, 'success');
+            } catch (err: unknown) {
+              showStatus(`Failed to create shortcut: ${toErrorMessage(err)}`, 'error');
+            } finally {
+              setCreatingShortcut(false);
+            }
+          }}
+        >
+          Shortcut
         </button>
       </div>
     </div>

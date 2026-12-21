@@ -326,6 +326,7 @@ fn main() {
             commands::aether_dll::uninstall_aether_dll,
             commands::aether_dll::reset_aether_steam_path,
             commands::aether_dll::probe_aether_steam_residuals,
+            commands::aether_desk::create_desktop_shortcut,
             commands::aether_desk::get_install_location_status,
             commands::aether_desk::get_desk_version,
             commands::aether_desk::is_running_elevated,
