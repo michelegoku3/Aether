@@ -466,11 +466,16 @@ instead of skipping the new donor as "already tried". Probe requests are paced
 
 ## Manifest acquisition, presence session and module splits
 
-* Manifest acquisition is local-index + ManifestDeX MRC + proactive manifest
-  fallback (public LuaTools mirror, then authenticated Hubcap generation). The
-  request-code bridge (`hooks/wire/ManifestBridge`) only rewrites a correlated
-  job reply with a non-zero remote MRC; once a local or proactively-fetched
-  manifest is in `depotcache`, it passes `AccessDenied` through so Steam reads
+* Manifest acquisition is local-index + ManifestDeX MRC (pre-validated with a
+  lightweight Steam CDN `HEAD` probe before delivery, preventing stale MRCs
+  from triggering 401 storms and 300 s CDN blacklists) + proactive manifest
+  fallback (public LuaTools mirror, then authenticated Hubcap generation).
+  `DirWatch` also monitors `steamapps/workshop/appworkshop_<appid>.acf` (plus a
+  startup scan) for Lua-managed apps to pre-fetch pending Workshop manifests
+  before Steam calls `GetManifestRequestCode`. The request-code bridge
+  (`hooks/wire/ManifestBridge`) only rewrites a correlated job reply with a
+  non-zero validated remote MRC; once a local or proactively-fetched manifest
+  is in `depotcache`, it passes `AccessDenied` through so Steam reads
   `depotcache` on retry instead of sending MRC-less CDN requests.
   `[manifest_fetch]` TOML keys are deprecated: Settings logs a one-shot WARN
   and ignores them.

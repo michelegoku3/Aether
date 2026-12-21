@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -36,6 +38,7 @@
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/ProductInfoRequest.h"
 #include "hooks/wire/UninstallCleanup.h"
+#include "network/ManifestFetch.h"
 #include "scripting/LuaData.h"
 #include "scripting/RetiredDepotKeys.h"
 #include "scripting/ScriptEngine.h"
@@ -43,6 +46,7 @@
 #include "utils/SmartIdLog.h"
 #include "utils/Strings.h"
 #include "utils/WinFile.h"
+#include "utils/WorkshopAcf.h"
 
 namespace fs = std::filesystem;
 
@@ -115,9 +119,15 @@ std::string NormalizedPath(const fs::path& path) {
     return ac::strings::Narrow(path.lexically_normal().make_preferred().wstring());
 }
 
+enum class SlotKind {
+    Lua,
+    AppManifest,
+    WorkshopManifest,
+};
+
 struct Slot {
     std::string path;
-    bool acfOnly = false;
+    SlotKind kind = SlotKind::Lua;
     HANDLE dir = INVALID_HANDLE_VALUE;
     HANDLE event = nullptr;
     OVERLAPPED ov{};
@@ -151,7 +161,17 @@ struct Slot {
         return ok || GetLastError() == ERROR_IO_PENDING;
     }
 
-    bool AcceptName(const fs::path& name) const { return acfOnly ? IsAppManifestPath(name) : IsLuaPath(name); }
+    bool AcceptName(const fs::path& name) const {
+        switch (kind) {
+        case SlotKind::Lua:
+            return IsLuaPath(name);
+        case SlotKind::AppManifest:
+            return IsAppManifestPath(name);
+        case SlotKind::WorkshopManifest:
+            return workshopacf::AppIdFromWorkshopAcfPath(name).has_value();
+        }
+        return false;
+    }
 
     bool Harvest(std::unordered_map<std::string, DWORD>& acc, std::vector<std::string>& order, bool& overflowed) {
         overflowed = false;
@@ -244,11 +264,19 @@ struct Slot {
 std::unordered_set<std::string> EnumerateWatchedFiles(const Slot& slot) {
     std::unordered_set<std::string> out;
     std::error_code ec;
-    if (slot.acfOnly) {
+    if (slot.kind == SlotKind::AppManifest) {
         for (const auto& entry : fs::directory_iterator(winfile::ToPath(slot.path), ec)) {
             if (ec)
                 break;
             if (entry.is_regular_file(ec) && !ec && IsAppManifestPath(entry.path())) {
+                out.insert(NormalizedPath(entry.path()));
+            }
+        }
+    } else if (slot.kind == SlotKind::WorkshopManifest) {
+        for (const auto& entry : fs::directory_iterator(winfile::ToPath(slot.path), ec)) {
+            if (ec)
+                break;
+            if (entry.is_regular_file(ec) && !ec && workshopacf::AppIdFromWorkshopAcfPath(entry.path()).has_value()) {
                 out.insert(NormalizedPath(entry.path()));
             }
         }
@@ -262,6 +290,45 @@ std::unordered_set<std::string> EnumerateWatchedFiles(const Slot& slot) {
         }
     }
     return out;
+}
+
+constexpr std::size_t kMaxWorkshopPrefetchPerScan = 64;
+
+void PrefetchWorkshopAcf(const std::string& path) {
+    const auto appId = workshopacf::AppIdFromWorkshopAcfPath(winfile::ToPath(path));
+    if (!appId || !luadata::HasDepot(*appId))
+        return;
+
+    std::ifstream input(winfile::ToPath(path), std::ios::binary);
+    if (!input.is_open())
+        return;
+    const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (content.empty())
+        return;
+
+    const std::vector<std::uint64_t> pending = workshopacf::ExtractPendingWorkshopManifests(content);
+    if (pending.empty())
+        return;
+
+    std::size_t queued = 0;
+    std::size_t alreadyLocal = 0;
+    const std::size_t limit = std::min(pending.size(), kMaxWorkshopPrefetchPerScan);
+    for (std::size_t i = 0; i < limit; ++i) {
+        const std::uint64_t gid = pending[i];
+        if (manifestfetch::HasLocalManifest(gid, *appId)) {
+            ++alreadyLocal;
+        } else {
+            manifestfetch::EnsureManifestAvailable(*appId, *appId, gid);
+            ++queued;
+        }
+    }
+    if (queued > 0) {
+        AC_LOG_INFO(kModule, "Workshop ACF prefetch app=%u: pending=%zu queued=%zu already_local=%zu.", *appId,
+                    pending.size(), queued, alreadyLocal);
+    } else {
+        AC_LOG_DEBUG(kModule, "Workshop ACF prefetch app=%u: pending=%zu queued=0 already_local=%zu.", *appId,
+                     pending.size(), alreadyLocal);
+    }
 }
 
 void FullRescan(Slot& slot, std::unordered_map<std::string, DWORD>& acc, std::vector<std::string>& order) {
@@ -340,6 +407,12 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     std::vector<steam::AppId> removalRoots;
     for (const std::string& path : order) {
         const DWORD action = acc.at(path);
+        if (workshopacf::AppIdFromWorkshopAcfPath(fs::path(path)).has_value()) {
+            if (action != FILE_ACTION_REMOVED && action != FILE_ACTION_RENAMED_OLD_NAME) {
+                PrefetchWorkshopAcf(path);
+            }
+            continue;
+        }
         if (IsAppManifestPath(fs::path(path))) {
             if (action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME) {
                 if (const auto appId = AppIdFromManifestPath(fs::path(path))) {
@@ -447,11 +520,14 @@ void Run() {
     auto& watch = Watch();
     AC_LOG_INFO(kModule, "Configuration polling active (1 s); invalid edits retain last good settings.");
     std::vector<Slot> slots;
-    slots.reserve(watch.luaDirs.size() + watch.acfDirs.size());
+    slots.reserve(watch.luaDirs.size() + watch.acfDirs.size() * 2);
     for (const std::string& dir : watch.luaDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = false});
-    for (const std::string& dir : watch.acfDirs)
-        slots.push_back(Slot{.path = dir, .acfOnly = true});
+        slots.push_back(Slot{.path = dir, .kind = SlotKind::Lua});
+    for (const std::string& dir : watch.acfDirs) {
+        slots.push_back(Slot{.path = dir, .kind = SlotKind::AppManifest});
+        slots.push_back(
+            Slot{.path = NormalizedPath(winfile::ToPath(dir) / "workshop"), .kind = SlotKind::WorkshopManifest});
+    }
 
     std::vector<HANDLE> events;
     std::vector<std::size_t> eventSlots;
@@ -460,8 +536,17 @@ void Run() {
             slots[i].knownFiles = EnumerateWatchedFiles(slots[i]);
             events.push_back(slots[i].event);
             eventSlots.push_back(i);
-            AC_LOG_INFO(kModule, "Watching '%s' (%s).", slots[i].path.c_str(),
-                        slots[i].acfOnly ? "Steam app manifests" : "Lua files");
+            const char* kindLabel = "Lua files";
+            if (slots[i].kind == SlotKind::AppManifest)
+                kindLabel = "Steam app manifests";
+            else if (slots[i].kind == SlotKind::WorkshopManifest)
+                kindLabel = "Steam workshop manifests";
+            AC_LOG_INFO(kModule, "Watching '%s' (%s).", slots[i].path.c_str(), kindLabel);
+            if (slots[i].kind == SlotKind::WorkshopManifest) {
+                for (const std::string& file : slots[i].knownFiles) {
+                    PrefetchWorkshopAcf(file);
+                }
+            }
         }
     }
     if (events.empty()) {
