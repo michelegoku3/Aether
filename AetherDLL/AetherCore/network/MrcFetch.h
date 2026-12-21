@@ -19,7 +19,14 @@
 // ---------------------------------------------------------------------------
 namespace ac::mrcfetch {
 
+enum class MrcProbeResult {
+    Valid,
+    Rejected,
+    Indeterminate,
+};
+
 using FetchFn = std::optional<std::uint64_t> (*)(std::uint64_t gid);
+using ValidateFn = MrcProbeResult (*)(std::uint32_t depotId, std::uint64_t gid, std::uint64_t mrc);
 using EscalateFn = void (*)(std::uint32_t appId, std::uint32_t depotId, std::uint64_t gid);
 
 // Called from ManifestBridge::HandleSend when no local manifest exists yet.
@@ -38,9 +45,10 @@ std::optional<std::uint64_t> TryServeWithWait(std::uint64_t gid, std::chrono::mi
 // Clears any cached MRC for `gid` (e.g. once the manifest is found locally).
 void Invalidate(std::uint64_t gid);
 
-// Test hooks: override the HTTP transport / escalation callback / fallback
-// availability and reset state between unit tests.
+// Test hooks: override the HTTP transport / CDN validator / escalation callback /
+// fallback availability and reset state between unit tests.
 void SetFetcherForTest(FetchFn fn);
+void SetValidatorForTest(ValidateFn fn);
 void SetEscalatorForTest(EscalateFn fn);
 void SetFallbackAvailableForTest(std::optional<bool> available);
 void ResetForTest();

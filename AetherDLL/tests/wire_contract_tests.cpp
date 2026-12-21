@@ -383,6 +383,8 @@ void MrcFetchAsyncRoundtrip() {
         s_calls.fetch_add(1);
         return gid == 1122334455667788ull ? std::optional<std::uint64_t>{555666777ull} : std::nullopt;
     });
+    ac::mrcfetch::SetValidatorForTest(
+        [](std::uint32_t, std::uint64_t, std::uint64_t) { return ac::mrcfetch::MrcProbeResult::Valid; });
     ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
 
     ac::mrcfetch::RequestOrEscalate(4000, 4000, 1122334455667788ull);
@@ -560,6 +562,8 @@ void MrcFetchCircuitUsesPublicMirrorWithoutHubcap() {
         s_fetchCalls.fetch_add(1);
         return gid + 100ull;
     });
+    ac::mrcfetch::SetValidatorForTest(
+        [](std::uint32_t, std::uint64_t, std::uint64_t) { return ac::mrcfetch::MrcProbeResult::Valid; });
     ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
 
     // Rejection 1
@@ -585,6 +589,75 @@ void MrcFetchCircuitUsesPublicMirrorWithoutHubcap() {
     ac::manifestfetch::ResetForTest();
 }
 
+void MrcFetchPrecheckRejectsStaleMrc() {
+    Fixture f;
+    static std::atomic<int> s_fetchCalls{0};
+    static std::atomic<int> s_escalations{0};
+    static std::atomic<bool> s_escalated7001BeforeWake{false};
+    s_fetchCalls.store(0);
+    s_escalations.store(0);
+    s_escalated7001BeforeWake.store(false);
+
+    ac::mrcfetch::ResetForTest();
+    ac::mrcfetch::SetFallbackAvailableForTest(true);
+    ac::mrcfetch::SetFetcherForTest([](std::uint64_t gid) -> std::optional<std::uint64_t> {
+        s_fetchCalls.fetch_add(1);
+        if (gid == 7001ull)
+            return 11111ull;
+        if (gid == 7002ull)
+            return 22222ull;
+        return 33333ull;
+    });
+    ac::mrcfetch::SetValidatorForTest(
+        [](std::uint32_t, std::uint64_t, std::uint64_t) { return ac::mrcfetch::MrcProbeResult::Rejected; });
+    ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t gid) {
+        if (gid == 7001ull)
+            s_escalated7001BeforeWake.store(true);
+        s_escalations.fetch_add(1);
+    });
+
+    // Rejection #1: stale MRC is never served and escalation runs before wakeup.
+    ac::mrcfetch::RequestOrEscalate(108600u, 108600u, 7001ull);
+    CHECK(!ac::mrcfetch::TryServeWithWait(7001ull, 2000ms).has_value());
+    CHECK(s_escalated7001BeforeWake.load());
+    CHECK(s_escalations.load() == 1);
+    CHECK(s_fetchCalls.load() == 1);
+
+    // Rejection #2: opens circuit breaker.
+    ac::mrcfetch::RequestOrEscalate(108600u, 108600u, 7002ull);
+    CHECK(!ac::mrcfetch::TryServeWithWait(7002ull, 2000ms).has_value());
+    CHECK(s_escalations.load() == 2);
+    CHECK(s_fetchCalls.load() == 2);
+
+    // Circuit open: GID 7003 escalates directly without querying ManifestDeX.
+    ac::mrcfetch::RequestOrEscalate(108600u, 108600u, 7003ull);
+    CHECK(s_fetchCalls.load() == 2);
+    CHECK(s_escalations.load() == 3);
+
+    ac::workers::Shutdown();
+    ac::mrcfetch::ResetForTest();
+}
+
+void MrcFetchPrecheckIndeterminateFailsOpen() {
+    Fixture f;
+    static std::atomic<int> s_escalations{0};
+    s_escalations.store(0);
+
+    ac::mrcfetch::ResetForTest();
+    ac::mrcfetch::SetFallbackAvailableForTest(true);
+    ac::mrcfetch::SetFetcherForTest([](std::uint64_t) -> std::optional<std::uint64_t> { return 33333ull; });
+    ac::mrcfetch::SetValidatorForTest(
+        [](std::uint32_t, std::uint64_t, std::uint64_t) { return ac::mrcfetch::MrcProbeResult::Indeterminate; });
+    ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t) { s_escalations.fetch_add(1); });
+
+    ac::mrcfetch::RequestOrEscalate(108600u, 108600u, 7004ull);
+    CHECK(ac::mrcfetch::TryServeWithWait(7004ull, 2000ms) == std::optional<std::uint64_t>{33333ull});
+    CHECK(s_escalations.load() == 0);
+
+    ac::workers::Shutdown();
+    ac::mrcfetch::ResetForTest();
+}
+
 void MrcFetchEscalatesBeforeWakeupAndCircuit() {
     Fixture f;
     static std::atomic<int> s_calls{0};
@@ -602,6 +675,8 @@ void MrcFetchEscalatesBeforeWakeupAndCircuit() {
             return std::nullopt;
         return 900000ull + gid;
     });
+    ac::mrcfetch::SetValidatorForTest(
+        [](std::uint32_t, std::uint64_t, std::uint64_t) { return ac::mrcfetch::MrcProbeResult::Valid; });
     ac::mrcfetch::SetEscalatorForTest([](std::uint32_t, std::uint32_t, std::uint64_t gid) {
         if (gid == 50001ull)
             s_escalatedBeforeWake.store(true);
@@ -1138,6 +1213,8 @@ int main(int argc, char** argv) {
         {"proactive_manifest_luatools_mirror", ProactiveManifestLuaToolsMirror},
         {"mrc_fetch_escalates_before_wakeup_and_circuit", MrcFetchEscalatesBeforeWakeupAndCircuit},
         {"mrc_fetch_circuit_uses_public_mirror_without_hubcap", MrcFetchCircuitUsesPublicMirrorWithoutHubcap},
+        {"mrc_fetch_precheck_rejects_stale_mrc", MrcFetchPrecheckRejectsStaleMrc},
+        {"mrc_fetch_precheck_indeterminate_fails_open", MrcFetchPrecheckIndeterminateFailsOpen},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };
     try {

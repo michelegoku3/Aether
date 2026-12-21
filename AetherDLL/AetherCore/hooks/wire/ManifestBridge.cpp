@@ -20,7 +20,7 @@ namespace {
 constexpr const char* kModule = "Wire.Manifest";
 constexpr std::int32_t kNoChange = -1;
 constexpr std::uint32_t kSteamworksCommonRedistAppId = 228980u;
-constexpr auto kTotalRecvWait = std::chrono::milliseconds(3500);
+constexpr auto kTotalRecvWait = std::chrono::milliseconds(4500);
 
 std::mutex s_mutex;
 manifestbridge::RequestTable s_requests;

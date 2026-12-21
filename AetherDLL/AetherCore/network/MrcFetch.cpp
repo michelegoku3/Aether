@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "network/MrcFetch.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -8,6 +9,7 @@
 #include <exception>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 #include "core/Logger.h"
@@ -21,8 +23,14 @@ namespace {
 
 constexpr const char* kModule = "MrcFetch";
 constexpr int kRequestTimeoutSec = 4;
+constexpr int kCdnProbeTimeoutSec = 2;
 constexpr const char* kManifestDexBaseUrl = "https://manifest.manifestdex.com/";
 constexpr std::wstring_view kManifestDexUserAgent = L"ManifestDeX/1.0";
+constexpr std::wstring_view kCdnProbeUserAgent = L"Valve/Steam HTTP Client 1.0";
+constexpr std::array<std::string_view, 2> kCdnProbeHosts = {
+    "cache1-fra1.steamcontent.com",
+    "cache1-iad1.steamcontent.com",
+};
 
 struct PendingJob {
     std::uint32_t appId = 0;
@@ -50,6 +58,42 @@ std::optional<std::uint64_t> FetchFromManifestDex(std::uint64_t gid) {
     return parsed;
 }
 
+// Sends a lightweight HEAD probe to a single Steam CDN host before handing a
+// ManifestDeX MRC to Steam. Delivering even one stale MRC causes Steam to hit
+// all ~30 content servers with 401 and blacklist its CDN pool for 300 seconds.
+MrcProbeResult ValidateMrcOnCdn(std::uint32_t depotId, std::uint64_t gid, std::uint64_t mrc) {
+    const std::string path =
+        "/depot/" + std::to_string(depotId) + "/manifest/" + std::to_string(gid) + "/5/" + std::to_string(mrc);
+    for (const std::string_view host : kCdnProbeHosts) {
+        const std::string url = "https://" + std::string(host) + path;
+        const auto start = std::chrono::steady_clock::now();
+        const http::Response response = http::HeadUnchecked(url, kCdnProbeTimeoutSec, kCdnProbeUserAgent);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (!response.networkError && (response.status == 200 || response.status == 206)) {
+            AC_LOG_DEBUG(kModule,
+                         "CDN pre-check accepted MRC: host=%.*s HTTP=%d elapsed_ms=%lld depot=%u gid=%llu mrc=%llu.",
+                         static_cast<int>(host.size()), host.data(), response.status, static_cast<long long>(elapsedMs),
+                         depotId, static_cast<unsigned long long>(gid), static_cast<unsigned long long>(mrc));
+            return MrcProbeResult::Valid;
+        }
+        if (!response.networkError && (response.status == 401 || response.status == 403)) {
+            AC_LOG_WARN(kModule,
+                        "CDN pre-check rejected MRC: host=%.*s HTTP=%d elapsed_ms=%lld depot=%u gid=%llu mrc=%llu.",
+                        static_cast<int>(host.size()), host.data(), response.status, static_cast<long long>(elapsedMs),
+                        depotId, static_cast<unsigned long long>(gid), static_cast<unsigned long long>(mrc));
+            return MrcProbeResult::Rejected;
+        }
+        AC_LOG_DEBUG(kModule,
+                     "CDN pre-check indeterminate: host=%.*s network=%d HTTP=%d elapsed_ms=%lld depot=%u gid=%llu.",
+                     static_cast<int>(host.size()), host.data(), response.networkError ? 1 : 0, response.status,
+                     static_cast<long long>(elapsedMs), depotId, static_cast<unsigned long long>(gid));
+    }
+    AC_LOG_DEBUG(kModule, "CDN pre-check inconclusive on all hosts for depot=%u gid=%llu; failing open.", depotId,
+                 static_cast<unsigned long long>(gid));
+    return MrcProbeResult::Indeterminate;
+}
+
 std::mutex s_mutex;
 std::condition_variable s_cv;
 std::condition_variable s_doneCv;
@@ -59,6 +103,7 @@ mrccache::MrcCache s_cache;
 bool s_workerStarted = false;
 std::optional<bool> s_fallbackAvailableOverride;
 std::atomic<FetchFn> s_fetcher{&FetchFromManifestDex};
+std::atomic<ValidateFn> s_validator{&ValidateMrcOnCdn};
 std::atomic<EscalateFn> s_escalator{&manifestfetch::EnsureManifestAvailable};
 
 bool IsFallbackAvailableLocked() {
@@ -105,10 +150,58 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                     .count();
             const auto now = mrccache::MrcCache::Clock::now();
             if (mrc && *mrc != 0) {
+                bool knownRejected = false;
+                {
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    knownRejected = s_cache.IsRejectedMrc(job.gid, *mrc);
+                }
+                if (!knownRejected) {
+                    const ValidateFn validator = s_validator.load();
+                    const MrcProbeResult probe =
+                        validator ? validator(job.depotId, job.gid, *mrc) : MrcProbeResult::Indeterminate;
+                    if (probe == MrcProbeResult::Rejected) {
+                        mrccache::CompleteRejectedResult rej{};
+                        {
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            rej = s_cache.CompleteRejected(job.gid, *mrc, mrccache::MrcCache::Clock::now(),
+                                                           IsFallbackAvailableLocked());
+                            s_escalating.insert(job.gid);
+                        }
+                        if (rej.circuitJustOpened) {
+                            AC_LOG_WARN(kModule,
+                                        "ManifestDeX circuit breaker opened for %lld s after %d consecutive CDN "
+                                        "rejections (last gid=%llu).",
+                                        static_cast<long long>(rej.circuitRemaining.count()),
+                                        mrccache::MrcCache::kCircuitBreakerThreshold,
+                                        static_cast<unsigned long long>(job.gid));
+                        }
+                        AC_LOG_WARN(kModule,
+                                    "ManifestDeX MRC rejected by CDN pre-check: app=%u depot=%u gid=%llu mrc=%llu "
+                                    "elapsed_ms=%lld; escalating to manifest fallback (consecutive_rejections=%d).",
+                                    job.appId, job.depotId, static_cast<unsigned long long>(job.gid),
+                                    static_cast<unsigned long long>(*mrc), static_cast<long long>(elapsedMs),
+                                    rej.consecutiveRejections);
+                        if (const EscalateFn escalateFn = s_escalator.load()) {
+                            escalateFn(job.appId, job.depotId, job.gid);
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(s_mutex);
+                            s_escalating.erase(job.gid);
+                        }
+                        s_doneCv.notify_all();
+                        continue;
+                    }
+                    if (probe == MrcProbeResult::Indeterminate) {
+                        AC_LOG_DEBUG(kModule,
+                                     "CDN pre-check indeterminate for app=%u depot=%u gid=%llu mrc=%llu; serving MRC.",
+                                     job.appId, job.depotId, static_cast<unsigned long long>(job.gid),
+                                     static_cast<unsigned long long>(*mrc));
+                    }
+                }
                 mrccache::CompleteOutcome outcome = mrccache::CompleteOutcome::Invalid;
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    outcome = s_cache.CompleteSuccess(job.gid, *mrc, now);
+                    outcome = s_cache.CompleteSuccess(job.gid, *mrc, mrccache::MrcCache::Clock::now());
                     if (outcome == mrccache::CompleteOutcome::RejectedDuplicate)
                         s_escalating.insert(job.gid);
                 }
@@ -281,6 +374,8 @@ void Invalidate(std::uint64_t gid) {
 
 void SetFetcherForTest(FetchFn fn) { s_fetcher.store(fn ? fn : &FetchFromManifestDex); }
 
+void SetValidatorForTest(ValidateFn fn) { s_validator.store(fn ? fn : &ValidateMrcOnCdn); }
+
 void SetEscalatorForTest(EscalateFn fn) { s_escalator.store(fn ? fn : &manifestfetch::EnsureManifestAvailable); }
 
 void SetFallbackAvailableForTest(std::optional<bool> available) {
@@ -290,6 +385,7 @@ void SetFallbackAvailableForTest(std::optional<bool> available) {
 
 void ResetForTest() {
     s_fetcher.store(&FetchFromManifestDex);
+    s_validator.store(&ValidateMrcOnCdn);
     s_escalator.store(&manifestfetch::EnsureManifestAvailable);
     std::lock_guard<std::mutex> lock(s_mutex);
     s_queue.clear();
