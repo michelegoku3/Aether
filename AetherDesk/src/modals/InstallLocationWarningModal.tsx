@@ -39,9 +39,12 @@ export const InstallLocationWarningModal = ({
     </p>
     <p className="uninstall-modal-copy">
       AetherDesk is a portable app and cannot work or update properly outside its own folder. Close AetherDesk, move{' '}
-      <code>AetherDesk.exe</code> (and <code>AetherData</code>, if present) into a dedicated folder (for example{' '}
-      <code>AetherDesk\</code>), reopen it from there, and click the <strong>Shortcut</strong> button in{' '}
-      <strong>Settings → Aether</strong> to create a Desktop shortcut.
+      <code>AetherDesk.exe</code> (and <code>AetherData</code>, if present) into a folder named <code>AetherDesk</code>,
+      and reopen it from there.
+    </p>
+    <p className="uninstall-modal-copy">
+      If you want a shortcut to place on your Desktop or anywhere else, click the <strong>Shortcut</strong> button in{' '}
+      <strong>Settings → Aether</strong>.
     </p>
 
     <div className="uninstall-modal-actions">

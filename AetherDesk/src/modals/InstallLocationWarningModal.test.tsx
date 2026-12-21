@@ -21,6 +21,11 @@ describe('InstallLocationWarningModal', () => {
     expect(view.container.textContent).toContain('AetherDesk.exe');
     expect(view.container.textContent).toContain('Shortcut');
     expect(view.container.textContent).toContain('Settings');
+    const paragraphs = view.container.querySelectorAll('.uninstall-modal-copy');
+    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs[1].textContent).toContain('a folder named AetherDesk');
+    expect(paragraphs[2].textContent).toContain('Shortcut');
+    expect(paragraphs[2].textContent).toContain('Settings → Aether');
     expect(view.queryByRole('button', { name: /close modal/i })).toBeNull();
   });
 

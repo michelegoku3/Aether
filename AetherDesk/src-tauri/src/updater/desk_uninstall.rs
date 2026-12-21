@@ -165,7 +165,7 @@ pub(crate) fn protected_install_error_message(status: &InstallLocationStatus) ->
         .as_deref()
         .unwrap_or("a protected folder");
     format!(
-        "AetherDesk is running directly from {folder} ({}). Move AetherDesk.exe (and AetherData, if present) into its own dedicated folder (for example, AetherDesk\\), reopen it from there, and click the Shortcut button in Settings to create a Desktop shortcut.",
+        "AetherDesk is running directly from {folder} ({}). Move AetherDesk.exe (and AetherData, if present) into a folder named AetherDesk and reopen it from there. If you want a shortcut for your Desktop or anywhere else, click the Shortcut button in Settings -> Aether.",
         status.install_root
     )
 }
