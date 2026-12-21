@@ -21,6 +21,7 @@ const createParams = () => ({
   checkDllUpdates: vi.fn().mockResolvedValue(undefined),
   checkSteamClientUpdate: vi.fn().mockResolvedValue(undefined),
   warnIfSteamPathMissing: vi.fn().mockResolvedValue(undefined),
+  checkInstallLocation: vi.fn().mockResolvedValue(undefined),
 });
 
 describe('useAppBootstrap', () => {
@@ -37,6 +38,7 @@ describe('useAppBootstrap', () => {
     expect(params.checkDllUpdates).toHaveBeenCalledWith(settings);
     expect(params.checkSteamClientUpdate).toHaveBeenCalledWith(false);
     expect(params.warnIfSteamPathMissing).toHaveBeenCalledOnce();
+    expect(params.checkInstallLocation).toHaveBeenCalledOnce();
     expect(invokeMock.mock.calls.filter(([command]) => command === 'get_settings')).toHaveLength(1);
     // The library scan owns the warm-up; startup must not scan the library.
     expect(invokeMock.mock.calls.filter(([command]) => command === 'warm_library_game_cache')).toHaveLength(0);
@@ -76,6 +78,17 @@ describe('useAppBootstrap', () => {
 
     await waitFor(() => expect(params.refreshAppearance).toHaveBeenCalledWith());
     await waitFor(() => expect(params.warnIfSteamPathMissing).toHaveBeenCalledOnce());
+  });
+
+  it('checks the install location without waiting for the network checks', async () => {
+    mockInvokeCommands({ get_settings: settings });
+    const params = createParams();
+    params.checkDeskUpdates = vi.fn(() => new Promise<void>(() => {}));
+    params.checkDllUpdates = vi.fn(() => new Promise<void>(() => {}));
+
+    renderHook(() => useAppBootstrap(params));
+
+    await waitFor(() => expect(params.checkInstallLocation).toHaveBeenCalledOnce());
   });
 
   it('still hydrates the appearance and warns when the settings read fails', async () => {

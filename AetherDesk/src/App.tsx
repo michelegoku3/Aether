@@ -9,6 +9,7 @@ import type {
 } from './layout/MainContent';
 import { LibraryGamesProvider } from './hooks/useLibraryGames';
 import { HubcapKeyExpiredModal } from './modals/HubcapKeyExpiredModal';
+import { InstallLocationWarningModal } from './modals/InstallLocationWarningModal';
 import { SteamPathWarningModal } from './modals/SteamPathWarningModal';
 import { UnsavedChangesModal } from './modals/UnsavedChangesModal';
 import { useAppBootstrap } from './app/useAppBootstrap';
@@ -16,6 +17,7 @@ import { useAppearanceRuntime } from './app/useAppearanceRuntime';
 import { useDllRuntime } from './app/useDllRuntime';
 import { useHubcapKeyStatus } from './app/useHubcapKeyStatus';
 import { useHubcapUsage } from './app/useHubcapUsage';
+import { useInstallLocationGuard } from './app/useInstallLocationGuard';
 import { useSteamRuntime } from './app/useSteamRuntime';
 import { useUnsavedNavigationGuard, useWindowCloseGuard } from './app/useUnsavedNavigationGuard';
 import { useUpdateCoordinator } from './app/useUpdateCoordinator';
@@ -28,6 +30,7 @@ export default function App() {
   const updates = useUpdateCoordinator();
   const hubcap = useHubcapUsage();
   const hubcapKey = useHubcapKeyStatus(hubcap.usage);
+  const installLocation = useInstallLocationGuard();
   const navigation = useUnsavedNavigationGuard();
 
   useAppBootstrap({
@@ -38,6 +41,7 @@ export default function App() {
     checkDllUpdates: updates.checkDllUpdates,
     checkSteamClientUpdate: updates.checkSteamClientUpdate,
     warnIfSteamPathMissing: navigation.warnIfSteamPathMissing,
+    checkInstallLocation: installLocation.checkInstallLocation,
   });
   useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose);
   const steam = useSteamRuntime();
@@ -160,7 +164,16 @@ export default function App() {
           dll={dllGroup}
         />
 
-        {navigation.showUnsavedModal && (
+        {installLocation.blocked && installLocation.status && (
+          <InstallLocationWarningModal
+            installRoot={installLocation.status.installRoot}
+            protectedFolder={installLocation.status.protectedFolder ?? 'a protected folder'}
+            onOpenFolder={() => void installLocation.openFolder()}
+            onCloseApp={() => void installLocation.closeApp()}
+          />
+        )}
+
+        {!installLocation.blocked && navigation.showUnsavedModal && (
           <UnsavedChangesModal
             busy={navigation.unsavedBusy}
             onSave={() => void navigation.saveUnsaved()}
@@ -169,18 +182,24 @@ export default function App() {
           />
         )}
 
-        {navigation.showSteamPathWarning && <SteamPathWarningModal onGoToSettings={navigation.goToSettings} />}
-
-        {!navigation.showSteamPathWarning && hubcap.usage.hasKey && hubcapKey.inactive && !hubcapKey.dismissed && (
-          <HubcapKeyExpiredModal
-            reason={hubcapKey.reason}
-            onGoToSettings={() => {
-              hubcapKey.dismiss();
-              navigation.goToSettings();
-            }}
-            onClose={hubcapKey.dismiss}
-          />
+        {!installLocation.blocked && navigation.showSteamPathWarning && (
+          <SteamPathWarningModal onGoToSettings={navigation.goToSettings} />
         )}
+
+        {!installLocation.blocked &&
+          !navigation.showSteamPathWarning &&
+          hubcap.usage.hasKey &&
+          hubcapKey.inactive &&
+          !hubcapKey.dismissed && (
+            <HubcapKeyExpiredModal
+              reason={hubcapKey.reason}
+              onGoToSettings={() => {
+                hubcapKey.dismiss();
+                navigation.goToSettings();
+              }}
+              onClose={hubcapKey.dismiss}
+            />
+          )}
 
         <ToastViewport />
       </div>

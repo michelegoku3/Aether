@@ -10,6 +10,7 @@ interface Params {
   checkDllUpdates: (settings: AppSettings) => Promise<void>;
   checkSteamClientUpdate: (forceRefresh?: boolean) => Promise<void>;
   warnIfSteamPathMissing: () => Promise<void>;
+  checkInstallLocation: () => Promise<void>;
 }
 
 /** Performs the one-shot startup hydration with a single shared settings read. */
@@ -27,6 +28,9 @@ export function useAppBootstrap(params: Params) {
       // update checks, which can sit on a slow or silent connection. The catch
       // is attached here because the await is far away: a rejection must not
       // surface as unhandled while the checks run.
+      const installLocationCheck = params.checkInstallLocation().catch((error) => {
+        console.warn('[startup] Install-location check failed:', error);
+      });
       const steamPathWarning = params.warnIfSteamPathMissing().catch((error) => {
         console.warn('[startup] Steam-path check failed:', error);
       });
@@ -56,7 +60,7 @@ export function useAppBootstrap(params: Params) {
         await Promise.all([params.refreshAppearance(), params.checkDeskUpdates()]);
       }
 
-      await Promise.all([steamPathWarning, deskVersionPromise]);
+      await Promise.all([installLocationCheck, steamPathWarning, deskVersionPromise]);
     };
     void hydrate();
     // App remains mounted for its lifetime; every callback is a stable hook API.

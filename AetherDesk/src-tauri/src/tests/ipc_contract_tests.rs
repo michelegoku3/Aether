@@ -990,10 +990,6 @@ const DOCUMENTED_UNUSED_COMMANDS: &[(&str, &str)] = &[
         "replaced by inspect_foreign_online (see the comment in LibraryGameActionsModal.tsx)",
     ),
     (
-        "open_app_folder",
-        "opens the install folder in Explorer: no button invokes it",
-    ),
-    (
         "open_windows_security",
         "opens the Virus & threat protection page: no button invokes it",
     ),

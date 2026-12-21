@@ -74,6 +74,29 @@ impl UpdateProgressEmitter {
     }
 }
 
+/// Reports whether AetherDesk is running inside its own folder or directly
+/// inside a protected user directory / drive root.
+#[tauri::command]
+pub fn get_install_location_status(
+) -> Result<crate::updater::desk_uninstall::InstallLocationStatus, String> {
+    let status = crate::updater::desk_uninstall::check_install_location();
+    if status.valid {
+        crate::desk_log_info!(
+            "lifecycle",
+            "Install location validated: {}",
+            status.install_root
+        );
+    } else {
+        crate::desk_log_warn!(
+            "lifecycle",
+            "Install location blocked: {} is protected folder ({})",
+            status.install_root,
+            status.protected_folder.as_deref().unwrap_or("unknown")
+        );
+    }
+    Ok(status)
+}
+
 /// Instant, local-only report of the running AetherDesk version. Unlike
 /// `check_aether_desk_update` it performs no network call, so the UI can show
 /// the correct version from the first render instead of a placeholder.
