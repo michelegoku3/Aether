@@ -240,6 +240,20 @@ pub async fn install_aether_desk_update(app: tauri::AppHandle) -> Result<String,
         return Err("AetherDesk update is already running".to_string());
     };
 
+    let location = crate::updater::desk_uninstall::check_install_location();
+    if !location.valid {
+        crate::desk_log_warn!(
+            "updater",
+            "Refusing update before download: install root {} is protected folder ({})",
+            location.install_root,
+            location
+                .protected_folder
+                .as_deref()
+                .unwrap_or("protected folder")
+        );
+        return Err(crate::updater::desk_uninstall::protected_install_error_message(&location));
+    }
+
     crate::desk_log_info!(
         "updater",
         "Starting download and installation of AetherDesk portable update..."
@@ -292,6 +306,20 @@ pub async fn restore_stable_desk(app: tauri::AppHandle) -> Result<String, String
         );
         return Err("AetherDesk update is already running".to_string());
     };
+
+    let location = crate::updater::desk_uninstall::check_install_location();
+    if !location.valid {
+        crate::desk_log_warn!(
+            "updater",
+            "Refusing update before download: install root {} is protected folder ({})",
+            location.install_root,
+            location
+                .protected_folder
+                .as_deref()
+                .unwrap_or("protected folder")
+        );
+        return Err(crate::updater::desk_uninstall::protected_install_error_message(&location));
+    }
 
     crate::desk_log_info!(
         "updater",

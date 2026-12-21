@@ -75,21 +75,107 @@ fn validate_root(
     Ok(root)
 }
 
+/// Result of checking whether AetherDesk runs from a dedicated folder instead
+/// of a shared user folder (Desktop, Downloads, Documents, Home, AppData) or a
+/// drive root.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallLocationStatus {
+    pub valid: bool,
+    pub install_root: String,
+    pub protected_folder: Option<String>,
+}
+
+/// Strips the Windows verbatim prefix (`\\?\`) so user-facing paths stay readable.
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+/// Returns canonicalized protected user directories paired with a human label.
+/// Deduplicates by canonical path while keeping the first label so redirected
+/// OneDrive Desktops still report as `Desktop`.
+fn protected_folders() -> Vec<(PathBuf, &'static str)> {
+    let candidates = [
+        ("Home", dirs::home_dir()),
+        ("Desktop", dirs::desktop_dir()),
+        ("Desktop", dirs::home_dir().map(|h| h.join("Desktop"))),
+        ("Downloads", dirs::download_dir()),
+        ("Documents", dirs::document_dir()),
+        ("AppData", dirs::data_dir()),
+        ("AppData", dirs::data_local_dir()),
+        ("AppData", dirs::config_dir()),
+    ];
+    let mut folders: Vec<(PathBuf, &'static str)> = Vec::new();
+    for (label, maybe_path) in candidates {
+        let Some(path) = maybe_path else {
+            continue;
+        };
+        let Ok(canonical) = fs::canonicalize(path) else {
+            continue;
+        };
+        if !folders.iter().any(|(existing, _)| existing == &canonical) {
+            folders.push((canonical, label));
+        }
+    }
+    folders
+}
+
+pub(crate) fn check_install_location_with(
+    root: &Path,
+    protected: &[(PathBuf, &'static str)],
+) -> InstallLocationStatus {
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let install_root = strip_verbatim_prefix(root);
+    if canonical.parent().is_none() {
+        return InstallLocationStatus {
+            valid: false,
+            install_root,
+            protected_folder: Some("drive root".to_string()),
+        };
+    }
+    if let Some((_, label)) = protected.iter().find(|(path, _)| path == &canonical) {
+        return InstallLocationStatus {
+            valid: false,
+            install_root,
+            protected_folder: Some((*label).to_string()),
+        };
+    }
+    InstallLocationStatus {
+        valid: true,
+        install_root,
+        protected_folder: None,
+    }
+}
+
+pub(crate) fn check_install_location() -> InstallLocationStatus {
+    check_install_location_with(
+        &crate::core::paths::LocalAppPaths::install_root(),
+        &protected_folders(),
+    )
+}
+
+pub(crate) fn protected_install_error_message(status: &InstallLocationStatus) -> String {
+    let folder = status
+        .protected_folder
+        .as_deref()
+        .unwrap_or("a protected folder");
+    format!(
+        "AetherDesk is running directly from {folder} ({}). Move AetherDesk.exe (and AetherData, if present) into its own dedicated folder (for example, AetherDesk\\), reopen it from there, and click the Shortcut button in Settings to create a Desktop shortcut.",
+        status.install_root
+    )
+}
+
 pub(crate) fn validate_target(root: &Path) -> Result<PathBuf, String> {
     let helper = std::env::current_exe().map_err(|e| e.to_string())?;
-    let protected: Vec<_> = [
-        dirs::home_dir(),
-        dirs::desktop_dir(),
-        dirs::download_dir(),
-        dirs::document_dir(),
-        dirs::data_dir(),
-        dirs::data_local_dir(),
-        dirs::config_dir(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|p| fs::canonicalize(p).ok())
-    .collect();
+    let protected: Vec<PathBuf> = protected_folders()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
     validate_root(root, &hash_file(&helper)?, &protected)
 }
 
@@ -315,5 +401,61 @@ mod tests {
         assert!(remove_owned_files(&root, true, &hash).is_err());
         assert!(root.join("AetherDesk.exe").is_file());
         assert_eq!(fs::read(outside.join("sentinel.txt")).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn check_install_location_accepts_dedicated_folder_and_strips_verbatim_prefix() {
+        let (_temp, root, _hash) = installation();
+        let canonical = fs::canonicalize(&root).unwrap();
+        let protected = vec![(root.parent().unwrap().to_path_buf(), "Desktop")];
+
+        let status = check_install_location_with(&canonical, &protected);
+
+        assert!(status.valid);
+        assert_eq!(status.protected_folder, None);
+        assert!(!status.install_root.starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn check_install_location_rejects_protected_folder_with_label() {
+        let (_temp, root, _hash) = installation();
+        let canonical = fs::canonicalize(&root).unwrap();
+        let protected = vec![(canonical.clone(), "Desktop")];
+
+        let status = check_install_location_with(&canonical, &protected);
+
+        assert!(!status.valid);
+        assert_eq!(status.protected_folder.as_deref(), Some("Desktop"));
+        assert!(!status.install_root.starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn check_install_location_rejects_drive_root() {
+        #[cfg(windows)]
+        let drive_root = PathBuf::from(r"C:\");
+        #[cfg(not(windows))]
+        let drive_root = PathBuf::from("/");
+
+        let status = check_install_location_with(&drive_root, &[]);
+
+        assert!(!status.valid);
+        assert_eq!(status.protected_folder.as_deref(), Some("drive root"));
+    }
+
+    #[test]
+    fn protected_install_error_message_guides_user_clearly() {
+        let status = InstallLocationStatus {
+            valid: false,
+            install_root: r"C:\Users\Giulia\Desktop".to_string(),
+            protected_folder: Some("Desktop".to_string()),
+        };
+
+        let message = protected_install_error_message(&status);
+
+        assert!(message.contains("Desktop"), "{message}");
+        assert!(message.contains(r"C:\Users\Giulia\Desktop"), "{message}");
+        assert!(message.contains("AetherDesk.exe"), "{message}");
+        assert!(message.contains("Shortcut"), "{message}");
+        assert!(message.contains("Settings"), "{message}");
     }
 }
