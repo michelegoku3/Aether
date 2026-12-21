@@ -44,8 +44,10 @@ pub enum ResolutionStrategy {
     AnchoredPrefix {
         prefix: PathBuf,
         target_base: PathBuf,
+        binary_matches: usize,
         file_matches: usize,
         dir_matches: usize,
+        covered_files: usize,
     },
     /// Hierarchical archive with no existing file or directory anchors in the
     /// game; relative paths are preserved under `content_root`.
@@ -59,8 +61,10 @@ impl fmt::Display for ResolutionStrategy {
             Self::AnchoredPrefix {
                 prefix,
                 target_base,
+                binary_matches,
                 file_matches,
                 dir_matches,
+                covered_files,
             } => {
                 let label = if prefix.as_os_str().is_empty() {
                     "<archive root>".to_string()
@@ -69,7 +73,7 @@ impl fmt::Display for ResolutionStrategy {
                 };
                 write!(
                     f,
-                    "anchored prefix '{label}' -> '{}' (file_matches={file_matches}, dir_matches={dir_matches})",
+                    "anchored prefix '{label}' -> '{}' (binary_matches={binary_matches}, file_matches={file_matches}, dir_matches={dir_matches}, covered={covered_files})",
                     target_base.display()
                 )
             }
@@ -174,11 +178,67 @@ pub fn resolve_file_target(archive_rel: &Path, base_root: &Path) -> PathBuf {
     base_root.join(&components[last])
 }
 
+fn is_binary_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "exe" | "dll" | "asi" | "ocx" | "sys"
+            )
+        })
+}
+
+fn count_covered_files(staged_rels: &[PathBuf], prefix: &Path) -> usize {
+    staged_rels
+        .iter()
+        .filter(|rel| {
+            let stripped = if prefix.as_os_str().is_empty() {
+                Some(rel.as_path())
+            } else {
+                rel.strip_prefix(prefix).ok()
+            };
+            stripped.is_some_and(|rest| !rest.as_os_str().is_empty())
+        })
+        .count()
+}
+
 #[derive(Default)]
 struct PrefixScore {
+    binary_matches: usize,
     file_matches: usize,
     dir_matches: usize,
     dir_depth_sum: usize,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ContentAnchorRank {
+    binary_matches: usize,
+    binary_covered_files: usize,
+    file_matches: usize,
+    covered_files: usize,
+    dir_matches: usize,
+    dir_depth_sum: usize,
+    prefix_len: Reverse<usize>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SubdirAnchorRank {
+    binary_matches: usize,
+    binary_covered_files: usize,
+    file_matches: usize,
+    covered_files: usize,
+    prefix_len: Reverse<usize>,
+    base_depth: Reverse<usize>,
+}
+
+struct ChosenAnchor {
+    prefix: PathBuf,
+    target_base: PathBuf,
+    binary_matches: usize,
+    file_matches: usize,
+    dir_matches: usize,
+    covered_files: usize,
 }
 
 /// Resolve all staged files for one crack source against `game_root` in a
@@ -216,7 +276,11 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
             let prefix: PathBuf = components[..start].iter().collect();
             let suffix: PathBuf = components[start..].iter().collect();
             if content_root.join(&suffix).is_file() {
-                scores.entry(prefix).or_default().file_matches += 1;
+                let entry = scores.entry(prefix).or_default();
+                entry.file_matches += 1;
+                if is_binary_file(&suffix) {
+                    entry.binary_matches += 1;
+                }
             } else if start < last {
                 let depth = existing_leading_dir_depth(&components[start..last], &content_root);
                 if depth > 0 {
@@ -231,46 +295,78 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
     let best_content_anchor = scores
         .into_iter()
         .filter(|(_, score)| score.file_matches > 0 || score.dir_matches > 0)
-        .max_by_key(|(prefix, score)| {
+        .map(|(prefix, score)| {
+            let covered_files = count_covered_files(staged_rels, &prefix);
+            (prefix, score, covered_files)
+        })
+        .max_by_key(|(prefix, score, covered_files)| {
             let prefix_len = normal_components(prefix).len();
-            (
-                score.file_matches,
-                score.dir_matches,
-                score.dir_depth_sum,
-                Reverse(prefix_len),
-            )
+            ContentAnchorRank {
+                binary_matches: score.binary_matches,
+                binary_covered_files: if score.binary_matches > 0 {
+                    *covered_files
+                } else {
+                    0
+                },
+                file_matches: score.file_matches,
+                covered_files: *covered_files,
+                dir_matches: score.dir_matches,
+                dir_depth_sum: score.dir_depth_sum,
+                prefix_len: Reverse(prefix_len),
+            }
         });
 
     let chosen_anchor = match best_content_anchor {
-        Some((prefix, score)) if score.file_matches > 0 => Some((
+        Some((prefix, score, covered_files)) if score.binary_matches > 0 => Some(ChosenAnchor {
             prefix,
-            content_root.clone(),
-            score.file_matches,
-            score.dir_matches,
-        )),
-        other_dir_anchor => {
-            // When `content_root` has no direct file matches (for example
-            // `Grand Theft Auto IV/` holding both `GTAIV/` and
-            // `Redistributables/`), search subdirectories for an existing
-            // file anchor so the wrapper prefix maps onto the real game folder.
-            if let Some((prefix, target_base, file_matches)) =
-                find_subdir_file_anchor(staged_rels, game_root)
-            {
-                Some((prefix, target_base, file_matches, 0))
-            } else {
-                other_dir_anchor.map(|(prefix, score)| {
-                    (
+            target_base: content_root.clone(),
+            binary_matches: score.binary_matches,
+            file_matches: score.file_matches,
+            dir_matches: score.dir_matches,
+            covered_files,
+        }),
+        other_anchor => {
+            // When `content_root` has no binary file matches (for example
+            // `Grand Theft Auto IV/` holding `GTAIV/` and `Redistributables/`,
+            // possibly with stale `.nfo`/readme files at the outer root),
+            // search subdirectories for a stronger file anchor.
+            let subdir_anchor = find_subdir_file_anchor(staged_rels, game_root);
+            match (other_anchor, subdir_anchor) {
+                (Some((prefix, score, covered_files)), Some(subdir))
+                    if score.file_matches > 0 && subdir.binary_matches == 0 =>
+                {
+                    Some(ChosenAnchor {
                         prefix,
-                        content_root.clone(),
-                        score.file_matches,
-                        score.dir_matches,
-                    )
-                })
+                        target_base: content_root.clone(),
+                        binary_matches: score.binary_matches,
+                        file_matches: score.file_matches,
+                        dir_matches: score.dir_matches,
+                        covered_files,
+                    })
+                }
+                (_, Some(subdir)) => Some(subdir),
+                (Some((prefix, score, covered_files)), None) => Some(ChosenAnchor {
+                    prefix,
+                    target_base: content_root.clone(),
+                    binary_matches: score.binary_matches,
+                    file_matches: score.file_matches,
+                    dir_matches: score.dir_matches,
+                    covered_files,
+                }),
+                (None, None) => None,
             }
         }
     };
 
-    if let Some((prefix, target_base, file_matches, dir_matches)) = chosen_anchor {
+    if let Some(anchor) = chosen_anchor {
+        let ChosenAnchor {
+            prefix,
+            target_base,
+            binary_matches,
+            file_matches,
+            dir_matches,
+            covered_files,
+        } = anchor;
         let entries = staged_rels
             .iter()
             .map(|rel| {
@@ -299,8 +395,10 @@ pub fn resolve_staged_targets(staged_rels: &[PathBuf], game_root: &Path) -> Stag
             strategy: ResolutionStrategy::AnchoredPrefix {
                 prefix,
                 target_base,
+                binary_matches,
                 file_matches,
                 dir_matches,
+                covered_files,
             },
             entries,
         };
@@ -361,10 +459,7 @@ fn index_matching_files(
 /// Search `game_root` subdirectories for `(prefix, target_base)` pairs where
 /// stripping `prefix` from staged files matches existing game files beneath
 /// `target_base`.
-fn find_subdir_file_anchor(
-    staged_rels: &[PathBuf],
-    game_root: &Path,
-) -> Option<(PathBuf, PathBuf, usize)> {
+fn find_subdir_file_anchor(staged_rels: &[PathBuf], game_root: &Path) -> Option<ChosenAnchor> {
     let mut wanted: HashSet<String> = HashSet::new();
     for rel in staged_rels {
         if let Some(name) = rel.file_name() {
@@ -381,7 +476,7 @@ fn find_subdir_file_anchor(
         return None;
     }
 
-    let mut scores: BTreeMap<(PathBuf, PathBuf), usize> = BTreeMap::new();
+    let mut scores: BTreeMap<(PathBuf, PathBuf), (usize, usize)> = BTreeMap::new();
     for rel in staged_rels {
         let components = normal_components(rel);
         let Some(file_name) = components.last() else {
@@ -390,6 +485,7 @@ fn find_subdir_file_anchor(
         let Some(matched_paths) = index.get(&filename_key(file_name)) else {
             continue;
         };
+        let is_binary = is_binary_file(rel);
         for matched_path in matched_paths {
             for start in 0..components.len() {
                 let suffix_len = components.len() - start;
@@ -410,7 +506,11 @@ fn find_subdir_file_anchor(
                 let suffix: PathBuf = components[start..].iter().collect();
                 if base.join(&suffix).is_file() {
                     let prefix: PathBuf = components[..start].iter().collect();
-                    *scores.entry((prefix, base.to_path_buf())).or_default() += 1;
+                    let entry = scores.entry((prefix, base.to_path_buf())).or_default();
+                    entry.0 += 1;
+                    if is_binary {
+                        entry.1 += 1;
+                    }
                 }
             }
         }
@@ -418,15 +518,47 @@ fn find_subdir_file_anchor(
 
     scores
         .into_iter()
-        .max_by_key(|((prefix, target_base), file_matches)| {
-            let prefix_len = normal_components(prefix).len();
-            let base_depth = target_base
-                .strip_prefix(game_root)
-                .map(|rel| normal_components(rel).len())
-                .unwrap_or(usize::MAX);
-            (*file_matches, Reverse(prefix_len), Reverse(base_depth))
+        .map(|((prefix, target_base), (file_matches, binary_matches))| {
+            let covered_files = count_covered_files(staged_rels, &prefix);
+            (
+                prefix,
+                target_base,
+                file_matches,
+                binary_matches,
+                covered_files,
+            )
         })
-        .map(|((prefix, target_base), file_matches)| (prefix, target_base, file_matches))
+        .max_by_key(
+            |(prefix, target_base, file_matches, binary_matches, covered_files)| {
+                let prefix_len = normal_components(prefix).len();
+                let base_depth = target_base
+                    .strip_prefix(game_root)
+                    .map(|rel| normal_components(rel).len())
+                    .unwrap_or(usize::MAX);
+                SubdirAnchorRank {
+                    binary_matches: *binary_matches,
+                    binary_covered_files: if *binary_matches > 0 {
+                        *covered_files
+                    } else {
+                        0
+                    },
+                    file_matches: *file_matches,
+                    covered_files: *covered_files,
+                    prefix_len: Reverse(prefix_len),
+                    base_depth: Reverse(base_depth),
+                }
+            },
+        )
+        .map(
+            |(prefix, target_base, file_matches, binary_matches, covered_files)| ChosenAnchor {
+                prefix,
+                target_base,
+                binary_matches,
+                file_matches,
+                dir_matches: 0,
+                covered_files,
+            },
+        )
 }
 
 fn resolve_flat_targets(archive_rel: &Path, game_root: &Path, content_root: &Path) -> Vec<PathBuf> {

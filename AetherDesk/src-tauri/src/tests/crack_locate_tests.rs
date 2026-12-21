@@ -254,8 +254,10 @@ fn test_resolve_staged_targets_reports_strategy_for_each_shape() {
         ResolutionStrategy::AnchoredPrefix {
             prefix: PathBuf::from("files"),
             target_base: game_root.to_path_buf(),
+            binary_matches: 1,
             file_matches: 1,
             dir_matches: 0,
+            covered_files: 2,
         }
     );
     assert!(anchored.entries[0].within_anchor);
@@ -294,8 +296,10 @@ fn test_resolve_staged_targets_anchors_into_subdir_when_installdir_has_siblings(
         ResolutionStrategy::AnchoredPrefix {
             prefix: PathBuf::from("files"),
             target_base: gtaiv.clone(),
+            binary_matches: 1,
             file_matches: 1,
             dir_matches: 0,
+            covered_files: 2,
         }
     );
     assert_eq!(resolved.entries[0].targets, vec![gtaiv.join("1911.dll")]);
@@ -303,6 +307,153 @@ fn test_resolve_staged_targets_anchors_into_subdir_when_installdir_has_siblings(
     assert_eq!(
         resolved.entries[2].targets,
         vec![gtaiv.join("rzr-grandtheftauto4v12059.nfo")]
+    );
+}
+
+#[test]
+fn test_resolve_staged_targets_prefers_binary_wrapper_over_flattened_asset_leftovers() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    fs::write(game_root.join("ACMirage.exe"), b"MZ").unwrap();
+    fs::write(game_root.join("upc_r2_loader64.dll"), b"MZ").unwrap();
+    // Stale flattened files left behind in game_root by an older crack apply
+    // (surviving Steam file verification, which never deletes untracked files).
+    fs::write(game_root.join("rune.cfg"), b"old").unwrap();
+    fs::write(game_root.join("uplay_r264.dll"), b"old").unwrap();
+    fs::write(game_root.join("rune.nfo"), b"old").unwrap();
+    fs::write(game_root.join("avatar_64.png"), b"png").unwrap();
+    fs::write(game_root.join("avatar_128.png"), b"png").unwrap();
+    fs::write(game_root.join("avatar_256.png"), b"png").unwrap();
+
+    let staged = vec![
+        PathBuf::from("files/ACMirage.exe"),
+        PathBuf::from("files/upc_r2_loader64.dll"),
+        PathBuf::from("files/RUNE/rune.cfg"),
+        PathBuf::from("files/RUNE/uplay_r264.dll"),
+        PathBuf::from("files/RUNE/cache/avatars/avatar_64.png"),
+        PathBuf::from("files/RUNE/cache/avatars/avatar_128.png"),
+        PathBuf::from("files/RUNE/cache/avatars/avatar_256.png"),
+        PathBuf::from("rune.nfo"),
+    ];
+
+    let resolved = resolve_staged_targets(&staged, game_root);
+    let targets_by_rel: std::collections::HashMap<PathBuf, Vec<PathBuf>> = resolved
+        .entries
+        .into_iter()
+        .map(|entry| (entry.archive_rel, entry.targets))
+        .collect();
+
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/ACMirage.exe")],
+        vec![game_root.join("ACMirage.exe")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/RUNE/uplay_r264.dll")],
+        vec![game_root.join("RUNE").join("uplay_r264.dll")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/RUNE/rune.cfg")],
+        vec![game_root.join("RUNE").join("rune.cfg")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/RUNE/cache/avatars/avatar_64.png")],
+        vec![game_root
+            .join("RUNE")
+            .join("cache")
+            .join("avatars")
+            .join("avatar_64.png")]
+    );
+}
+
+#[test]
+fn test_resolve_staged_targets_prefers_nested_binary_wrapper_over_matching_readme() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    fs::write(game_root.join("game.exe"), b"MZ").unwrap();
+    fs::write(game_root.join("steam_api64.dll"), b"MZ").unwrap();
+    fs::write(game_root.join("readme.txt"), b"game readme").unwrap();
+
+    let staged = vec![
+        PathBuf::from("Release/readme.txt"),
+        PathBuf::from("Release/Crack/game.exe"),
+        PathBuf::from("Release/Crack/steam_api64.dll"),
+        PathBuf::from("Release/Crack/steam_settings/configs.user.ini"),
+    ];
+
+    let resolved = resolve_staged_targets(&staged, game_root);
+    let targets_by_rel: std::collections::HashMap<PathBuf, Vec<PathBuf>> = resolved
+        .entries
+        .into_iter()
+        .map(|entry| (entry.archive_rel, entry.targets))
+        .collect();
+
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("Release/Crack/game.exe")],
+        vec![game_root.join("game.exe")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("Release/Crack/steam_api64.dll")],
+        vec![game_root.join("steam_api64.dll")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("Release/Crack/steam_settings/configs.user.ini")],
+        vec![game_root.join("steam_settings").join("configs.user.ini")]
+    );
+}
+
+#[test]
+fn test_resolve_staged_targets_prefers_subdir_binary_anchor_over_outer_nfo_leftover() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    let gtaiv = game_root.join("GTAIV");
+    fs::create_dir_all(&gtaiv).unwrap();
+    fs::create_dir_all(game_root.join("Redistributables")).unwrap();
+    fs::write(gtaiv.join("GTAIV.exe"), b"MZ").unwrap();
+    // Stale non-binary file left in the outer installdir from an older apply.
+    fs::write(game_root.join("rzr-grandtheftauto4v12059.nfo"), b"nfo").unwrap();
+
+    let staged = vec![
+        PathBuf::from("files/1911.dll"),
+        PathBuf::from("files/GTAIV.exe"),
+        PathBuf::from("rzr-grandtheftauto4v12059.nfo"),
+    ];
+
+    let resolved = resolve_staged_targets(&staged, game_root);
+    assert_eq!(resolved.entries[0].targets, vec![gtaiv.join("1911.dll")]);
+    assert_eq!(resolved.entries[1].targets, vec![gtaiv.join("GTAIV.exe")]);
+}
+
+#[test]
+fn test_resolve_staged_targets_data_only_crack_prefers_higher_coverage() {
+    let temp_dir = tempfile_tempdir();
+    let game_root = temp_dir.path();
+    fs::write(game_root.join("config.ini"), b"orig").unwrap();
+    fs::write(game_root.join("a.json"), b"orig").unwrap();
+
+    let staged = vec![
+        PathBuf::from("files/config.ini"),
+        PathBuf::from("files/data/a.json"),
+        PathBuf::from("files/data/b.json"),
+    ];
+
+    let resolved = resolve_staged_targets(&staged, game_root);
+    let targets_by_rel: std::collections::HashMap<PathBuf, Vec<PathBuf>> = resolved
+        .entries
+        .into_iter()
+        .map(|entry| (entry.archive_rel, entry.targets))
+        .collect();
+
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/config.ini")],
+        vec![game_root.join("config.ini")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/data/a.json")],
+        vec![game_root.join("data").join("a.json")]
+    );
+    assert_eq!(
+        targets_by_rel[&PathBuf::from("files/data/b.json")],
+        vec![game_root.join("data").join("b.json")]
     );
 }
 
