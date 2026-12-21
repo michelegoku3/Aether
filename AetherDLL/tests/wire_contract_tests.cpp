@@ -356,8 +356,41 @@ void MrcFetchAsyncRoundtrip() {
     ac::mrcfetch::ResetForTest();
 }
 
+std::string BuildMinimalManifest(std::uint32_t depotId, std::uint64_t gid) {
+    auto appendU32Le = [](std::string& out, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i)
+            out.push_back(static_cast<char>((value >> (i * 8)) & 0xFFu));
+    };
+    auto appendVarint = [](std::string& out, std::uint64_t value) {
+        do {
+            unsigned char byte = static_cast<unsigned char>(value & 0x7Fu);
+            value >>= 7;
+            if (value != 0)
+                byte |= 0x80u;
+            out.push_back(static_cast<char>(byte));
+        } while (value != 0);
+    };
+
+    std::string metadata;
+    metadata.push_back(static_cast<char>(0x08u)); // field 1 (depot_id), varint
+    appendVarint(metadata, depotId);
+    metadata.push_back(static_cast<char>(0x10u)); // field 2 (gid_manifest), varint
+    appendVarint(metadata, gid);
+
+    std::string out;
+    appendU32Le(out, 0x71F617D0u); // payload magic
+    appendU32Le(out, 0u);          // empty payload
+    appendU32Le(out, 0x1F4812BEu); // metadata magic
+    appendU32Le(out, static_cast<std::uint32_t>(metadata.size()));
+    out.append(metadata);
+    return out;
+}
+
 void ProactiveManifestWait() {
     Fixture f;
+    ac::manifestfetch::ResetForTest();
+    ac::manifestfetch::SetPublicMirrorFetcherForTest(
+        [](std::uint32_t, std::uint64_t) { return ac::http::Response{false, 404, "not archived"}; });
     constexpr std::uint32_t kAppId = 108600u;
     constexpr std::uint32_t kDepotId = 108600u;
     constexpr std::uint64_t kMissingGid = 777000111222333444ull;
@@ -374,8 +407,8 @@ void ProactiveManifestWait() {
     f.Write(f.depotcache / "108600_777000111222333555.manifest", std::string("\xD0\x17\xF6\x71\x01\x02\x03\x04", 8));
     CHECK(ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kPresentGid, 1000ms));
 
-    // Queued proactive fetch with no Hubcap key fails fast on the worker and
-    // wakes the waiter well before the full timeout.
+    // Queued proactive fetch with mirror miss and no Hubcap key fails fast on
+    // the worker and wakes the waiter well before the full timeout.
     ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kMissingGid);
     const auto t1 = std::chrono::steady_clock::now();
     CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kMissingGid, 2000ms));
@@ -384,6 +417,75 @@ void ProactiveManifestWait() {
     CHECK(elapsedWake < 1000ms);
 
     ac::workers::Shutdown();
+    ac::manifestfetch::ResetForTest();
+}
+
+void ProactiveManifestLuaToolsMirror() {
+    Fixture f;
+    ac::manifestfetch::ResetForTest();
+    ac::g_state.hubcapKeyState.store(0);
+
+    constexpr std::uint32_t kAppId = 108600u;
+    constexpr std::uint32_t kDepotId = 108600u;
+    constexpr std::uint64_t kHitGid = 888000111222333001ull;
+    constexpr std::uint64_t kWrongGid = 888000111222333002ull;
+    constexpr std::uint64_t kMissGid = 888000111222333003ull;
+    constexpr std::uint64_t kBlockedGid = 888000111222333004ull;
+    constexpr std::uint64_t kSkippedGid = 888000111222333005ull;
+
+    static std::atomic<int> s_calls{0};
+    s_calls.store(0);
+
+    // Scenario A: 200 valid manifest -> installed into depotcache, no Hubcap key needed.
+    ac::manifestfetch::SetPublicMirrorFetcherForTest([](std::uint32_t depotId, std::uint64_t gid) {
+        s_calls.fetch_add(1);
+        return ac::http::Response{false, 200, BuildMinimalManifest(depotId, gid)};
+    });
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kHitGid);
+    CHECK(ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kHitGid, 2000ms));
+    CHECK(ac::manifestfetch::HasLocalManifest(kHitGid, kDepotId));
+    CHECK(fs::exists(f.depotcache / "108600_888000111222333001.manifest"));
+    CHECK(s_calls.load() == 1);
+
+    // Scenario B: 200 identity mismatch -> rejected, not installed.
+    ac::manifestfetch::SetPublicMirrorFetcherForTest([](std::uint32_t depotId, std::uint64_t) {
+        s_calls.fetch_add(1);
+        return ac::http::Response{false, 200, BuildMinimalManifest(depotId, kHitGid)};
+    });
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kWrongGid);
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kWrongGid, 2000ms));
+    CHECK(!ac::manifestfetch::HasLocalManifest(kWrongGid, kDepotId));
+
+    // Scenario C: 404 healthy miss -> does NOT trip mirror cooldown.
+    ac::manifestfetch::SetPublicMirrorFetcherForTest([](std::uint32_t, std::uint64_t) {
+        s_calls.fetch_add(1);
+        return ac::http::Response{false, 404, "not archived"};
+    });
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kMissGid);
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kMissGid, 2000ms));
+    CHECK(ac::manifestfetch::IsRemoteFallbackAvailable());
+
+    // Scenario D: 403 trips cooldown -> skipped on next GID, fallback unavailable without Hubcap key.
+    ac::manifestfetch::SetPublicMirrorFetcherForTest([](std::uint32_t, std::uint64_t) {
+        s_calls.fetch_add(1);
+        return ac::http::Response{false, 403, "Forbidden"};
+    });
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kBlockedGid);
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kBlockedGid, 2000ms));
+    CHECK(!ac::manifestfetch::IsRemoteFallbackAvailable());
+
+    const int callsBeforeSkip = s_calls.load();
+    ac::manifestfetch::EnsureManifestAvailable(kAppId, kDepotId, kSkippedGid);
+    CHECK(!ac::manifestfetch::WaitForProactiveManifest(kAppId, kDepotId, kSkippedGid, 2000ms));
+    CHECK(s_calls.load() == callsBeforeSkip);
+
+    // Active Hubcap key restores fallback availability even while mirror is cooling down.
+    ac::g_state.hubcapKeyState.store(1); // hubcapkey::State::Active
+    CHECK(ac::manifestfetch::IsRemoteFallbackAvailable());
+
+    ac::workers::Shutdown();
+    ac::manifestfetch::ResetForTest();
+    ac::g_state.hubcapKeyState.store(0);
 }
 
 void MrcFetchEscalatesBeforeWakeupAndCircuit() {
@@ -935,6 +1037,7 @@ int main(int argc, char** argv) {
         {"mrc_cache_circuit_breaker", MrcCacheCircuitBreaker},
         {"mrc_fetch_async_roundtrip", MrcFetchAsyncRoundtrip},
         {"proactive_manifest_wait", ProactiveManifestWait},
+        {"proactive_manifest_luatools_mirror", ProactiveManifestLuaToolsMirror},
         {"mrc_fetch_escalates_before_wakeup_and_circuit", MrcFetchEscalatesBeforeWakeupAndCircuit},
         {"uninstall_cleanup_roundtrip", UninstallCleanupRoundtrip},
     };

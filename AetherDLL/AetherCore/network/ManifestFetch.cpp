@@ -4,6 +4,7 @@
 #include "network/ManifestIdentity.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -29,6 +30,7 @@
 #include "network/HubcapQuota.h"
 #include "network/ManifestIndex.h"
 #include "network/RuntimeHttp.h"
+#include "security/HubcapKeyCheck.h"
 #include "security/ProviderCredentials.h"
 #include "utils/JsonStringField.h"
 #include "utils/WinFile.h"
@@ -193,6 +195,167 @@ bool HubcapGenerationAllowed(const std::string& apiKey) {
     return true;
 }
 
+constexpr const char* kLuaToolsPublicMirrorBaseUrl = "https://manifest.luastools.xyz/m/";
+constexpr std::wstring_view kLuaToolsPublicMirrorUserAgent = L"OpenSteamTool/1.0";
+constexpr int kLuaToolsPublicMirrorTimeoutSec = 5;
+constexpr int kMirrorTransientFailureThreshold = 3;
+constexpr auto kMirrorTransientCooldown = std::chrono::seconds(60);
+constexpr auto kMirrorBlockedCooldown = std::chrono::seconds(120);
+
+std::mutex s_mirrorMutex;
+int s_mirrorConsecutiveFailures = 0;
+std::chrono::steady_clock::time_point s_mirrorCooldownUntil{};
+
+http::Response DefaultFetchFromLuaToolsPublicMirror(std::uint32_t depotId, std::uint64_t gid) {
+    const std::string url =
+        std::string(kLuaToolsPublicMirrorBaseUrl) + std::to_string(depotId) + "/" + std::to_string(gid);
+    return http::GetUncheckedWithHeaders(url, kLuaToolsPublicMirrorTimeoutSec, {}, kLuaToolsPublicMirrorUserAgent);
+}
+
+std::atomic<PublicMirrorFetchFn> s_publicMirrorFetcher{&DefaultFetchFromLuaToolsPublicMirror};
+
+bool ValidateAndInstallManifestBytes(std::string_view body, std::uint64_t gid, std::uint32_t depotId,
+                                     const char* sourceLabel) {
+    if (body.empty())
+        return false;
+    if (!manifestidentity::ManifestIdentityMatches(body, depotId, gid)) {
+        AC_LOG_WARN(kModule, "Manifest identity mismatch from %s for depot=%u gid=%llu.", sourceLabel, depotId,
+                    static_cast<unsigned long long>(gid));
+        return false;
+    }
+
+    // Native paths throughout (UTF-8 in, *W at the boundary); the commit reuses
+    // the shared atomic replace helper with a process-unique staging name
+    // (never a fixed ".aether-tmp").
+    namespace fs = std::filesystem;
+    const std::string filename = std::to_string(depotId) + "_" + std::to_string(gid) + ".manifest";
+    const fs::path destination = winfile::ToPath(g_state.steamInstallPath) / "depotcache" / filename;
+    const std::string temporary = backup::io::UniqueStagingPath(destination.string());
+    std::error_code dirEc;
+    if (!fs::create_directories(destination.parent_path(), dirEc) && dirEc) {
+        AC_LOG_WARN(kModule, "Could not create Steam depotcache for %s manifest.", sourceLabel);
+        return false;
+    }
+    std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
+    output.write(body.data(), static_cast<std::streamsize>(body.size()));
+    output.close();
+    if (!output || !backup::io::AtomicReplace(temporary, destination.string())) {
+        winfile::Delete(temporary);
+        AC_LOG_WARN(kModule, "Could not atomically install %s manifest depot=%u gid=%llu.", sourceLabel, depotId,
+                    static_cast<unsigned long long>(gid));
+        return false;
+    }
+    std::error_code sizeEc;
+    const auto installedSize = fs::file_size(destination, sizeEc);
+    if (sizeEc || installedSize != body.size()) {
+        AC_LOG_WARN(kModule, "Manifest post-install verification failed for %s.", sourceLabel);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_localManifestMutex);
+        s_localManifestCache.erase(filename);
+    }
+    AC_LOG_INFO(kModule, "Manifest installed via %s: depot=%u gid=%llu bytes=%llu.", sourceLabel, depotId,
+                static_cast<unsigned long long>(gid), static_cast<unsigned long long>(body.size()));
+    // Immediately archive the acquired manifest into the AetherData backups of
+    // referencing apps: deterministically, even with AetherDesk closed (the
+    // startup backup would only run at the next Steam launch). Best-effort.
+    ac::hooks::ManifestRestore::BackupManifestAfterGeneration(depotId, gid);
+    return true;
+}
+
+bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(s_mirrorMutex);
+        if (now < s_mirrorCooldownUntil) {
+            const auto remainingSec =
+                std::chrono::duration_cast<std::chrono::seconds>(s_mirrorCooldownUntil - now).count();
+            AC_LOG_DEBUG(kModule,
+                         "LuaTools public mirror in cooldown (%lld s remaining); skipping for depot=%u gid=%llu.",
+                         static_cast<long long>(remainingSec), depotId, static_cast<unsigned long long>(gid));
+            return false;
+        }
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    const PublicMirrorFetchFn fetcher = s_publicMirrorFetcher.load();
+    const http::Response response = fetcher ? fetcher(depotId, gid) : http::Response{};
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+
+    if (response.networkError) {
+        bool openedCooldown = false;
+        {
+            std::lock_guard<std::mutex> lock(s_mirrorMutex);
+            s_mirrorConsecutiveFailures += 1;
+            if (s_mirrorConsecutiveFailures >= kMirrorTransientFailureThreshold) {
+                s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorTransientCooldown;
+                s_mirrorConsecutiveFailures = 0;
+                openedCooldown = true;
+            }
+        }
+        AC_LOG_WARN(kModule, "LuaTools public mirror network error for depot=%u gid=%llu elapsed_ms=%lld%s.", depotId,
+                    static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs),
+                    openedCooldown ? " (cooldown opened 60s)" : "");
+        return false;
+    }
+
+    if (response.status == 404) {
+        {
+            std::lock_guard<std::mutex> lock(s_mirrorMutex);
+            s_mirrorConsecutiveFailures = 0;
+        }
+        AC_LOG_INFO(kModule,
+                    "LuaTools public mirror miss (HTTP 404) for depot=%u gid=%llu elapsed_ms=%lld; "
+                    "falling back to Hubcap.",
+                    depotId, static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs));
+        return false;
+    }
+
+    if (response.status == 403 || response.status == 429) {
+        {
+            std::lock_guard<std::mutex> lock(s_mirrorMutex);
+            s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorBlockedCooldown;
+            s_mirrorConsecutiveFailures = 0;
+        }
+        AC_LOG_WARN(kModule,
+                    "LuaTools public mirror returned HTTP=%d for depot=%u gid=%llu elapsed_ms=%lld; "
+                    "cooldown opened for 120s.",
+                    response.status, depotId, static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs));
+        return false;
+    }
+
+    if (response.status == 200 && !response.body.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(s_mirrorMutex);
+            s_mirrorConsecutiveFailures = 0;
+        }
+        const bool installed = ValidateAndInstallManifestBytes(response.body, gid, depotId, "luatools_public_mirror");
+        if (installed) {
+            AC_LOG_INFO(kModule, "LuaTools public mirror hit: depot=%u gid=%llu elapsed_ms=%lld bytes=%llu.", depotId,
+                        static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs),
+                        static_cast<unsigned long long>(response.body.size()));
+        }
+        return installed;
+    }
+
+    bool openedCooldown = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mirrorMutex);
+        s_mirrorConsecutiveFailures += 1;
+        if (s_mirrorConsecutiveFailures >= kMirrorTransientFailureThreshold) {
+            s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorTransientCooldown;
+            s_mirrorConsecutiveFailures = 0;
+            openedCooldown = true;
+        }
+    }
+    AC_LOG_WARN(kModule, "LuaTools public mirror returned HTTP=%d (len=%zu) for depot=%u gid=%llu elapsed_ms=%lld%s.",
+                response.status, response.body.size(), depotId, static_cast<unsigned long long>(gid),
+                static_cast<long long>(elapsedMs), openedCooldown ? " (cooldown opened 60s)" : "");
+    return false;
+}
+
 // Performs the authenticated generation request and atomically installs the
 // verified manifest into depotcache. Runs on the background worker only (never
 // on the wire thread) with a dedicated, short per-attempt budget — observed
@@ -210,47 +373,7 @@ bool FetchAndInstallManifest(const std::string& url, const std::vector<std::stri
             AC_LOG_WARN(kModule, "Hubcap manifest request failed for depot=%u gid=%llu (network).", depotId,
                         static_cast<unsigned long long>(gid));
         } else if (response.status == 200 && !response.body.empty()) {
-            if (!manifestidentity::ManifestIdentityMatches(response.body, depotId, gid)) {
-                AC_LOG_WARN(kModule, "Hubcap manifest identity mismatch for depot=%u gid=%llu.", depotId,
-                            static_cast<unsigned long long>(gid));
-                return false;
-            }
-
-            // Native paths throughout (UTF-8 in, *W at the boundary); the
-            // commit reuses the shared atomic replace helper with a
-            // process-unique staging name (never a fixed ".aether-tmp").
-            namespace fs = std::filesystem;
-            const fs::path destination = winfile::ToPath(g_state.steamInstallPath) / "depotcache" /
-                                         (std::to_string(depotId) + "_" + std::to_string(gid) + ".manifest");
-            const std::string temporary = backup::io::UniqueStagingPath(destination.string());
-            std::error_code dirEc;
-            if (!fs::create_directories(destination.parent_path(), dirEc) && dirEc) {
-                AC_LOG_WARN(kModule, "Could not create Steam depotcache for Hubcap manifest.");
-                return false;
-            }
-            std::ofstream output(winfile::ToPath(temporary), std::ios::binary | std::ios::trunc);
-            output.write(response.body.data(), static_cast<std::streamsize>(response.body.size()));
-            output.close();
-            if (!output || !backup::io::AtomicReplace(temporary, destination.string())) {
-                winfile::Delete(temporary);
-                AC_LOG_WARN(kModule, "Could not atomically install Hubcap manifest depot=%u gid=%llu.", depotId,
-                            static_cast<unsigned long long>(gid));
-                return false;
-            }
-            std::error_code sizeEc;
-            const auto installedSize = fs::file_size(destination, sizeEc);
-            if (sizeEc || installedSize != response.body.size()) {
-                AC_LOG_WARN(kModule, "Hubcap manifest post-install verification failed.");
-                return false;
-            }
-            AC_LOG_INFO(kModule, "Hubcap manifest installed depot=%u gid=%llu bytes=%llu.", depotId,
-                        static_cast<unsigned long long>(gid), static_cast<unsigned long long>(response.body.size()));
-            // Immediately archive the generated manifest into the AetherData
-            // backups of referencing apps: deterministically, even with
-            // AetherDesk closed (the startup backup would only run at the next
-            // Steam launch). Best-effort by contract.
-            ac::hooks::ManifestRestore::BackupManifestAfterGeneration(depotId, gid);
-            return true;
+            return ValidateAndInstallManifestBytes(response.body, gid, depotId, "hubcap");
         } else if (!response.networkError) {
             AC_LOG_WARN(kModule, "Hubcap manifest request HTTP=%d for depot=%u gid=%llu.", response.status, depotId,
                         static_cast<unsigned long long>(gid));
@@ -409,9 +532,15 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
                              static_cast<unsigned long long>(key.gid));
                 continue;
             }
-            if (InstallHubcapManifest(key.gid, key.depotId)) {
-                AC_LOG_INFO(kModule, "sm=proactive_manifest event=ready depot=%u gid=%llu", key.depotId,
-                            static_cast<unsigned long long>(key.gid));
+            const char* installedBy = nullptr;
+            if (InstallLuaToolsPublicManifest(key.gid, key.depotId)) {
+                installedBy = "luatools_public_mirror";
+            } else if (InstallHubcapManifest(key.gid, key.depotId)) {
+                installedBy = "hubcap";
+            }
+            if (installedBy != nullptr) {
+                AC_LOG_INFO(kModule, "sm=proactive_manifest event=ready source=%s depot=%u gid=%llu", installedBy,
+                            key.depotId, static_cast<unsigned long long>(key.gid));
                 {
                     std::lock_guard<std::mutex> lock(g_proactiveMutex);
                     g_proactiveStates.erase(key);
@@ -527,6 +656,41 @@ bool WaitForProactiveManifest(std::uint32_t appId, std::uint32_t depotId, std::u
                      static_cast<unsigned long long>(manifestGid), ready ? 1 : 0, static_cast<long long>(waitedMs));
     }
     return ready;
+}
+
+bool IsRemoteFallbackAvailable() {
+    bool mirrorReady = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mirrorMutex);
+        mirrorReady = std::chrono::steady_clock::now() >= s_mirrorCooldownUntil;
+    }
+    if (mirrorReady)
+        return true;
+    return g_state.hubcapKeyState.load() == static_cast<int>(ac::hubcapkey::State::Active);
+}
+
+void SetPublicMirrorFetcherForTest(PublicMirrorFetchFn fn) {
+    s_publicMirrorFetcher.store(fn ? fn : &DefaultFetchFromLuaToolsPublicMirror);
+}
+
+void ResetForTest() {
+    s_publicMirrorFetcher.store(&DefaultFetchFromLuaToolsPublicMirror);
+    {
+        std::lock_guard<std::mutex> lock(s_mirrorMutex);
+        s_mirrorConsecutiveFailures = 0;
+        s_mirrorCooldownUntil = {};
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_localManifestMutex);
+        s_localManifestCache.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_proactiveMutex);
+        g_proactiveQueue.clear();
+        g_proactiveStates.clear();
+        g_proactiveWorkerStarted = false;
+    }
+    g_proactiveDoneCv.notify_all();
 }
 
 } // namespace ac::manifestfetch
