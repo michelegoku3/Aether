@@ -456,6 +456,43 @@ pub fn shutdown_steam_for_restart(steam_dir: &Path) -> ShutdownOutcome {
     }
 }
 
+/// Waits for the Steam process family to stay absent after `-forcesteamupdate`
+/// exits, falling back to a full shutdown if a child or relaunched process
+/// lingers. Refuses to continue when processes survive the shutdown budget so
+/// callers never mutate `steam.cfg` or inspect files while Steam is active.
+pub fn settle_steam_after_bootstrapper(steam_dir: &Path) -> Result<ShutdownOutcome, String> {
+    let started = Instant::now();
+    if wait_steam_family_gone() {
+        crate::desk_log_info!(
+            "lifecycle",
+            "settle_steam_after_bootstrapper: Steam family already gone ({} ms)",
+            started.elapsed().as_millis()
+        );
+        return Ok(ShutdownOutcome::NotRunning);
+    }
+
+    crate::desk_log_warn!(
+        "lifecycle",
+        "settle_steam_after_bootstrapper: Steam family still active after {} ms; shutting down",
+        started.elapsed().as_millis()
+    );
+    let outcome = shutdown_steam_for_restart(steam_dir);
+    crate::desk_log_info!(
+        "lifecycle",
+        "settle_steam_after_bootstrapper: outcome={:?} ({} ms)",
+        outcome,
+        started.elapsed().as_millis()
+    );
+    if outcome == ShutdownOutcome::TimedOut {
+        Err(
+            "Steam processes did not exit after the client sync; aborting before modifying steam.cfg."
+                .to_string(),
+        )
+    } else {
+        Ok(outcome)
+    }
+}
+
 /// Kill every process of the Steam family (client + web helpers). Returns true
 /// when at least one was signalled.
 ///

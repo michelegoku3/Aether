@@ -934,6 +934,121 @@ pub fn cleanup_stale_steam_old_backups(steam_dir: &Path) -> OldBackupCleanupRepo
     report
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostSyncDecision {
+    CommitAndFreeze,
+    AbortRestoreSteamCfg { reason: String },
+    AbortLeaveUnlocked { reason: String },
+}
+
+/// Explicit state machine deciding whether to freeze `steam.cfg`, restore the
+/// previous `steam.cfg`, or leave updates unlocked so Steam can self-repair.
+/// Missing or empty core binaries take priority over the manifest build ID
+/// because freezing `steam.cfg` over a broken install disables Steam's own
+/// verifier on subsequent launches.
+pub fn decide_post_sync_action(
+    expected_build: u64,
+    detected_build: Option<u64>,
+    integrity: &SteamInstallIntegrity,
+    bootstrap_report: &BootstrapLogReport,
+) -> PostSyncDecision {
+    if !integrity.is_ok() {
+        let missing = integrity.missing_or_empty.join(", ");
+        let detail = bootstrap_report
+            .commit_failed_detail
+            .as_deref()
+            .map(|line| format!(" Bootstrapper detail: {line}."))
+            .unwrap_or_default();
+        return PostSyncDecision::AbortLeaveUnlocked {
+            reason: format!(
+                "Steam sync left core files missing or empty ({missing}).{detail} steam.cfg was left unlocked so Steam can self-repair on the next launch. If it fails again, run steam.exe as Administrator or delete the Steam 'package' folder."
+            ),
+        };
+    }
+
+    if bootstrap_report.commit_failed {
+        let detail = bootstrap_report
+            .commit_failed_detail
+            .as_deref()
+            .unwrap_or("Failed to apply update, reverting");
+        return PostSyncDecision::AbortRestoreSteamCfg {
+            reason: format!(
+                "Steam bootstrapper failed to commit the update ({detail}). Try running as Administrator, check antivirus exclusions for the Steam folder, or delete the Steam 'package' folder and retry."
+            ),
+        };
+    }
+
+    if detected_build != Some(expected_build) {
+        let note = if bootstrap_report.non_atomic_fallback {
+            " (Steam fell back to non-atomic replacement.)"
+        } else {
+            ""
+        };
+        return PostSyncDecision::AbortRestoreSteamCfg {
+            reason: format!(
+                "Steam downgrade did not land on build {expected_build} (detected: {:?}).{note} Check the Logs tab for details.",
+                detected_build
+            ),
+        };
+    }
+
+    PostSyncDecision::CommitAndFreeze
+}
+
+fn log_old_backup_cleanup(phase: &str, report: &OldBackupCleanupReport) {
+    if !report.removed.is_empty() {
+        crate::desk_log_info!(
+            "steam_downgrade",
+            "{phase}: removed {} stale Steam *.old backup(s): {}",
+            report.removed.len(),
+            report.removed.join(", ")
+        );
+    }
+    if !report.failed.is_empty() {
+        let summary = report
+            .failed
+            .iter()
+            .map(|(name, err)| format!("{name} ({err})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "{phase}: could not remove {} stale Steam *.old backup(s): {}",
+            report.failed.len(),
+            summary
+        );
+    }
+}
+
+fn restore_cfg_if_intact(steam_dir: &Path, backup: &DowngradeBackup, context: &str) {
+    let integrity = verify_installed_steam_files(steam_dir);
+    if integrity.is_ok() {
+        match restore_steam_cfg_if_present(steam_dir, backup) {
+            Ok(()) => {
+                if backup.had_steam_cfg {
+                    crate::desk_log_info!(
+                        "steam_downgrade",
+                        "{context}: core files intact; restored previous steam.cfg"
+                    );
+                }
+            }
+            Err(err) => {
+                crate::desk_log_warn!(
+                    "steam_downgrade",
+                    "{context}: failed to restore previous steam.cfg: {err}"
+                );
+            }
+        }
+    } else {
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "{context}: core files incomplete ({}); leaving steam.cfg unlocked so Steam can self-repair",
+            integrity.missing_or_empty.join(", ")
+        );
+        let _ = SteamUpdateGuard::new(steam_dir).unblock_updates();
+    }
+}
+
 /// Runs the end-to-end native Steam client update/downgrade to the approved
 /// Stable build published in `MigoReleases/state/steam_update.json`.
 pub async fn run_steam_downgrade<F>(
@@ -953,11 +1068,12 @@ where
 
     crate::desk_log_info!(
         "steam_downgrade",
-        "Starting pinned Steam client sync (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={})",
+        "Starting pinned Steam client sync (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={}, elevated={})",
         steam_dir.display(),
         initial_channel,
         initial_build,
-        allow_steam_kill
+        allow_steam_kill,
+        crate::core::elevation::is_elevated()
     );
 
     require_stable_channel(initial_channel)?;
@@ -1063,6 +1179,9 @@ where
     .map_err(|e| format!("Steam shutdown task failed: {e}"))??;
     crate::core::steam_monitor::mark(false);
 
+    let pre_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
+    log_old_backup_cleanup("Pre-sync cleanup", &pre_cleanup);
+
     let stamp = utc_backup_stamp();
     let backup = backup_steam_config(&steam_dir, &work_dir, &stamp)?;
     crate::desk_log_info!(
@@ -1097,6 +1216,13 @@ where
         target_build,
     });
 
+    let bootstrap_log_offset = snapshot_bootstrap_log_offset(&steam_dir);
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Captured bootstrap_log.txt baseline offset={} bytes before launching bootstrapper",
+        bootstrap_log_offset
+    );
+
     let run_dir = steam_dir.clone();
     let bootstrapper_result =
         tokio::task::spawn_blocking(move || run_bootstrapper_blocking(&run_dir, port))
@@ -1108,7 +1234,7 @@ where
 
     if let Err(err) = bootstrapper_result {
         crate::desk_log_error!("steam_downgrade", "Bootstrapper failed: {}", err);
-        let _ = restore_steam_cfg_if_present(&steam_dir, &backup);
+        restore_cfg_if_intact(&steam_dir, &backup, "Bootstrapper error");
         return Err(err);
     }
 
@@ -1119,13 +1245,61 @@ where
         target_build,
     });
 
-    // Ensure no lingering bootstrapper/helper process holds Steam files before
-    // verifying and writing `steam.cfg`.
+    // Wait for any relaunched bootstrapper/helper process to exit cleanly
+    // before reading logs, checking files, or modifying `steam.cfg`.
     let settle_dir = steam_dir.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        crate::core::steam_process::shutdown_steam_for_restart(&settle_dir)
+    let settle_result = tokio::task::spawn_blocking(move || {
+        crate::core::steam_process::settle_steam_after_bootstrapper(&settle_dir)
     })
-    .await;
+    .await
+    .map_err(|e| format!("Steam settle task failed: {e}"))
+    .and_then(|inner| inner);
+    if let Err(err) = settle_result {
+        crate::desk_log_error!(
+            "steam_downgrade",
+            "Post-bootstrapper settle failed: {}",
+            err
+        );
+        restore_cfg_if_intact(&steam_dir, &backup, "Post-bootstrapper settle error");
+        return Err(err);
+    }
+
+    let bootstrap_delta = read_bootstrap_log_delta(
+        &steam_dir,
+        bootstrap_log_offset,
+        BOOTSTRAP_LOG_MAX_DELTA_BYTES,
+    );
+    let bootstrap_report = analyze_bootstrap_log_delta(&bootstrap_delta);
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "bootstrap_log delta summary: bytes={}, non_atomic_fallback={}, update_complete={}, commit_failed={}, commit_failed_detail={:?}, verify_mismatch={:?}, cleanup_warnings={}",
+        bootstrap_delta.len(),
+        bootstrap_report.non_atomic_fallback,
+        bootstrap_report.update_complete,
+        bootstrap_report.commit_failed,
+        bootstrap_report.commit_failed_detail,
+        bootstrap_report.verify_mismatch,
+        bootstrap_report.cleanup_warnings.len()
+    );
+    for warning in &bootstrap_report.cleanup_warnings {
+        crate::desk_log_warn!(
+            "steam_downgrade",
+            "bootstrap_log cleanup warning: {}",
+            warning
+        );
+    }
+
+    let post_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
+    log_old_backup_cleanup("Post-sync cleanup", &post_cleanup);
+
+    let integrity = verify_installed_steam_files(&steam_dir);
+    crate::desk_log_info!(
+        "steam_downgrade",
+        "Post-sync core file check: checked={}, ok={}, missing_or_empty={:?}",
+        REQUIRED_STEAM_CORE_FILES.len(),
+        integrity.is_ok(),
+        integrity.missing_or_empty
+    );
 
     let resulting_build = detect_local_steam_build(&steam_dir);
     crate::desk_log_info!(
@@ -1135,12 +1309,50 @@ where
         resulting_build
     );
 
-    if resulting_build != Some(target_build) {
-        let _ = restore_steam_cfg_if_present(&steam_dir, &backup);
-        return Err(format!(
-            "Steam downgrade did not land on build {target_build} (detected: {:?}). Check the Logs tab for details.",
-            resulting_build
-        ));
+    match decide_post_sync_action(target_build, resulting_build, &integrity, &bootstrap_report) {
+        PostSyncDecision::CommitAndFreeze => {
+            crate::desk_log_info!(
+                "steam_downgrade",
+                "Post-sync decision: CommitAndFreeze (build={}, core_files=ok)",
+                target_build
+            );
+        }
+        PostSyncDecision::AbortRestoreSteamCfg { reason } => {
+            crate::desk_log_error!(
+                "steam_downgrade",
+                "Post-sync decision: AbortRestoreSteamCfg ({})",
+                reason
+            );
+            if let Err(err) = restore_steam_cfg_if_present(&steam_dir, &backup) {
+                crate::desk_log_warn!(
+                    "steam_downgrade",
+                    "Failed to restore previous steam.cfg: {}",
+                    err
+                );
+            } else if backup.had_steam_cfg {
+                crate::desk_log_info!("steam_downgrade", "Restored previous steam.cfg");
+            }
+            return Err(reason);
+        }
+        PostSyncDecision::AbortLeaveUnlocked { reason } => {
+            crate::desk_log_error!(
+                "steam_downgrade",
+                "Post-sync decision: AbortLeaveUnlocked ({})",
+                reason
+            );
+            match SteamUpdateGuard::new(&steam_dir).unblock_updates() {
+                Ok(()) => crate::desk_log_warn!(
+                    "steam_downgrade",
+                    "Intentionally left steam.cfg unlocked (not restored) so Steam can self-repair on next launch"
+                ),
+                Err(err) => crate::desk_log_warn!(
+                    "steam_downgrade",
+                    "Could not remove steam.cfg while leaving Steam unlocked: {}",
+                    err
+                ),
+            }
+            return Err(reason);
+        }
     }
 
     SteamUpdateGuard::new(&steam_dir).block_updates()?;
@@ -1456,6 +1668,103 @@ mod tests {
         assert!(dir.path().join("orphan.old").is_file());
         assert!(dir.path().join("mismatch.old").is_file());
         assert!(dir.path().join("steamapps").join("nested.old").is_file());
+    }
+
+    #[test]
+    fn decide_post_sync_action_commits_when_build_integrity_and_log_are_clean() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: Vec::new(),
+        };
+        let report = BootstrapLogReport {
+            update_complete: true,
+            ..BootstrapLogReport::default()
+        };
+
+        assert_eq!(
+            decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report),
+            PostSyncDecision::CommitAndFreeze
+        );
+    }
+
+    #[test]
+    fn decide_post_sync_action_leaves_unlocked_when_core_files_missing_even_if_build_matches() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: vec!["steamui.dll".to_string(), "bin/x86launcher.exe".to_string()],
+        };
+        let report = BootstrapLogReport {
+            non_atomic_fallback: true,
+            commit_failed: true,
+            commit_failed_detail: Some(
+                "BCommitUpdatedFiles: failed to process ./graphics".to_string(),
+            ),
+            ..BootstrapLogReport::default()
+        };
+
+        match decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report) {
+            PostSyncDecision::AbortLeaveUnlocked { reason } => {
+                assert!(reason.contains("steamui.dll"));
+                assert!(reason.contains("bin/x86launcher.exe"));
+                assert!(reason.contains("BCommitUpdatedFiles: failed to process ./graphics"));
+                assert!(reason.contains("steam.cfg"));
+            }
+            other => panic!("expected AbortLeaveUnlocked, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decide_post_sync_action_restores_cfg_when_bootstrapper_reverted_even_if_build_matches() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: Vec::new(),
+        };
+        let report = BootstrapLogReport {
+            non_atomic_fallback: true,
+            commit_failed: true,
+            commit_failed_detail: Some(
+                "BCommitUpdatedFiles: failed to process ./graphics".to_string(),
+            ),
+            ..BootstrapLogReport::default()
+        };
+
+        match decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report) {
+            PostSyncDecision::AbortRestoreSteamCfg { reason } => {
+                assert!(reason.contains("BCommitUpdatedFiles: failed to process ./graphics"));
+            }
+            other => panic!("expected AbortRestoreSteamCfg, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decide_post_sync_action_restores_cfg_on_build_mismatch_when_files_intact() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: Vec::new(),
+        };
+        let report = BootstrapLogReport {
+            non_atomic_fallback: true,
+            ..BootstrapLogReport::default()
+        };
+
+        match decide_post_sync_action(1797451042, Some(1782866176), &integrity, &report) {
+            PostSyncDecision::AbortRestoreSteamCfg { reason } => {
+                assert!(reason.contains("1797451042"));
+                assert!(reason.contains("non-atomic"));
+            }
+            other => panic!("expected AbortRestoreSteamCfg, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decide_post_sync_action_leaves_unlocked_on_build_mismatch_when_files_broken() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: vec!["bin/x86launcher.exe".to_string()],
+        };
+        let report = BootstrapLogReport::default();
+
+        match decide_post_sync_action(1797451042, Some(1782866176), &integrity, &report) {
+            PostSyncDecision::AbortLeaveUnlocked { reason } => {
+                assert!(reason.contains("bin/x86launcher.exe"));
+            }
+            other => panic!("expected AbortLeaveUnlocked, got {other:?}"),
+        }
     }
 
     #[tokio::test]
