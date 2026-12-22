@@ -84,6 +84,47 @@ pub struct ParsedManifest {
     pub packages: Vec<ManifestPackage>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamSyncDirection {
+    Update,
+    Downgrade,
+    Sync,
+}
+
+impl SteamSyncDirection {
+    pub fn from_builds(local: Option<u64>, target: u64) -> Self {
+        match local {
+            Some(b) if b < target => Self::Update,
+            Some(b) if b > target => Self::Downgrade,
+            _ => Self::Sync,
+        }
+    }
+
+    pub const fn log_category(self) -> &'static str {
+        match self {
+            Self::Update => "steam_update",
+            Self::Downgrade => "steam_downgrade",
+            Self::Sync => "steam_sync",
+        }
+    }
+
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Update => "update",
+            Self::Downgrade => "downgrade",
+            Self::Sync => "sync",
+        }
+    }
+
+    pub const fn past_tense(self) -> &'static str {
+        match self {
+            Self::Update => "updated",
+            Self::Downgrade => "downgraded",
+            Self::Sync => "synced",
+        }
+    }
+}
+
 static DOWNGRADE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 /// Process-wide mutual exclusion guard preventing concurrent downgrade runs.
@@ -312,10 +353,11 @@ impl LocalPackageServer {
     pub async fn start(
         manifest_path: PathBuf,
         allowed_files: HashMap<String, PathBuf>,
+        log_cat: &'static str,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .map_err(|e| format!("Failed to bind local downgrade HTTP server: {e}"))?;
+            .map_err(|e| format!("Failed to bind local Steam sync HTTP server: {e}"))?;
         let port = listener
             .local_addr()
             .map_err(|e| format!("Failed to read local server port: {e}"))?
@@ -326,7 +368,7 @@ impl LocalPackageServer {
         let allowed = Arc::new(allowed_files);
 
         crate::desk_log_info!(
-            "steam_downgrade",
+            log_cat,
             "Local package server listening on http://127.0.0.1:{} ({} verified packages)",
             port,
             allowed.len()
@@ -336,7 +378,7 @@ impl LocalPackageServer {
             loop {
                 tokio::select! {
                     _ = &mut shutdown_rx => {
-                        crate::desk_log_info!("steam_downgrade", "Local package server shutting down (port {})", port);
+                        crate::desk_log_info!(log_cat, "Local package server shutting down (port {})", port);
                         break;
                     }
                     accepted = listener.accept() => {
@@ -345,13 +387,13 @@ impl LocalPackageServer {
                                 let manifest = Arc::clone(&manifest);
                                 let allowed = Arc::clone(&allowed);
                                 tokio::spawn(async move {
-                                    if let Err(err) = handle_http_connection(stream, &manifest, &allowed).await {
-                                        crate::desk_log_warn!("steam_downgrade", "Local server connection error: {}", err);
+                                    if let Err(err) = handle_http_connection(stream, &manifest, &allowed, log_cat).await {
+                                        crate::desk_log_warn!(log_cat, "Local server connection error: {}", err);
                                     }
                                 });
                             }
                             Err(err) => {
-                                crate::desk_log_warn!("steam_downgrade", "Local server accept error: {}", err);
+                                crate::desk_log_warn!(log_cat, "Local server accept error: {}", err);
                                 break;
                             }
                         }
@@ -389,6 +431,7 @@ async fn handle_http_connection(
     mut stream: TcpStream,
     manifest_path: &Path,
     allowed_files: &HashMap<String, PathBuf>,
+    log_cat: &'static str,
 ) -> Result<(), String> {
     let mut header_buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -434,7 +477,7 @@ async fn handle_http_connection(
 
     let Some(file_path) = resolved else {
         crate::desk_log_warn!(
-            "steam_downgrade",
+            log_cat,
             "Local server: {} {} -> 404 Not Found",
             method,
             raw_target
@@ -469,7 +512,7 @@ async fn handle_http_connection(
 
     let _ = stream.shutdown().await;
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Local server: {} {} -> 200 OK ({} bytes)",
         method,
         requested_name,
@@ -506,6 +549,7 @@ async fn download_single_package(
     client: reqwest::Client,
     work_dir: PathBuf,
     pkg: ManifestPackage,
+    log_cat: &'static str,
 ) -> Result<(String, PathBuf), String> {
     let dest = work_dir.join(&pkg.name);
     if dest.is_file() {
@@ -515,14 +559,14 @@ async fn download_single_package(
             .map_err(|e| format!("SHA-256 task failed: {e}"))??;
         if existing_hash == pkg.sha256 {
             crate::desk_log_info!(
-                "steam_downgrade",
+                log_cat,
                 "Package cache hit (SHA-256 verified): {}",
                 pkg.name
             );
             return Ok((pkg.name, dest));
         }
         crate::desk_log_warn!(
-            "steam_downgrade",
+            log_cat,
             "Cached package '{}' failed SHA-256 check; re-downloading",
             pkg.name
         );
@@ -530,7 +574,7 @@ async fn download_single_package(
     }
 
     let url = format!("{}{}", VALVE_CDN_BASE, pkg.name);
-    crate::desk_log_info!("steam_downgrade", "Downloading package: {}", pkg.name);
+    crate::desk_log_info!(log_cat, "Downloading package: {}", pkg.name);
 
     let mut response = client
         .get(&url)
@@ -582,7 +626,7 @@ async fn download_single_package(
         .map_err(|e| format!("Failed finalizing package '{}': {e}", pkg.name))?;
 
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Verified package '{}' ({} bytes, SHA-256 OK)",
         pkg.name,
         total_bytes
@@ -595,6 +639,7 @@ async fn download_and_verify_packages<F>(
     packages: Vec<ManifestPackage>,
     target_build: u64,
     on_progress: Arc<F>,
+    log_cat: &'static str,
 ) -> Result<HashMap<String, PathBuf>, String>
 where
     F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
@@ -625,7 +670,7 @@ where
                 .acquire_owned()
                 .await
                 .map_err(|_| "Download scheduler closed.".to_string())?;
-            let result = download_single_package(client, dir, pkg).await?;
+            let result = download_single_package(client, dir, pkg, log_cat).await?;
             let finished = done.fetch_add(1, Ordering::AcqRel) + 1;
             progress_cb(SteamDowngradeProgress {
                 phase: SteamDowngradePhase::Downloading,
@@ -656,11 +701,17 @@ where
     Ok(verified_files)
 }
 
-fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String> {
+fn run_bootstrapper_blocking(
+    steam_dir: &Path,
+    port: u16,
+    direction: SteamSyncDirection,
+) -> Result<i32, String> {
+    let log_cat = direction.log_category();
+    let noun = direction.noun();
     let steam_exe = steam_dir.join("steam.exe");
     let override_url = format!("http://127.0.0.1:{port}");
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Launching Steam bootstrapper: '{}' -forcesteamupdate -forcepackagedownload -overridepackageurl {} -exitsteam",
         steam_exe.display(),
         override_url
@@ -676,7 +727,7 @@ fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String>
         ])
         .current_dir(steam_dir)
         .spawn()
-        .map_err(|e| format!("Failed to start steam.exe for downgrade: {e}"))?;
+        .map_err(|e| format!("Failed to start steam.exe for {noun}: {e}"))?;
 
     let started = Instant::now();
     loop {
@@ -684,7 +735,7 @@ fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String>
             Ok(Some(status)) => {
                 let code = status.code().unwrap_or(-1);
                 crate::desk_log_info!(
-                    "steam_downgrade",
+                    log_cat,
                     "Steam bootstrapper exited after {:.1}s with exit code {}",
                     started.elapsed().as_secs_f32(),
                     code
@@ -694,14 +745,14 @@ fn run_bootstrapper_blocking(steam_dir: &Path, port: u16) -> Result<i32, String>
             Ok(None) => {
                 if started.elapsed() >= BOOTSTRAPPER_TIMEOUT {
                     crate::desk_log_error!(
-                        "steam_downgrade",
+                        log_cat,
                         "Steam bootstrapper timed out after {}s; terminating process",
                         BOOTSTRAPPER_TIMEOUT.as_secs()
                     );
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!(
-                        "Steam downgrade timed out after {} seconds.",
+                        "Steam {noun} timed out after {} seconds.",
                         BOOTSTRAPPER_TIMEOUT.as_secs()
                     ));
                 }
@@ -736,11 +787,7 @@ pub(crate) fn sync_action_past_tense(
     initial_build: Option<u64>,
     target_build: u64,
 ) -> &'static str {
-    if initial_build.is_some_and(|b| b < target_build) {
-        "updated"
-    } else {
-        "downgraded"
-    }
+    SteamSyncDirection::from_builds(initial_build, target_build).past_tense()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -947,11 +994,13 @@ pub enum PostSyncDecision {
 /// because freezing `steam.cfg` over a broken install disables Steam's own
 /// verifier on subsequent launches.
 pub fn decide_post_sync_action(
+    direction: SteamSyncDirection,
     expected_build: u64,
     detected_build: Option<u64>,
     integrity: &SteamInstallIntegrity,
     bootstrap_report: &BootstrapLogReport,
 ) -> PostSyncDecision {
+    let noun = direction.noun();
     if !integrity.is_ok() {
         let missing = integrity.missing_or_empty.join(", ");
         let detail = bootstrap_report
@@ -961,7 +1010,7 @@ pub fn decide_post_sync_action(
             .unwrap_or_default();
         return PostSyncDecision::AbortLeaveUnlocked {
             reason: format!(
-                "Steam sync left core files missing or empty ({missing}).{detail} steam.cfg was left unlocked so Steam can self-repair on the next launch. If it fails again, run steam.exe as Administrator or delete the Steam 'package' folder."
+                "Steam {noun} left core files missing or empty ({missing}).{detail} steam.cfg was left unlocked so Steam can self-repair on the next launch. If it fails again, run steam.exe as Administrator or delete the Steam 'package' folder."
             ),
         };
     }
@@ -973,7 +1022,7 @@ pub fn decide_post_sync_action(
             .unwrap_or("Failed to apply update, reverting");
         return PostSyncDecision::AbortRestoreSteamCfg {
             reason: format!(
-                "Steam bootstrapper failed to commit the update ({detail}). Try running as Administrator, check antivirus exclusions for the Steam folder, or delete the Steam 'package' folder and retry."
+                "Steam bootstrapper failed to commit the {noun} ({detail}). Try running as Administrator, check antivirus exclusions for the Steam folder, or delete the Steam 'package' folder and retry."
             ),
         };
     }
@@ -986,7 +1035,7 @@ pub fn decide_post_sync_action(
         };
         return PostSyncDecision::AbortRestoreSteamCfg {
             reason: format!(
-                "Steam downgrade did not land on build {expected_build} (detected: {:?}).{note} Check the Logs tab for details.",
+                "Steam {noun} did not land on build {expected_build} (detected: {:?}).{note} Check the Logs tab for details.",
                 detected_build
             ),
         };
@@ -995,10 +1044,10 @@ pub fn decide_post_sync_action(
     PostSyncDecision::CommitAndFreeze
 }
 
-fn log_old_backup_cleanup(phase: &str, report: &OldBackupCleanupReport) {
+fn log_old_backup_cleanup(phase: &str, report: &OldBackupCleanupReport, log_cat: &'static str) {
     if !report.removed.is_empty() {
         crate::desk_log_info!(
-            "steam_downgrade",
+            log_cat,
             "{phase}: removed {} stale Steam *.old backup(s): {}",
             report.removed.len(),
             report.removed.join(", ")
@@ -1012,7 +1061,7 @@ fn log_old_backup_cleanup(phase: &str, report: &OldBackupCleanupReport) {
             .collect::<Vec<_>>()
             .join(", ");
         crate::desk_log_warn!(
-            "steam_downgrade",
+            log_cat,
             "{phase}: could not remove {} stale Steam *.old backup(s): {}",
             report.failed.len(),
             summary
@@ -1020,28 +1069,33 @@ fn log_old_backup_cleanup(phase: &str, report: &OldBackupCleanupReport) {
     }
 }
 
-fn restore_cfg_if_intact(steam_dir: &Path, backup: &DowngradeBackup, context: &str) {
+fn restore_cfg_if_intact(
+    steam_dir: &Path,
+    backup: &DowngradeBackup,
+    context: &str,
+    log_cat: &'static str,
+) {
     let integrity = verify_installed_steam_files(steam_dir);
     if integrity.is_ok() {
         match restore_steam_cfg_if_present(steam_dir, backup) {
             Ok(()) => {
                 if backup.had_steam_cfg {
                     crate::desk_log_info!(
-                        "steam_downgrade",
+                        log_cat,
                         "{context}: core files intact; restored previous steam.cfg"
                     );
                 }
             }
             Err(err) => {
                 crate::desk_log_warn!(
-                    "steam_downgrade",
+                    log_cat,
                     "{context}: failed to restore previous steam.cfg: {err}"
                 );
             }
         }
     } else {
         crate::desk_log_warn!(
-            "steam_downgrade",
+            log_cat,
             "{context}: core files incomplete ({}); leaving steam.cfg unlocked so Steam can self-repair",
             integrity.missing_or_empty.join(", ")
         );
@@ -1066,21 +1120,35 @@ where
     let initial_channel = detect_local_steam_channel(&steam_dir);
     let initial_build = detect_local_steam_build(&steam_dir);
 
-    crate::desk_log_info!(
-        "steam_downgrade",
-        "Starting pinned Steam client sync (dir='{}', channel={:?}, local_build={:?}, allow_steam_kill={}, elevated={})",
-        steam_dir.display(),
-        initial_channel,
-        initial_build,
-        allow_steam_kill,
-        crate::core::elevation::is_elevated()
-    );
+    if let Err(err) = require_stable_channel(initial_channel) {
+        crate::desk_log_warn!(
+            "steam_sync",
+            "Refusing pinned Steam client sync (dir='{}', channel={:?}, local_build={:?}): {}",
+            steam_dir.display(),
+            initial_channel,
+            initial_build,
+            err
+        );
+        return Err(err);
+    }
 
-    require_stable_channel(initial_channel)?;
-
-    let policy = resolve_remote_policy(true).await?;
+    let policy = match resolve_remote_policy(true).await {
+        Ok(p) => p,
+        Err(err) => {
+            crate::desk_log_error!(
+                "steam_sync",
+                "Failed to resolve remote Steam policy before pinned sync: {}",
+                err
+            );
+            return Err(err);
+        }
+    };
     let target_build = policy.stable.approved_build;
     if target_build == 0 {
+        crate::desk_log_warn!(
+            "steam_sync",
+            "No approved Stable Steam build is currently published"
+        );
         return Err("No approved Stable Steam build is currently published.".to_string());
     }
     let manifest_url = policy
@@ -1089,12 +1157,31 @@ where
         .as_deref()
         .map(str::trim)
         .filter(|u| has_valid_manifest_url(Some(u)))
-        .ok_or_else(|| "Downgrade manifest URL is not available in the remote policy.".to_string())?
+        .ok_or_else(|| {
+            "Pinned Steam manifest URL is not available in the remote policy.".to_string()
+        })?
         .to_string();
 
+    let direction = SteamSyncDirection::from_builds(initial_build, target_build);
+    let log_cat = direction.log_category();
+    let noun = direction.noun();
+
     crate::desk_log_info!(
-        "steam_downgrade",
-        "Resolved downgrade target: build {} from {}",
+        log_cat,
+        "Starting pinned Steam client {} (dir='{}', channel={:?}, local_build={:?}, target_build={}, allow_steam_kill={}, elevated={})",
+        noun,
+        steam_dir.display(),
+        initial_channel,
+        initial_build,
+        target_build,
+        allow_steam_kill,
+        crate::core::elevation::is_elevated()
+    );
+
+    crate::desk_log_info!(
+        log_cat,
+        "Resolved {} target: build {} from {}",
+        noun,
         target_build,
         manifest_url
     );
@@ -1109,7 +1196,7 @@ where
     let work_dir = std::env::temp_dir().join(format!("aether-steam-downgrade-{target_build}"));
     fs::create_dir_all(&work_dir).map_err(|e| {
         format!(
-            "Failed to create temporary downgrade folder '{}': {e}",
+            "Failed to create temporary {noun} folder '{}': {e}",
             work_dir.display()
         )
     })?;
@@ -1138,7 +1225,7 @@ where
         .map_err(|e| format!("Failed saving pinned manifest to temp folder: {e}"))?;
 
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Pinned manifest verified (version={}, packages={})",
         parsed.version,
         parsed.packages.len()
@@ -1150,11 +1237,12 @@ where
         parsed.packages,
         target_build,
         Arc::clone(&progress),
+        log_cat,
     )
     .await?;
 
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "All {} packages verified via SHA-256. Proceeding to close Steam.",
         verified_files.len()
     );
@@ -1167,12 +1255,13 @@ where
     });
 
     let close_dir = steam_dir.clone();
+    let close_reason = format!("a Steam client {noun}");
     tokio::task::spawn_blocking(move || {
         crate::core::steam_process::ensure_steam_closed_with_message(
             &close_dir,
             allow_steam_kill,
             STEAM_RUNNING_REFUSE_ERROR,
-            "a Steam client downgrade",
+            &close_reason,
         )
     })
     .await
@@ -1180,12 +1269,12 @@ where
     crate::core::steam_monitor::mark(false);
 
     let pre_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
-    log_old_backup_cleanup("Pre-sync cleanup", &pre_cleanup);
+    log_old_backup_cleanup("Pre-sync cleanup", &pre_cleanup, log_cat);
 
     let stamp = utc_backup_stamp();
     let backup = backup_steam_config(&steam_dir, &work_dir, &stamp)?;
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Backed up Steam config to '{}' (had_steam_cfg={}, had_beta_marker={})",
         backup.dir.display(),
         backup.had_steam_cfg,
@@ -1198,15 +1287,15 @@ where
     let cfg_path = steam_dir.join("steam.cfg");
     if cfg_path.is_file() {
         fs::remove_file(&cfg_path)
-            .map_err(|e| format!("Failed to remove steam.cfg before sync: {e}"))?;
+            .map_err(|e| format!("Failed to remove steam.cfg before {noun}: {e}"))?;
         crate::desk_log_info!(
-            "steam_downgrade",
+            log_cat,
             "Temporarily removed steam.cfg so bootstrapper can apply build {}",
             target_build
         );
     }
 
-    let server = LocalPackageServer::start(manifest_path, verified_files).await?;
+    let server = LocalPackageServer::start(manifest_path, verified_files, log_cat).await?;
     let port = server.port();
 
     progress(SteamDowngradeProgress {
@@ -1218,14 +1307,14 @@ where
 
     let bootstrap_log_offset = snapshot_bootstrap_log_offset(&steam_dir);
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Captured bootstrap_log.txt baseline offset={} bytes before launching bootstrapper",
         bootstrap_log_offset
     );
 
     let run_dir = steam_dir.clone();
     let bootstrapper_result =
-        tokio::task::spawn_blocking(move || run_bootstrapper_blocking(&run_dir, port))
+        tokio::task::spawn_blocking(move || run_bootstrapper_blocking(&run_dir, port, direction))
             .await
             .map_err(|e| format!("Steam bootstrapper task failed: {e}"))
             .and_then(|inner| inner);
@@ -1233,8 +1322,8 @@ where
     server.shutdown();
 
     if let Err(err) = bootstrapper_result {
-        crate::desk_log_error!("steam_downgrade", "Bootstrapper failed: {}", err);
-        restore_cfg_if_intact(&steam_dir, &backup, "Bootstrapper error");
+        crate::desk_log_error!(log_cat, "Bootstrapper failed: {}", err);
+        restore_cfg_if_intact(&steam_dir, &backup, "Bootstrapper error", log_cat);
         return Err(err);
     }
 
@@ -1255,12 +1344,13 @@ where
     .map_err(|e| format!("Steam settle task failed: {e}"))
     .and_then(|inner| inner);
     if let Err(err) = settle_result {
-        crate::desk_log_error!(
-            "steam_downgrade",
-            "Post-bootstrapper settle failed: {}",
-            err
+        crate::desk_log_error!(log_cat, "Post-bootstrapper settle failed: {}", err);
+        restore_cfg_if_intact(
+            &steam_dir,
+            &backup,
+            "Post-bootstrapper settle error",
+            log_cat,
         );
-        restore_cfg_if_intact(&steam_dir, &backup, "Post-bootstrapper settle error");
         return Err(err);
     }
 
@@ -1271,7 +1361,7 @@ where
     );
     let bootstrap_report = analyze_bootstrap_log_delta(&bootstrap_delta);
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "bootstrap_log delta summary: bytes={}, non_atomic_fallback={}, update_complete={}, commit_failed={}, commit_failed_detail={:?}, verify_mismatch={:?}, cleanup_warnings={}",
         bootstrap_delta.len(),
         bootstrap_report.non_atomic_fallback,
@@ -1282,19 +1372,15 @@ where
         bootstrap_report.cleanup_warnings.len()
     );
     for warning in &bootstrap_report.cleanup_warnings {
-        crate::desk_log_warn!(
-            "steam_downgrade",
-            "bootstrap_log cleanup warning: {}",
-            warning
-        );
+        crate::desk_log_warn!(log_cat, "bootstrap_log cleanup warning: {}", warning);
     }
 
     let post_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
-    log_old_backup_cleanup("Post-sync cleanup", &post_cleanup);
+    log_old_backup_cleanup("Post-sync cleanup", &post_cleanup, log_cat);
 
     let integrity = verify_installed_steam_files(&steam_dir);
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Post-sync core file check: checked={}, ok={}, missing_or_empty={:?}",
         REQUIRED_STEAM_CORE_FILES.len(),
         integrity.is_ok(),
@@ -1303,50 +1389,52 @@ where
 
     let resulting_build = detect_local_steam_build(&steam_dir);
     crate::desk_log_info!(
-        "steam_downgrade",
-        "Post-downgrade build check: expected={}, detected={:?}",
+        log_cat,
+        "Post-{noun} build check: expected={}, detected={:?}",
         target_build,
         resulting_build
     );
 
-    match decide_post_sync_action(target_build, resulting_build, &integrity, &bootstrap_report) {
+    match decide_post_sync_action(
+        direction,
+        target_build,
+        resulting_build,
+        &integrity,
+        &bootstrap_report,
+    ) {
         PostSyncDecision::CommitAndFreeze => {
             crate::desk_log_info!(
-                "steam_downgrade",
+                log_cat,
                 "Post-sync decision: CommitAndFreeze (build={}, core_files=ok)",
                 target_build
             );
         }
         PostSyncDecision::AbortRestoreSteamCfg { reason } => {
             crate::desk_log_error!(
-                "steam_downgrade",
+                log_cat,
                 "Post-sync decision: AbortRestoreSteamCfg ({})",
                 reason
             );
             if let Err(err) = restore_steam_cfg_if_present(&steam_dir, &backup) {
-                crate::desk_log_warn!(
-                    "steam_downgrade",
-                    "Failed to restore previous steam.cfg: {}",
-                    err
-                );
+                crate::desk_log_warn!(log_cat, "Failed to restore previous steam.cfg: {}", err);
             } else if backup.had_steam_cfg {
-                crate::desk_log_info!("steam_downgrade", "Restored previous steam.cfg");
+                crate::desk_log_info!(log_cat, "Restored previous steam.cfg");
             }
             return Err(reason);
         }
         PostSyncDecision::AbortLeaveUnlocked { reason } => {
             crate::desk_log_error!(
-                "steam_downgrade",
+                log_cat,
                 "Post-sync decision: AbortLeaveUnlocked ({})",
                 reason
             );
             match SteamUpdateGuard::new(&steam_dir).unblock_updates() {
                 Ok(()) => crate::desk_log_warn!(
-                    "steam_downgrade",
+                    log_cat,
                     "Intentionally left steam.cfg unlocked (not restored) so Steam can self-repair on next launch"
                 ),
                 Err(err) => crate::desk_log_warn!(
-                    "steam_downgrade",
+                    log_cat,
                     "Could not remove steam.cfg while leaving Steam unlocked: {}",
                     err
                 ),
@@ -1357,14 +1445,14 @@ where
 
     SteamUpdateGuard::new(&steam_dir).block_updates()?;
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Froze Steam updates via steam.cfg (BootStrapperInhibitAll=Enable + BootStrapperForceSelfUpdate=Disable)"
     );
 
     if let Err(err) = fs::remove_dir_all(&work_dir) {
         crate::desk_log_warn!(
-            "steam_downgrade",
-            "Could not clean up temporary downgrade cache '{}': {}",
+            log_cat,
+            "Could not clean up temporary {noun} cache '{}': {}",
             work_dir.display(),
             err
         );
@@ -1377,7 +1465,7 @@ where
         target_build,
     });
 
-    let action = sync_action_past_tense(initial_build, target_build);
+    let action = direction.past_tense();
     let spawn_dir = steam_dir.clone();
     let spawned =
         tokio::task::spawn_blocking(move || crate::core::steam_process::spawn_steam(&spawn_dir))
@@ -1385,7 +1473,7 @@ where
             .map_err(|e| format!("Steam restart task failed: {e}"))??;
     crate::core::steam_monitor::mark(true);
     crate::desk_log_info!(
-        "steam_downgrade",
+        log_cat,
         "Steam {} to build {}; relaunched '{}'",
         action,
         target_build,
@@ -1484,6 +1572,32 @@ mod tests {
     }
 
     #[test]
+    fn steam_sync_direction_classifies_update_downgrade_and_sync() {
+        let update = SteamSyncDirection::from_builds(Some(1700000000), 1794536281);
+        assert_eq!(update, SteamSyncDirection::Update);
+        assert_eq!(update.log_category(), "steam_update");
+        assert_eq!(update.noun(), "update");
+        assert_eq!(update.past_tense(), "updated");
+
+        let downgrade = SteamSyncDirection::from_builds(Some(1800000000), 1794536281);
+        assert_eq!(downgrade, SteamSyncDirection::Downgrade);
+        assert_eq!(downgrade.log_category(), "steam_downgrade");
+        assert_eq!(downgrade.noun(), "downgrade");
+        assert_eq!(downgrade.past_tense(), "downgraded");
+
+        let same = SteamSyncDirection::from_builds(Some(1794536281), 1794536281);
+        assert_eq!(same, SteamSyncDirection::Sync);
+        assert_eq!(same.log_category(), "steam_sync");
+        assert_eq!(same.noun(), "sync");
+        assert_eq!(same.past_tense(), "synced");
+
+        let unknown = SteamSyncDirection::from_builds(None, 1794536281);
+        assert_eq!(unknown, SteamSyncDirection::Sync);
+        assert_eq!(unknown.log_category(), "steam_sync");
+        assert_eq!(unknown.past_tense(), "synced");
+    }
+
+    #[test]
     fn sync_action_label_distinguishes_upgrade_and_downgrade() {
         assert_eq!(
             sync_action_past_tense(Some(1700000000), 1794536281),
@@ -1493,7 +1607,41 @@ mod tests {
             sync_action_past_tense(Some(1800000000), 1794536281),
             "downgraded"
         );
-        assert_eq!(sync_action_past_tense(None, 1794536281), "downgraded");
+        assert_eq!(sync_action_past_tense(None, 1794536281), "synced");
+    }
+
+    #[test]
+    fn decide_post_sync_action_uses_direction_wording_on_build_mismatch() {
+        let integrity = SteamInstallIntegrity {
+            missing_or_empty: Vec::new(),
+        };
+        let report = BootstrapLogReport::default();
+
+        match decide_post_sync_action(
+            SteamSyncDirection::Update,
+            1797451042,
+            Some(1782866176),
+            &integrity,
+            &report,
+        ) {
+            PostSyncDecision::AbortRestoreSteamCfg { reason } => {
+                assert!(reason.contains("Steam update did not land on build 1797451042"));
+            }
+            other => panic!("expected AbortRestoreSteamCfg, got {other:?}"),
+        }
+
+        match decide_post_sync_action(
+            SteamSyncDirection::Downgrade,
+            1794536281,
+            Some(1797451042),
+            &integrity,
+            &report,
+        ) {
+            PostSyncDecision::AbortRestoreSteamCfg { reason } => {
+                assert!(reason.contains("Steam downgrade did not land on build 1794536281"));
+            }
+            other => panic!("expected AbortRestoreSteamCfg, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1681,7 +1829,13 @@ mod tests {
         };
 
         assert_eq!(
-            decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report),
+            decide_post_sync_action(
+                SteamSyncDirection::Downgrade,
+                1797451042,
+                Some(1797451042),
+                &integrity,
+                &report
+            ),
             PostSyncDecision::CommitAndFreeze
         );
     }
@@ -1700,7 +1854,13 @@ mod tests {
             ..BootstrapLogReport::default()
         };
 
-        match decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report) {
+        match decide_post_sync_action(
+            SteamSyncDirection::Downgrade,
+            1797451042,
+            Some(1797451042),
+            &integrity,
+            &report,
+        ) {
             PostSyncDecision::AbortLeaveUnlocked { reason } => {
                 assert!(reason.contains("steamui.dll"));
                 assert!(reason.contains("bin/x86launcher.exe"));
@@ -1725,7 +1885,13 @@ mod tests {
             ..BootstrapLogReport::default()
         };
 
-        match decide_post_sync_action(1797451042, Some(1797451042), &integrity, &report) {
+        match decide_post_sync_action(
+            SteamSyncDirection::Downgrade,
+            1797451042,
+            Some(1797451042),
+            &integrity,
+            &report,
+        ) {
             PostSyncDecision::AbortRestoreSteamCfg { reason } => {
                 assert!(reason.contains("BCommitUpdatedFiles: failed to process ./graphics"));
             }
@@ -1743,7 +1909,13 @@ mod tests {
             ..BootstrapLogReport::default()
         };
 
-        match decide_post_sync_action(1797451042, Some(1782866176), &integrity, &report) {
+        match decide_post_sync_action(
+            SteamSyncDirection::Downgrade,
+            1797451042,
+            Some(1782866176),
+            &integrity,
+            &report,
+        ) {
             PostSyncDecision::AbortRestoreSteamCfg { reason } => {
                 assert!(reason.contains("1797451042"));
                 assert!(reason.contains("non-atomic"));
@@ -1759,7 +1931,13 @@ mod tests {
         };
         let report = BootstrapLogReport::default();
 
-        match decide_post_sync_action(1797451042, Some(1782866176), &integrity, &report) {
+        match decide_post_sync_action(
+            SteamSyncDirection::Downgrade,
+            1797451042,
+            Some(1782866176),
+            &integrity,
+            &report,
+        ) {
             PostSyncDecision::AbortLeaveUnlocked { reason } => {
                 assert!(reason.contains("bin/x86launcher.exe"));
             }
@@ -1778,7 +1956,7 @@ mod tests {
         let mut allowed = HashMap::new();
         allowed.insert("bins_win64.zip.vz.abc".to_string(), pkg_path);
 
-        let server = LocalPackageServer::start(manifest_path, allowed)
+        let server = LocalPackageServer::start(manifest_path, allowed, "steam_sync")
             .await
             .expect("start server");
         let addr = format!("127.0.0.1:{}", server.port());
