@@ -949,8 +949,7 @@ mod tests {
     fn ensure_no_active_update_blocks_while_steam_sync_in_progress() {
         let _guard = crate::steam::downgrade::DowngradeGuard::try_acquire().expect("acquire guard");
         let err = ensure_no_active_update("restart_steam")
-            .err()
-            .expect("should block while Steam sync is running");
+            .expect_err("should block while Steam sync is running");
         assert!(err.contains("Steam"));
     }
 }

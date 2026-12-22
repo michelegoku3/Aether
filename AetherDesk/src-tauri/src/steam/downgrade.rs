@@ -792,13 +792,6 @@ pub(crate) fn require_stable_channel(channel: SteamChannel) -> Result<(), String
     }
 }
 
-pub(crate) fn sync_action_past_tense(
-    initial_build: Option<u64>,
-    target_build: u64,
-) -> &'static str {
-    SteamSyncDirection::from_builds(initial_build, target_build).past_tense()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamInstallIntegrity {
     pub missing_or_empty: Vec<String>,
@@ -1613,19 +1606,6 @@ mod tests {
         assert_eq!(unknown, SteamSyncDirection::Sync);
         assert_eq!(unknown.log_category(), "steam_sync");
         assert_eq!(unknown.past_tense(), "synced");
-    }
-
-    #[test]
-    fn sync_action_label_distinguishes_upgrade_and_downgrade() {
-        assert_eq!(
-            sync_action_past_tense(Some(1700000000), 1794536281),
-            "updated"
-        );
-        assert_eq!(
-            sync_action_past_tense(Some(1800000000), 1794536281),
-            "downgraded"
-        );
-        assert_eq!(sync_action_past_tense(None, 1794536281), "synced");
     }
 
     #[test]
