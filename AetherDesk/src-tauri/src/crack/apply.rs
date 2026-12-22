@@ -420,19 +420,17 @@ pub(crate) fn remove_applied_crack_files_into(
                         );
                         outcome.deleted.push(target);
                     }
-                } else if policy == CrackCleanupPolicy::OnlineConflictCleanup
-                    && !record.had_original
-                    && crate::online::foreign::named_is_ofme(&target)
-                {
-                    // OFME rewrites its own crack-only config files (e.g.
-                    // `OnlineFix.ini`) at runtime; deleting them is safe
-                    // because they never belonged to the original game.
+                } else if !record.had_original {
+                    // Crack-only files never belonged to the original game, and
+                    // cracks/emulators routinely rewrite their own config files
+                    // (e.g. `OnlineFix.ini`, `steam_emu.ini`) at runtime; deleting
+                    // them is safe regardless of cleanup policy.
                     fs::remove_file(&target)
                         .map_err(|e| format!("Remove {}: {e}", target.display()))?;
                     remove_empty_parents(&target, game_root);
                     crate::desk_log_info!(
                         "crack",
-                        "AppID {}: deleted runtime-modified OFME crack-only file {}",
+                        "AppID {}: deleted runtime-modified crack-only file {}",
                         app_id,
                         target.display()
                     );
@@ -1234,5 +1232,40 @@ mod tests {
         );
         assert!(!game.join("Game-Win64-Shipping.exe").exists());
         assert!(!game.join("OnlineFix64.dll").exists());
+    }
+
+    #[test]
+    fn remove_deletes_runtime_modified_crack_only_files_while_keeping_strict_original_guard() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("steam_api64.dll"), b"orig-steam").unwrap();
+        fs::write(staging.join("steam_api64.dll"), b"cracked-steam").unwrap();
+        fs::write(staging.join("OnlineFix.ini"), b"[Main]\nLanguage=english\n").unwrap();
+        fs::write(
+            staging.join("steam_emu.ini"),
+            b"[Settings]\nUserName=Default\n",
+        )
+        .unwrap();
+
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        // Simulate the game/crack rewriting its own config files on launch.
+        fs::write(
+            game.join("OnlineFix.ini"),
+            b"[Main]\nLanguage=italian\nPlayerName=Rag\n",
+        )
+        .unwrap();
+        fs::write(game.join("steam_emu.ini"), b"[Settings]\nUserName=Player\n").unwrap();
+
+        assert_eq!(
+            remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            3
+        );
+        assert_eq!(
+            fs::read(game.join("steam_api64.dll")).unwrap(),
+            b"orig-steam"
+        );
+        assert!(!game.join("OnlineFix.ini").exists());
+        assert!(!game.join("steam_emu.ini").exists());
+        assert!(applied_paths(&backup, APP_ID).unwrap().is_empty());
     }
 }

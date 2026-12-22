@@ -515,6 +515,36 @@ mod tests {
     }
 
     #[test]
+    fn remove_clears_runtime_modified_crack_only_file_and_saved_backup() {
+        let (_temp, backup, game, result) = run(
+            &[
+                ("a.dll", b"patch a"),
+                ("OnlineFix.ini", b"[Main]\nLanguage=english\n"),
+            ],
+            false,
+        );
+        assert!(result.is_ok());
+
+        // Simulate OnlineFix rewriting its own config file when the game launches.
+        fs::write(
+            game.join("OnlineFix.ini"),
+            b"[Main]\nLanguage=italian\nPlayerName=Rag\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
+            CrackRemovalSummary {
+                removed_from_game: 2,
+                removed_from_backup: 2,
+            }
+        );
+        assert!(!game.join("OnlineFix.ini").exists());
+        assert_eq!(fs::read(game.join("a.dll")).unwrap(), b"original a");
+        assert!(!backup.has_saved_crack());
+    }
+
+    #[test]
     fn uco2_files_are_reported_as_active() {
         let temp = tempfile::tempdir().unwrap();
         let game = temp.path().join("game");
