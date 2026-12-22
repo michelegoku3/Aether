@@ -103,4 +103,20 @@ describe('Sidebar', () => {
     expect(container.querySelector('.sidebar-update-dot.steam-downgrade')).toBeNull();
     expect(container.querySelector('.sidebar-update-dot')).not.toBeNull();
   });
+
+  it('disables all navigation buttons and the Steam button when locked', async () => {
+    const user = userEvent.setup();
+    const onTabChange = vi.fn();
+    const onSteamAction = vi.fn();
+    renderSidebar({ onTabChange, onSteamAction, locked: true });
+
+    for (const label of ['Home', 'Store', 'Library', 'Backup', 'Aether', 'Settings', 'Logs', 'Start Steam']) {
+      const btn = screen.getByRole('button', { name: label });
+      expect(btn).toBeDisabled();
+      await user.click(btn);
+    }
+
+    expect(onTabChange).not.toHaveBeenCalled();
+    expect(onSteamAction).not.toHaveBeenCalled();
+  });
 });

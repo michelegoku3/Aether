@@ -15,3 +15,6 @@ export interface DllStatusInfo {
   installedVersion: string;
   isSteamBlocked: boolean;
 }
+
+/** Update/sync flow currently executing inside the Aether tab. */
+export type ActiveUpdateKind = 'desk-update' | 'desk-restore' | 'dll-update' | 'steam-update' | 'steam-downgrade';

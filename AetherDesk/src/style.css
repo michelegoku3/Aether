@@ -240,6 +240,16 @@ body {
   padding-left: 17px;
 }
 
+.nav-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nav-item:disabled:hover {
+  color: var(--color-muted);
+  background-color: transparent;
+}
+
 /* Footer Section of Sidebar */
 .sidebar-footer {
   display: flex;

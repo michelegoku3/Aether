@@ -17,7 +17,11 @@ interface SidebarProps {
   updateIsTest: boolean; // Whether the shown update is a test build (red)
   steamSafeUpdateAvailable?: boolean; // Verified Steam client update ready while blocked (green)
   steamDowngradeAvailable?: boolean; // Steam on unapproved build / beta: downgrade recommended (red)
+  /** True while an Aether tab operation locks navigation and Steam actions. */
+  locked?: boolean;
 }
+
+const LOCKED_TOOLTIP = 'An update is in progress. Please wait for it to finish.';
 
 export const Sidebar = memo(function Sidebar({
   activeTab,
@@ -29,7 +33,9 @@ export const Sidebar = memo(function Sidebar({
   updateIsTest,
   steamSafeUpdateAvailable = false,
   steamDowngradeAvailable = false,
+  locked = false,
 }: SidebarProps) {
+  const lockedTitle = locked ? LOCKED_TOOLTIP : undefined;
   return (
     <aside className="sidebar">
       {/* TOP NAVIGATION SECTION */}
@@ -44,12 +50,22 @@ export const Sidebar = memo(function Sidebar({
         <div className="separator brand-separator"></div>
 
         {/* Home */}
-        <button onClick={() => onTabChange('home')} className={`nav-item ${activeTab === 'home' ? 'active' : ''}`}>
+        <button
+          onClick={() => onTabChange('home')}
+          className={`nav-item ${activeTab === 'home' ? 'active' : ''}`}
+          disabled={locked}
+          title={lockedTitle}
+        >
           Home
         </button>
 
         {/* Store */}
-        <button onClick={() => onTabChange('store')} className={`nav-item ${activeTab === 'store' ? 'active' : ''}`}>
+        <button
+          onClick={() => onTabChange('store')}
+          className={`nav-item ${activeTab === 'store' ? 'active' : ''}`}
+          disabled={locked}
+          title={lockedTitle}
+        >
           Store
         </button>
 
@@ -57,6 +73,8 @@ export const Sidebar = memo(function Sidebar({
         <button
           onClick={() => onTabChange('library')}
           className={`nav-item ${activeTab === 'library' ? 'active' : ''}`}
+          disabled={locked}
+          title={lockedTitle}
         >
           Library
         </button>
@@ -65,6 +83,8 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           className={`nav-item ${activeTab === 'backup' ? 'active' : ''}`}
           onClick={() => onTabChange('backup')}
+          disabled={locked}
+          title={lockedTitle}
         >
           Backup
         </button>
@@ -77,6 +97,8 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onTabChange('aether')}
           className={`nav-item ${activeTab === 'aether' ? 'active' : ''}`}
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+          disabled={locked}
+          title={lockedTitle}
         >
           <span>Aether</span>
           {dllUpdateAvailable ? (
@@ -98,12 +120,19 @@ export const Sidebar = memo(function Sidebar({
         <button
           onClick={() => onTabChange('settings')}
           className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+          disabled={locked}
+          title={lockedTitle}
         >
           Settings
         </button>
 
         {/* Logs */}
-        <button onClick={() => onTabChange('log')} className={`nav-item ${activeTab === 'log' ? 'active' : ''}`}>
+        <button
+          onClick={() => onTabChange('log')}
+          className={`nav-item ${activeTab === 'log' ? 'active' : ''}`}
+          disabled={locked}
+          title={lockedTitle}
+        >
           Logs
         </button>
       </div>
@@ -119,7 +148,12 @@ export const Sidebar = memo(function Sidebar({
             (never kill), RESTART = kill + wait-for-exit + spawn; the label
             follows the shared monitor state (runtime-state push, reconciled
             by useSteamRuntime so a missed event cannot leave it stale). */}
-        <button onClick={onSteamAction} className="nav-item restart-steam-btn" disabled={Boolean(steamBusy)}>
+        <button
+          onClick={onSteamAction}
+          className="nav-item restart-steam-btn"
+          disabled={Boolean(steamBusy || locked)}
+          title={lockedTitle}
+        >
           {steamBusy ? 'Working…' : steamRunning === null ? 'Steam' : steamRunning ? 'Restart Steam' : 'Start Steam'}
         </button>
       </div>

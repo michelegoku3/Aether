@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { Sidebar } from './layout/Sidebar';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sidebar, type TabType } from './layout/Sidebar';
 import { MainContent } from './layout/MainContent';
 import type {
   MainContentAppearance,
@@ -22,6 +22,7 @@ import { useSteamRuntime } from './app/useSteamRuntime';
 import { useUnsavedNavigationGuard, useWindowCloseGuard } from './app/useUnsavedNavigationGuard';
 import { useUpdateCoordinator } from './app/useUpdateCoordinator';
 import { ToastViewport } from './ui/ToastViewport';
+import type { ActiveUpdateKind } from './types/ui';
 
 /** Application composition root. Domain workflows live in focused app hooks. */
 export default function App() {
@@ -32,6 +33,26 @@ export default function App() {
   const hubcapKey = useHubcapKeyStatus(hubcap.usage);
   const installLocation = useInstallLocationGuard();
   const navigation = useUnsavedNavigationGuard();
+  const [uiLocked, setUiLocked] = useState(false);
+  const uiLockedRef = useRef(false);
+  const activeUpdateRef = useRef<ActiveUpdateKind | null>(null);
+
+  const handleUiLockChange = useCallback((locked: boolean) => {
+    uiLockedRef.current = locked;
+    setUiLocked(locked);
+  }, []);
+
+  const handleActiveUpdateChange = useCallback((kind: ActiveUpdateKind | null) => {
+    activeUpdateRef.current = kind;
+  }, []);
+
+  const handleTabChange = useCallback(
+    (tab: TabType) => {
+      if (uiLockedRef.current) return;
+      navigation.changeTab(tab);
+    },
+    [navigation.changeTab]
+  );
 
   useAppBootstrap({
     loadDeskVersion: updates.loadDeskVersion,
@@ -45,6 +66,11 @@ export default function App() {
   });
   useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose);
   const steam = useSteamRuntime();
+
+  const handleSteamAction = useCallback(() => {
+    if (uiLockedRef.current) return;
+    void steam.runAction();
+  }, [steam.runAction]);
 
   // Re-evaluate the local Steam build/block state when Steam starts or exits
   // (Steam rewrites its client manifest on restart after updating).
@@ -78,6 +104,8 @@ export default function App() {
       steamAdvisory: updates.steamUpdateAdvisory,
       onRefreshSteamAdvisory: updates.checkSteamClientUpdate,
       onComplete: () => void updates.checkAllUpdates(),
+      onUiLockChange: handleUiLockChange,
+      onActiveUpdateChange: handleActiveUpdateChange,
     }),
     [
       updates.dllUpdateAvailable,
@@ -88,6 +116,8 @@ export default function App() {
       updates.steamUpdateAdvisory,
       updates.checkSteamClientUpdate,
       updates.checkAllUpdates,
+      handleUiLockChange,
+      handleActiveUpdateChange,
     ]
   );
 
@@ -146,10 +176,11 @@ export default function App() {
       <div className="app-container">
         <Sidebar
           activeTab={navigation.activeTab}
-          onTabChange={navigation.changeTab}
-          onSteamAction={steam.runAction}
+          onTabChange={handleTabChange}
+          onSteamAction={handleSteamAction}
           steamRunning={steam.running}
           steamBusy={steam.busy}
+          locked={uiLocked}
           dllUpdateAvailable={updates.dllUpdateAvailable || updates.deskUpdateAvailable}
           updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
           steamSafeUpdateAvailable={Boolean(updates.steamUpdateAdvisory?.updateAvailable)}

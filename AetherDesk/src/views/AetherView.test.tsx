@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitTauriEvent, invokeMock, mockInvokeCommands } from '../test/tauriMocks';
 import { DESK_UPDATE_PROGRESS_EVENT } from '../constants/updates';
@@ -598,5 +598,128 @@ describe('AetherView Steam build badge', () => {
     );
     await act(async () => {});
     expect(steamMetaText()).toBe('N/A');
+  });
+});
+
+describe('AetherView full UI lock during updates', () => {
+  it('locks all buttons and reports activeUpdate during Steam update, then unlocks on completion', async () => {
+    let resolveSync!: (value: string) => void;
+    const syncPromise = new Promise<string>((resolve) => {
+      resolveSync = resolve;
+    });
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: false,
+      downgrade_steam_client: () => syncPromise,
+    });
+    const onUiLockChange = vi.fn();
+    const onActiveUpdateChange = vi.fn();
+
+    render(
+      <AetherView
+        {...baseProps()}
+        isDeskUpdateAvailable={true}
+        isUpdateAvailable={true}
+        steamUpdateAdvisory={makeAdvisory({
+          state: 'update-safe',
+          updateAvailable: true,
+          approvedBuild: 1797451042,
+        })}
+        onUiLockChange={onUiLockChange}
+        onActiveUpdateChange={onActiveUpdateChange}
+      />
+    );
+    await act(async () => {});
+
+    const steamPanel = screen.getByText('Steam', { selector: '.panel-title' }).closest('.aether-panel') as HTMLElement;
+    const updateBtn = within(steamPanel).getByRole('button', { name: 'Update' });
+    fireEvent.click(updateBtn);
+
+    await waitFor(() => expect(onActiveUpdateChange).toHaveBeenCalledWith('steam-update'));
+    expect(onUiLockChange).toHaveBeenCalledWith(true);
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled();
+    }
+
+    await act(async () => {
+      resolveSync('Steam updated to build 1797451042');
+      await syncPromise;
+    });
+
+    await waitFor(() => expect(onUiLockChange).toHaveBeenLastCalledWith(false));
+    expect(onActiveUpdateChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('locks all buttons during AetherDesk update and releases lock on failure', async () => {
+    let rejectUpdate!: (err: string) => void;
+    const updatePromise = new Promise<string>((_resolve, reject) => {
+      rejectUpdate = reject;
+    });
+    mockInvokeCommands({
+      get_settings: {},
+      install_aether_desk_update: () => updatePromise,
+    });
+    const onUiLockChange = vi.fn();
+    const onActiveUpdateChange = vi.fn();
+
+    render(
+      <AetherView
+        {...baseProps()}
+        isDeskUpdateAvailable={true}
+        onUiLockChange={onUiLockChange}
+        onActiveUpdateChange={onActiveUpdateChange}
+      />
+    );
+    await act(async () => {});
+
+    const deskPanel = screen
+      .getByText('AetherDesk', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(deskPanel).getByRole('button', { name: 'Update' }));
+
+    await waitFor(() => expect(onActiveUpdateChange).toHaveBeenCalledWith('desk-update'));
+    expect(onUiLockChange).toHaveBeenCalledWith(true);
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled();
+    }
+
+    await act(async () => {
+      rejectUpdate('network error');
+      await updatePromise.catch(() => {});
+    });
+
+    await waitFor(() => expect(onUiLockChange).toHaveBeenLastCalledWith(false));
+    expect(onActiveUpdateChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('releases UI lock when Steam close confirmation modal is cancelled', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      probe_steam_running: true,
+    });
+    const onUiLockChange = vi.fn();
+    const onActiveUpdateChange = vi.fn();
+
+    render(
+      <AetherView
+        {...baseProps()}
+        isUpdateAvailable={true}
+        onUiLockChange={onUiLockChange}
+        onActiveUpdateChange={onActiveUpdateChange}
+      />
+    );
+    await act(async () => {});
+
+    const dllPanel = screen
+      .getByText('AetherDLL', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(dllPanel).getByRole('button', { name: 'Update' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'No' })).toBeInTheDocument());
+    expect(onUiLockChange).toHaveBeenCalledWith(true);
+    expect(onActiveUpdateChange).not.toHaveBeenCalledWith('dll-update');
+
+    fireEvent.click(screen.getByRole('button', { name: 'No' }));
+    await waitFor(() => expect(onUiLockChange).toHaveBeenLastCalledWith(false));
   });
 });

@@ -7,7 +7,7 @@ import { LibraryView } from '../views/LibraryView';
 import { HomeView } from '../views/HomeView';
 import { BackupView } from '../views/BackupView';
 import { LogView } from '../views/LogView';
-import { DllStatusInfo } from '../types/ui';
+import { ActiveUpdateKind, DllStatusInfo } from '../types/ui';
 import type { SteamUpdateAdvisory } from '../types/steam';
 
 export interface MainContentUpdates {
@@ -19,6 +19,8 @@ export interface MainContentUpdates {
   steamAdvisory: SteamUpdateAdvisory | null;
   onRefreshSteamAdvisory: (forceRefresh?: boolean) => Promise<void>;
   onComplete: () => void;
+  onUiLockChange?: (locked: boolean) => void;
+  onActiveUpdateChange?: (kind: ActiveUpdateKind | null) => void;
 }
 
 export interface MainContentAppearance {
@@ -91,25 +93,6 @@ export const MainContent = memo(function MainContent({
       );
     }
 
-    if (activeTab === 'aether') {
-      return (
-        <main className="main-content">
-          <AetherView
-            isUpdateAvailable={updates.dllAvailable}
-            isDeskUpdateAvailable={updates.deskAvailable}
-            deskVersion={updates.deskVersion}
-            isDllUpdateTest={updates.dllIsTest}
-            isDeskUpdateTest={updates.deskIsTest}
-            steamUpdateAdvisory={updates.steamAdvisory}
-            onRefreshSteamAdvisory={updates.onRefreshSteamAdvisory}
-            onUpdateComplete={updates.onComplete}
-            dllStatus={dll.status}
-            onDllStatusChange={dll.onChange}
-          />
-        </main>
-      );
-    }
-
     return null;
   };
 
@@ -178,6 +161,29 @@ export const MainContent = memo(function MainContent({
           onMissingSteamPath={settings.onMissingSteamPath}
           onTestUpdatesSaved={settings.onTestUpdatesSaved}
           guardRef={settings.guardRef}
+        />
+      </main>
+
+      {/* Aether stays mounted so an active update lock, busy ref and progress
+          bar can never be dropped if anything switches tabs mid-operation. */}
+      <main
+        className="main-content"
+        style={{ display: activeTab === 'aether' ? 'flex' : 'none' }}
+        aria-hidden={activeTab !== 'aether'}
+      >
+        <AetherView
+          isUpdateAvailable={updates.dllAvailable}
+          isDeskUpdateAvailable={updates.deskAvailable}
+          deskVersion={updates.deskVersion}
+          isDllUpdateTest={updates.dllIsTest}
+          isDeskUpdateTest={updates.deskIsTest}
+          steamUpdateAdvisory={updates.steamAdvisory}
+          onRefreshSteamAdvisory={updates.onRefreshSteamAdvisory}
+          onUpdateComplete={updates.onComplete}
+          dllStatus={dll.status}
+          onDllStatusChange={dll.onChange}
+          onUiLockChange={updates.onUiLockChange}
+          onActiveUpdateChange={updates.onActiveUpdateChange}
         />
       </main>
 
