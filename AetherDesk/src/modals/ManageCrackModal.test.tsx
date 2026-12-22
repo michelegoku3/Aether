@@ -20,7 +20,10 @@ const createDeferred = <T,>() => {
 describe('ManageCrackModal', () => {
   beforeEach(() => {
     mockInvokeCommands({
-      remove_applied_crack: 'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+      remove_applied_crack: {
+        message: 'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+        warning: null,
+      },
     });
   });
 
@@ -36,7 +39,8 @@ describe('ManageCrackModal', () => {
 
     await waitFor(() =>
       expect(onRemoved).toHaveBeenCalledWith(
-        'Removed 2 crack file(s) from the game and deleted the saved crack backup.'
+        'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+        undefined
       )
     );
     expect(onNewCrack).not.toHaveBeenCalled();
@@ -54,14 +58,37 @@ describe('ManageCrackModal', () => {
 
     await waitFor(() =>
       expect(onNewCrack).toHaveBeenCalledWith(
-        'Removed 2 crack file(s) from the game and deleted the saved crack backup.'
+        'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+        undefined
       )
     );
     expect(onRemoved).not.toHaveBeenCalled();
   });
 
+  it('forwards the verify-integrity warning when original backups are missing', async () => {
+    mockInvokeCommands({
+      remove_applied_crack: {
+        message: 'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+        warning: 'Verify integrity of game files. Missing originals: steam_api64.dll.',
+      },
+    });
+    const user = userEvent.setup();
+    const onRemoved = vi.fn();
+
+    render(<ManageCrackModal game={targetGame} onNewCrack={vi.fn()} onRemoved={onRemoved} onCancel={vi.fn()} />);
+
+    await user.click(screen.getByRole('button', { name: 'Remove Crack' }));
+
+    await waitFor(() =>
+      expect(onRemoved).toHaveBeenCalledWith(
+        'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+        'Verify integrity of game files. Missing originals: steam_api64.dll.'
+      )
+    );
+  });
+
   it('locks both actions and close while a removal is in flight', async () => {
-    const pending = createDeferred<string>();
+    const pending = createDeferred<{ message: string; warning?: string | null }>();
     const removeMock = vi.fn(() => pending.promise);
     mockInvokeCommands({
       remove_applied_crack: removeMock,
@@ -77,8 +104,8 @@ describe('ManageCrackModal', () => {
     expect(screen.getByRole('button', { name: 'Working…' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
 
-    pending.resolve('Done');
-    await waitFor(() => expect(onRemoved).toHaveBeenCalledWith('Done'));
+    pending.resolve({ message: 'Done', warning: null });
+    await waitFor(() => expect(onRemoved).toHaveBeenCalledWith('Done', undefined));
     expect(removeMock).toHaveBeenCalledTimes(1);
     expect(removeMock).toHaveBeenCalledWith({ appId: 100 });
   });

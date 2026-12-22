@@ -171,11 +171,25 @@ pub async fn reapply_saved_crack(app: tauri::AppHandle, app_id: u32) -> Result<S
     )
 }
 
+const VERIFY_INTEGRITY_STEPS: &str =
+    "Steam > Library > right-click the game > Properties > Installed Files > Verify integrity of \
+     game files";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveCrackResult {
+    pub message: String,
+    pub warning: Option<String>,
+}
+
 /// Remove the crack currently present in the game install (inventory / saved
 /// crack paths). Used when the user declines reusing the saved crack and wants
 /// a fresh drop/apply flow instead.
 #[tauri::command]
-pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<String, String> {
+pub async fn remove_applied_crack(
+    app: tauri::AppHandle,
+    app_id: u32,
+) -> Result<RemoveCrackResult, String> {
     let steam_root = crate::commands::command_steam_path(&app)?;
     let _mutation = crate::core::game_mutations::acquire(
         std::path::Path::new(&steam_root),
@@ -205,17 +219,37 @@ pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<
 
     crate::desk_log_info!(
         "crack",
-        "Removed crack for AppID {}: {} game file(s), {} backup file(s)",
+        "Removed crack for AppID {}: {} game file(s), {} backup file(s), {} missing original(s)",
         app_id,
         summary.removed_from_game,
-        summary.removed_from_backup
+        summary.removed_from_backup,
+        summary.missing_original_backups.len()
     );
 
     Ok(removal_outcome(summary))
 }
 
-fn removal_outcome(summary: crack::CrackRemovalSummary) -> String {
-    match (summary.removed_from_game, summary.removed_from_backup) {
+fn missing_originals_warning(paths: &[PathBuf]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let names = paths
+        .iter()
+        .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut message = format!(
+        "The crack was removed, but original backup files could not be found so they were not \
+         restored. Verify the game file integrity to restore them: {VERIFY_INTEGRITY_STEPS}."
+    );
+    if !names.is_empty() {
+        message.push_str(&format!(" Missing originals: {names}."));
+    }
+    Some(message)
+}
+
+fn removal_outcome(summary: crack::CrackRemovalSummary) -> RemoveCrackResult {
+    let message = match (summary.removed_from_game, summary.removed_from_backup) {
         (game, backup) if game > 0 && backup > 0 => format!(
             "Removed {game} crack file(s) from the game and deleted the saved crack backup."
         ),
@@ -224,7 +258,9 @@ fn removal_outcome(summary: crack::CrackRemovalSummary) -> String {
             format!("Deleted the saved crack backup ({backup} file(s)).")
         }
         _ => "No applied crack files or saved crack backup were found.".to_string(),
-    }
+    };
+    let warning = missing_originals_warning(&summary.missing_original_backups);
+    RemoveCrackResult { message, warning }
 }
 
 /// Turn one crack run into the value the UI shows, or into an error.
@@ -337,29 +373,63 @@ mod tests {
             removal_outcome(crack::CrackRemovalSummary {
                 removed_from_game: 2,
                 removed_from_backup: 2,
+                missing_original_backups: Vec::new(),
             }),
-            "Removed 2 crack file(s) from the game and deleted the saved crack backup."
+            RemoveCrackResult {
+                message:
+                    "Removed 2 crack file(s) from the game and deleted the saved crack backup."
+                        .to_string(),
+                warning: None,
+            }
         );
         assert_eq!(
             removal_outcome(crack::CrackRemovalSummary {
                 removed_from_game: 3,
                 removed_from_backup: 0,
+                missing_original_backups: Vec::new(),
             }),
-            "Removed 3 crack file(s) from the game."
+            RemoveCrackResult {
+                message: "Removed 3 crack file(s) from the game.".to_string(),
+                warning: None,
+            }
         );
         assert_eq!(
             removal_outcome(crack::CrackRemovalSummary {
                 removed_from_game: 0,
                 removed_from_backup: 4,
+                missing_original_backups: Vec::new(),
             }),
-            "Deleted the saved crack backup (4 file(s))."
+            RemoveCrackResult {
+                message: "Deleted the saved crack backup (4 file(s)).".to_string(),
+                warning: None,
+            }
         );
         assert_eq!(
             removal_outcome(crack::CrackRemovalSummary {
                 removed_from_game: 0,
                 removed_from_backup: 0,
+                missing_original_backups: Vec::new(),
             }),
-            "No applied crack files or saved crack backup were found."
+            RemoveCrackResult {
+                message: "No applied crack files or saved crack backup were found.".to_string(),
+                warning: None,
+            }
         );
+    }
+
+    #[test]
+    fn removal_outcome_includes_verify_integrity_warning_when_originals_missing() {
+        let outcome = removal_outcome(crack::CrackRemovalSummary {
+            removed_from_game: 1,
+            removed_from_backup: 1,
+            missing_original_backups: vec![PathBuf::from("C:/Game/steam_api64.dll")],
+        });
+        assert_eq!(
+            outcome.message,
+            "Removed 1 crack file(s) from the game and deleted the saved crack backup."
+        );
+        let warning = outcome.warning.expect("expected warning");
+        assert!(warning.contains("Verify integrity of game files"));
+        assert!(warning.contains("steam_api64.dll"));
     }
 }

@@ -243,6 +243,7 @@ pub(crate) struct CrackRemovalOutcome {
     pub deleted: Vec<PathBuf>,
     pub already_original: Vec<PathBuf>,
     pub skipped_unrecognized: Vec<(String, PathBuf, String)>,
+    pub missing_original_backups: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,6 +343,7 @@ pub(crate) fn verified_original_paths_on_disk(
 /// Remove verified applied crack bytes: restore backed-up originals for
 /// replaced game files and delete crack-only files (pruning empty parents).
 /// Pristine originals in the backup remain immutable.
+#[cfg(test)]
 pub fn remove_applied_crack_files(
     app_id: u32,
     game_root: &Path,
@@ -382,13 +384,8 @@ pub(crate) fn remove_applied_crack_files_into(
         let _ = game_relative_path(&target, game_root)?;
         let record = inventory.files.get(&relative).expect("active record");
         let original = backup.original_dir().join(&relative);
-        if let Err(err) = verify_original(&original, record) {
-            if policy == CrackCleanupPolicy::OnlineConflictCleanup {
-                outcome.skipped_unrecognized.push((relative, target, err));
-                continue;
-            }
-            return Err(err);
-        }
+        let original_backup_error = verify_original(&original, record).err();
+        let mut drop_from_inventory = false;
         match optional_hash(&target)? {
             Some(current) => {
                 if record.original_sha256.as_ref() == Some(&current) {
@@ -400,14 +397,34 @@ pub(crate) fn remove_applied_crack_files_into(
                     || record.pending_sha256.as_ref() == Some(&current)
                 {
                     if let Some(original_hash) = record.original_sha256.as_deref() {
-                        atomic_copy(&original, &target, original_hash, true)?;
-                        crate::desk_log_info!(
-                            "crack",
-                            "AppID {}: restored original game file {}",
-                            app_id,
-                            target.display()
-                        );
-                        outcome.restored.push(target);
+                        if let Some(err) = original_backup_error {
+                            if policy == CrackCleanupPolicy::OnlineConflictCleanup {
+                                outcome.skipped_unrecognized.push((relative, target, err));
+                                continue;
+                            }
+                            fs::remove_file(&target)
+                                .map_err(|e| format!("Remove {}: {e}", target.display()))?;
+                            remove_empty_parents(&target, game_root);
+                            crate::desk_log_warn!(
+                                "crack",
+                                "AppID {}: deleted cracked file {} without restoring original ({})",
+                                app_id,
+                                target.display(),
+                                err
+                            );
+                            outcome.deleted.push(target.clone());
+                            outcome.missing_original_backups.push(target);
+                            drop_from_inventory = true;
+                        } else {
+                            atomic_copy(&original, &target, original_hash, true)?;
+                            crate::desk_log_info!(
+                                "crack",
+                                "AppID {}: restored original game file {}",
+                                app_id,
+                                target.display()
+                            );
+                            outcome.restored.push(target);
+                        }
                     } else {
                         fs::remove_file(&target)
                             .map_err(|e| format!("Remove {}: {e}", target.display()))?;
@@ -452,30 +469,51 @@ pub(crate) fn remove_applied_crack_files_into(
             None => {
                 // Heal a missing replaced file from the verified original backup.
                 if let Some(original_hash) = record.original_sha256.as_deref() {
-                    atomic_copy(&original, &target, original_hash, true)?;
-                    crate::desk_log_info!(
-                        "crack",
-                        "AppID {}: healed missing original game file from backup {}",
-                        app_id,
-                        target.display()
-                    );
-                    outcome.restored.push(target);
+                    if let Some(err) = original_backup_error {
+                        if policy == CrackCleanupPolicy::OnlineConflictCleanup {
+                            outcome.skipped_unrecognized.push((relative, target, err));
+                            continue;
+                        }
+                        crate::desk_log_warn!(
+                            "crack",
+                            "AppID {}: cannot heal missing original game file {} ({})",
+                            app_id,
+                            target.display(),
+                            err
+                        );
+                        outcome.missing_original_backups.push(target);
+                        drop_from_inventory = true;
+                    } else {
+                        atomic_copy(&original, &target, original_hash, true)?;
+                        crate::desk_log_info!(
+                            "crack",
+                            "AppID {}: healed missing original game file from backup {}",
+                            app_id,
+                            target.display()
+                        );
+                        outcome.restored.push(target);
+                    }
                 }
             }
         }
-        let record = inventory.files.get_mut(&relative).expect("active record");
-        record.applied_sha256 = None;
-        record.pending_sha256 = None;
+        if drop_from_inventory {
+            inventory.files.remove(&relative);
+        } else {
+            let record = inventory.files.get_mut(&relative).expect("active record");
+            record.applied_sha256 = None;
+            record.pending_sha256 = None;
+        }
         save_recovery(backup, app_id, &inventory)?;
     }
     crate::desk_log_info!(
         "crack",
-        "AppID {}: crack removal summary: {} restored, {} deleted, {} already original, {} skipped",
+        "AppID {}: crack removal summary: {} restored, {} deleted, {} already original, {} skipped, {} missing original backup(s)",
         app_id,
         outcome.restored.len(),
         outcome.deleted.len(),
         outcome.already_original.len(),
-        outcome.skipped_unrecognized.len()
+        outcome.skipped_unrecognized.len(),
+        outcome.missing_original_backups.len()
     );
     // Also repairs/clears a legacy inventory after an interrupted final save.
     save_recovery(backup, app_id, &inventory)?;
@@ -1267,5 +1305,38 @@ mod tests {
         assert!(!game.join("OnlineFix.ini").exists());
         assert!(!game.join("steam_emu.ini").exists());
         assert!(applied_paths(&backup, APP_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn remove_deletes_cracked_file_and_reports_missing_original_backup() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("steam_api64.dll"), b"orig-steam").unwrap();
+        fs::write(staging.join("steam_api64.dll"), b"cracked-steam").unwrap();
+
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+        // Simulate backup/<appId>/original/steam_api64.dll being deleted.
+        fs::remove_file(backup.original_dir().join("steam_api64.dll")).unwrap();
+
+        let mut outcome = CrackRemovalOutcome::default();
+        remove_applied_crack_files_into(
+            APP_ID,
+            &game,
+            &backup,
+            CrackCleanupPolicy::Strict,
+            &mut outcome,
+        )
+        .unwrap();
+
+        assert!(!game.join("steam_api64.dll").exists());
+        assert_eq!(outcome.deleted, vec![game.join("steam_api64.dll")]);
+        assert_eq!(
+            outcome.missing_original_backups,
+            vec![game.join("steam_api64.dll")]
+        );
+        assert!(applied_paths(&backup, APP_ID).unwrap().is_empty());
+        assert!(!load_recovery(&backup, APP_ID)
+            .unwrap()
+            .files
+            .contains_key("steam_api64.dll"));
     }
 }

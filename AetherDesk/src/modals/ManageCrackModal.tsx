@@ -5,15 +5,20 @@ import type { CrackTargetGame } from './CrackModal';
 import { toErrorMessage } from '../util/errors';
 import { toast } from '../ui/toastStore';
 
+export interface RemoveCrackResult {
+  message: string;
+  warning?: string | null;
+}
+
 export interface ManageCrackModalProps {
   game: CrackTargetGame;
   /**
    * Current crack was removed and backup cleared; open CrackModal directly
    * without going through SavedCrackModal.
    */
-  onNewCrack: (cleanupMessage: string) => void;
+  onNewCrack: (cleanupMessage: string, warning?: string) => void;
   /** Current crack was removed and backup cleared; stay on Home. */
-  onRemoved: (message: string) => void;
+  onRemoved: (message: string, warning?: string) => void;
   /** Close without modifying the game or its backup. */
   onCancel: () => void;
 }
@@ -33,13 +38,14 @@ export const ManageCrackModal = ({ game, onNewCrack, onRemoved, onCancel }: Mana
     if (isBusy) return;
     setBusyAction(action);
     try {
-      const message: string = await invoke('remove_applied_crack', {
+      const result = await invoke<RemoveCrackResult>('remove_applied_crack', {
         appId: Number(game.appId),
       });
+      const warning = result.warning ?? undefined;
       if (action === 'new') {
-        onNewCrack(message);
+        onNewCrack(result.message, warning);
       } else {
-        onRemoved(message);
+        onRemoved(result.message, warning);
       }
     } catch (err: unknown) {
       toast.error(toErrorMessage(err));

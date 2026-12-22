@@ -119,7 +119,10 @@ describe('HomeView game actions', () => {
     let status = { hasAppliedCrack: true, hasSavedCrack: true };
     const removeMock = vi.fn(() => {
       status = { hasAppliedCrack: false, hasSavedCrack: false };
-      return 'Removed 2 crack file(s) from the game and deleted the saved crack backup.';
+      return {
+        message: 'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+        warning: null,
+      };
     });
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
@@ -165,7 +168,10 @@ describe('HomeView game actions', () => {
       get_crack_status: () => status,
       remove_applied_crack: () => {
         status = { hasAppliedCrack: false, hasSavedCrack: false };
-        return 'Removed 1 crack file(s) from the game and deleted the saved crack backup.';
+        return {
+          message: 'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+          warning: null,
+        };
       },
     });
     useLibraryGamesMock.mockReturnValue({
@@ -190,6 +196,44 @@ describe('HomeView game actions', () => {
     // Closing CrackModal without applying leaves the game on Apply Crack.
     await user.click(screen.getByRole('button', { name: '×' }));
     expect(await screen.findByRole('button', { name: 'Apply Crack' })).toBeInTheDocument();
+  });
+
+  it('shows CleanupModal warning when removing a crack with missing original backups', async () => {
+    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: () => status,
+      remove_applied_crack: () => {
+        status = { hasAppliedCrack: false, hasSavedCrack: false };
+        return {
+          message: 'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+          warning:
+            'The crack was removed, but original backup files could not be found so they were not restored. Verify the game file integrity to restore them. Missing originals: steam_api64.dll.',
+        };
+      },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(await screen.findByRole('button', { name: 'Manage Crack' }));
+    await user.click(screen.getByRole('button', { name: 'Remove Crack' }));
+
+    expect(await screen.findByText('Crack files removed')).toBeInTheDocument();
+    expect(screen.getByText(/Missing originals: steam_api64\.dll\./)).toBeInTheDocument();
+    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+    await user.click(closeButtons[closeButtons.length - 1]);
+    await waitFor(() => expect(screen.queryByText('Crack files removed')).not.toBeInTheDocument());
   });
 
   it('ignores a stale get_crack_status response when switching games quickly', async () => {

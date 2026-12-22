@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalShell } from '../ui/ModalShell';
 import type { CrackTargetGame } from './CrackModal';
+import type { RemoveCrackResult } from './ManageCrackModal';
 import { toErrorMessage } from '../util/errors';
 import { toast } from '../ui/toastStore';
 
@@ -15,7 +16,7 @@ export interface SavedCrackModalProps {
   /**
    * NO — applied crack was removed from the game; open the normal drop modal.
    */
-  onDeclined: (cleanupMessage?: string) => void;
+  onDeclined: (cleanupMessage?: string, warning?: string) => void;
   /** X / Escape / overlay — abort without changing the game. */
   onCancel: () => void;
 }
@@ -44,10 +45,10 @@ export const SavedCrackModal = ({ game, onReapplied, onDeclined, onCancel }: Sav
   const handleNo = async () => {
     setIsBusy(true);
     try {
-      const message: string = await invoke('remove_applied_crack', {
+      const result = await invoke<RemoveCrackResult>('remove_applied_crack', {
         appId: Number(game.appId),
       });
-      onDeclined(message);
+      onDeclined(result.message, result.warning ?? undefined);
     } catch (err: unknown) {
       // Still open the drop modal — cleanup failure should not trap the user.
       onDeclined(`Could not fully remove the previous crack: ${toErrorMessage(err)}`);

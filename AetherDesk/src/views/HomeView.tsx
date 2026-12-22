@@ -6,6 +6,7 @@ import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
 import { ManageCrackModal } from '../modals/ManageCrackModal';
 import { SavedCrackModal } from '../modals/SavedCrackModal';
+import { CleanupModal } from '../modals/CleanupModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import type { SteamDlcTargetGame } from '../types/dlc';
@@ -89,6 +90,7 @@ export const HomeView = memo(function HomeView() {
   const [crackTarget, setCrackTarget] = useState<CrackTargetGame | null>(null);
   // Manage Crack modal target (game has an active applied crack).
   const [manageCrackTarget, setManageCrackTarget] = useState<CrackTargetGame | null>(null);
+  const [crackRemovalWarning, setCrackRemovalWarning] = useState<string | null>(null);
   // Saved-crack reuse prompt (backup/<appId>/crack already populated, not applied).
   const [savedCrackTarget, setSavedCrackTarget] = useState<CrackTargetGame | null>(null);
   const [crackStatus, setCrackStatus] = useState<CrackStatus>(EMPTY_CRACK_STATUS);
@@ -431,7 +433,7 @@ export const HomeView = memo(function HomeView() {
       {manageCrackTarget && (
         <ManageCrackModal
           game={manageCrackTarget}
-          onNewCrack={(cleanupMessage) => {
+          onNewCrack={(cleanupMessage, warning) => {
             const target = manageCrackTarget;
             crackProbeSeqRef.current += 1;
             setManageCrackTarget(null);
@@ -439,13 +441,19 @@ export const HomeView = memo(function HomeView() {
             if (cleanupMessage) {
               toast.info(cleanupMessage);
             }
+            if (warning) {
+              setCrackRemovalWarning(warning);
+            }
             setCrackTarget(target);
           }}
-          onRemoved={(message) => {
+          onRemoved={(message, warning) => {
             crackProbeSeqRef.current += 1;
             setManageCrackTarget(null);
             setCrackStatus(EMPTY_CRACK_STATUS);
             toast.success(message);
+            if (warning) {
+              setCrackRemovalWarning(warning);
+            }
           }}
           onCancel={() => setManageCrackTarget(null)}
         />
@@ -461,13 +469,16 @@ export const HomeView = memo(function HomeView() {
               void refreshCrackStatus(liveGame.id);
             }
           }}
-          onDeclined={(cleanupMessage) => {
+          onDeclined={(cleanupMessage, warning) => {
             const target = savedCrackTarget;
             crackProbeSeqRef.current += 1;
             setSavedCrackTarget(null);
             setCrackStatus(EMPTY_CRACK_STATUS);
             if (cleanupMessage) {
               toast.info(cleanupMessage);
+            }
+            if (warning) {
+              setCrackRemovalWarning(warning);
             }
             setCrackTarget(target);
           }}
@@ -489,6 +500,15 @@ export const HomeView = memo(function HomeView() {
               void refreshCrackStatus(liveGame.id);
             }
           }}
+        />
+      )}
+
+      {crackRemovalWarning && (
+        <CleanupModal
+          mode="warning"
+          title="Crack files removed"
+          text={crackRemovalWarning}
+          onClose={() => setCrackRemovalWarning(null)}
         />
       )}
 

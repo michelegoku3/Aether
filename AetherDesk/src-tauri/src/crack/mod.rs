@@ -317,36 +317,53 @@ pub fn reapply_saved_crack(
 }
 
 /// Outcome of removing an applied crack and clearing its saved backup.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CrackRemovalSummary {
     pub removed_from_game: usize,
     pub removed_from_backup: usize,
+    pub missing_original_backups: Vec<PathBuf>,
 }
 
 /// Revert every game file listed in the crack inventory and then delete the
 /// saved crack backup under `backup/crack/`.
 ///
 /// Ordering invariant: `backup/crack/` is cleared only after the game folder
-/// restoration succeeds, so a failed restore preserves recovery bytes.
-/// Originals under `backup/original/` remain immutable.
+/// cleanup succeeds, so a failed removal preserves recovery bytes. Originals
+/// under `backup/original/` remain immutable. When an original backup file is
+/// missing or altered, the cracked file is still deleted and reported in
+/// `missing_original_backups` so the UI can ask the user to verify game files.
 pub fn remove_applied_crack_from_game(
     app_id: u32,
     game_root: &Path,
     backup: &GameBackup,
 ) -> Result<CrackRemovalSummary, String> {
-    let removed_from_game = match apply::remove_applied_crack_files(app_id, game_root, backup) {
-        Ok(count) => count,
-        Err(err) => {
-            crate::desk_log_warn!(
-                "crack",
-                "AppID {}: game restore failed; keeping saved crack backup intact ({})",
-                app_id,
-                err
-            );
-            return Err(err);
-        }
-    };
+    let mut outcome = apply::CrackRemovalOutcome::default();
+    if let Err(err) = apply::remove_applied_crack_files_into(
+        app_id,
+        game_root,
+        backup,
+        apply::CrackCleanupPolicy::Strict,
+        &mut outcome,
+    ) {
+        crate::desk_log_warn!(
+            "crack",
+            "AppID {}: game restore failed; keeping saved crack backup intact ({})",
+            app_id,
+            err
+        );
+        return Err(err);
+    }
+    let removed_from_game = outcome.total_removed();
+    let missing_original_backups = outcome.missing_original_backups;
     let removed_from_backup = backup.clear_saved_crack()?;
+    if !missing_original_backups.is_empty() {
+        crate::desk_log_warn!(
+            "crack",
+            "AppID {}: removed crack with {} missing original backup(s); user should verify game files",
+            app_id,
+            missing_original_backups.len()
+        );
+    }
     crate::desk_log_info!(
         "crack",
         "AppID {}: removed crack ({} game file(s), {} backup file(s))",
@@ -357,6 +374,7 @@ pub fn remove_applied_crack_from_game(
     Ok(CrackRemovalSummary {
         removed_from_game,
         removed_from_backup,
+        missing_original_backups,
     })
 }
 
@@ -435,6 +453,7 @@ mod tests {
             CrackRemovalSummary {
                 removed_from_game: 2,
                 removed_from_backup: 2,
+                missing_original_backups: Vec::new(),
             }
         );
         assert!(!backup.has_saved_crack());
@@ -469,6 +488,7 @@ mod tests {
             CrackRemovalSummary {
                 removed_from_game: 1,
                 removed_from_backup: 1,
+                missing_original_backups: Vec::new(),
             }
         );
         assert!(!backup.has_saved_crack());
@@ -509,6 +529,7 @@ mod tests {
             CrackRemovalSummary {
                 removed_from_game: 0,
                 removed_from_backup: 1,
+                missing_original_backups: Vec::new(),
             }
         );
         assert!(!backup.has_saved_crack());
@@ -537,10 +558,30 @@ mod tests {
             CrackRemovalSummary {
                 removed_from_game: 2,
                 removed_from_backup: 2,
+                missing_original_backups: Vec::new(),
             }
         );
         assert!(!game.join("OnlineFix.ini").exists());
         assert_eq!(fs::read(game.join("a.dll")).unwrap(), b"original a");
+        assert!(!backup.has_saved_crack());
+    }
+
+    #[test]
+    fn remove_deletes_cracked_file_clears_backup_and_reports_missing_original() {
+        let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
+        assert!(result.is_ok());
+        fs::remove_file(backup.original_dir().join("a.dll")).unwrap();
+
+        let summary = remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap();
+        assert_eq!(
+            summary,
+            CrackRemovalSummary {
+                removed_from_game: 1,
+                removed_from_backup: 1,
+                missing_original_backups: vec![game.join("a.dll")],
+            }
+        );
+        assert!(!game.join("a.dll").exists());
         assert!(!backup.has_saved_crack());
     }
 
