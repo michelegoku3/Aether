@@ -149,11 +149,11 @@ pub fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
         }
         Err(crate::core::elevation::ElevationError::Cancelled) => {
             crate::desk_log_info!("lifecycle", "Elevated relaunch cancelled by user");
-            Err("Administrator elevation was cancelled.".to_string())
+            Err("Administrator permission was cancelled.".to_string())
         }
         Err(error) => {
             crate::desk_log_error!("lifecycle", "Elevated relaunch failed: {}", error);
-            Err(format!("Failed to restart as Administrator: {error}"))
+            Err("Could not restart as Administrator.".to_string())
         }
     }
 }

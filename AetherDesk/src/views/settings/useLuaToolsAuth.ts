@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ACQUISITION_STATE_EVENT, type AcquisitionSnapshot } from '../../constants/library';
+import { toErrorMessage } from '../../util/errors';
 import type { LuaToolsAuthStatus, LuaToolsUsage } from './types';
 
 const SIGNED_OUT: LuaToolsAuthStatus = { signedIn: false, displayName: null, email: null };
@@ -87,14 +88,15 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
     setModalOpen(false);
     setBusy(true);
     setOauthBusy(true);
-    showStatus('Complete the LuaTools OAuth sign-in in Discord or your browser...', 'info');
+    showStatus('Complete LuaTools sign-in in Discord or your browser…', 'info');
     try {
       const next = await invoke<LuaToolsAuthStatus>('sign_in_luatools');
       setAuth(next);
       void refreshUsage(next.signedIn);
       showStatus(`LuaTools connected${next.displayName ? ` as ${next.displayName}` : ''}.`, 'success');
     } catch (err) {
-      if (!String(err).toLowerCase().includes('cancelled')) showStatus(`LuaTools sign-in failed: ${err}`, 'error');
+      if (!toErrorMessage(err).toLowerCase().includes('cancelled'))
+        showStatus(`LuaTools sign-in failed: ${toErrorMessage(err)}`, 'error');
     } finally {
       setOauthBusy(false);
       setBusy(false);
@@ -106,7 +108,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
       await invoke('cancel_luatools_sign_in');
       showStatus('LuaTools sign-in cancelled.', 'info');
     } catch (err) {
-      showStatus(`Could not cancel LuaTools sign-in: ${err}`, 'error');
+      showStatus(`Could not cancel LuaTools sign-in: ${toErrorMessage(err)}`, 'error');
     } finally {
       setOauthBusy(false);
       setBusy(false);
@@ -129,9 +131,9 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
       setModalOpen(false);
       setMode('choice');
       setCode('');
-      showStatus(`LuaTools connected privately${next.displayName ? ` as ${next.displayName}` : ''}.`, 'success');
+      showStatus(`LuaTools connected via code${next.displayName ? ` as ${next.displayName}` : ''}.`, 'success');
     } catch (err) {
-      setError(String(err));
+      setError(toErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -146,7 +148,7 @@ export function useLuaToolsAuth(showStatus: (text: string, kind: StatusKind) => 
       setUsage(null);
       showStatus('LuaTools disconnected.', 'success');
     } catch (err) {
-      showStatus(`LuaTools sign-out failed: ${err}`, 'error');
+      showStatus(`LuaTools sign-out failed: ${toErrorMessage(err)}`, 'error');
     } finally {
       setBusy(false);
     }

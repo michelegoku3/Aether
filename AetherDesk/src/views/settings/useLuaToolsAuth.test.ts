@@ -60,7 +60,7 @@ describe('useLuaToolsAuth', () => {
     expect(invokeMock).toHaveBeenCalledWith('sign_in_luatools_with_code', { code: 'ABC123' });
     expect(result.current.auth).toEqual(signedIn);
     expect(result.current.modalOpen).toBe(false);
-    expect(showStatus).toHaveBeenCalledWith('LuaTools connected privately as Luie.', 'success');
+    expect(showStatus).toHaveBeenCalledWith('LuaTools connected via code as Luie.', 'success');
   });
 
   it('supports OAuth cancellation and clears busy state', async () => {

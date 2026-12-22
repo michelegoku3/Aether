@@ -56,7 +56,7 @@ pub(crate) fn launch_patch_installer(source: &Path, game_root: &Path) -> Result<
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (source, game_root);
-        Err("unsupported platform".to_string())
+        Err("Unsupported platform.".to_string())
     }
     #[cfg(target_os = "windows")]
     {
@@ -82,9 +82,9 @@ pub(crate) fn launch_patch_installer(source: &Path, game_root: &Path) -> Result<
                     Some(PATCH_INSTALLER_BUDGET),
                 ) {
                     Ok(0) => Ok(()),
-                    Ok(code) => Err(format!("patch installer exited with code {code}")),
+                    Ok(code) => Err(format!("Patch installer exited with code {code}.")),
                     Err(crate::core::elevation::ElevationError::Cancelled) => {
-                        Err("patch installer elevation was cancelled by the user".to_string())
+                        Err("Patch installer elevation was cancelled.".to_string())
                     }
                     Err(crate::core::elevation::ElevationError::TimedOut(budget)) => {
                         Err(format!("patch installer did not exit within {budget:?}"))
@@ -301,8 +301,8 @@ pub fn remove_applied_crack_from_game(
 /// Error shown when a crack is applied while UCOnline2 is active: the two
 /// Spacewar stacks overwrite each other, so UCO2 must be turned off first.
 pub const UCO2_ACTIVE_ERROR: &str =
-    "UCOnline2 is active in this game folder. Disable UCOnline2 first, apply the crack, then \
-     enable UCOnline2 again only if the crack is not online-fix.me.";
+    "UCO2 is active in this game folder. Disable UCO2 first, apply the crack, then \
+     enable UCO2 again only if the crack is not online-fix.me.";
 
 /// True when UCOnline2 files are present in the game folder.
 pub fn has_active_uco2(game_root: &Path) -> bool {

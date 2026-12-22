@@ -7,6 +7,7 @@ import { useModalDismiss } from '../../hooks/useModalDismiss';
 import type { StoreGameResult } from '../../hooks/useStoreSearch';
 import type { LuaManifestRow } from '../../modals/SpecificVersionModal';
 import { toast } from '../../ui/toastStore';
+import { toErrorMessage } from '../../util/errors';
 
 export type StoreDownloadSource = 'hubcap' | 'luatools' | 'ryuu' | 'depotbox';
 
@@ -113,19 +114,19 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
     const settings = await getSettings();
     const apiKey = apiKeyFor(source, settings);
     if (source === 'hubcap' && (!apiKey || apiKey.trim() === '')) {
-      toast.error('Error: Please enter your Hubcap API Key in Settings first!');
+      toast.error('Please enter your Hubcap API key in Settings first.');
       return null;
     }
     if (source === 'ryuu' && (!apiKey || apiKey.trim() === '')) {
-      toast.error('Error: Please enter your Ryuu API Key in Settings first!');
+      toast.error('Please enter your Ryuu API key in Settings first.');
       return null;
     }
     if (source === 'depotbox' && (!apiKey || apiKey.trim() === '')) {
-      toast.error('Error: Please enter your DepotBox API Key in Settings first!');
+      toast.error('Please enter your DepotBox API key in Settings first.');
       return null;
     }
     if (!settings.steam_path?.trim()) {
-      toast.error('Error: Please specify the Steam path in Settings first!');
+      toast.error('Please specify the Steam path in Settings first.');
       return null;
     }
 
@@ -168,7 +169,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       toast.success(result);
       void onRefreshUsage?.();
     } catch (error) {
-      toast.error(`Download failed: ${error}`);
+      toast.error(`Download failed: ${toErrorMessage(error)}`);
       setIsRequesting(false);
     }
   };
@@ -190,7 +191,7 @@ export function useStoreDownload({ onRefreshUsage }: Params) {
       setIsRequesting(false);
       void onRefreshUsage?.();
     } catch (error) {
-      toast.error(`Specific version setup failed: ${error}`);
+      toast.error(`Specific version setup failed: ${toErrorMessage(error)}`);
       setIsRequesting(false);
     }
   };

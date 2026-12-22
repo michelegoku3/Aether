@@ -113,7 +113,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         return;
       }
     } catch (err) {
-      toast.error(`Failed to check UCOnline2 status: ${toErrorMessage(err)}`);
+      toast.error(`Failed to check UCO2 status: ${toErrorMessage(err)}`);
       return;
     }
     await executeEnable();
@@ -157,7 +157,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       await invoke('clear_online_preferences', { appId });
       setRequest(emptyRequest(appId));
     } catch (err) {
-      toast.error(`Reset failed: ${err}`);
+      toast.error(`Reset failed: ${toErrorMessage(err)}`);
     }
   };
 
@@ -165,7 +165,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
     try {
       await openInFileManager(folder);
     } catch (err) {
-      toast.error(`Could not open the folder: ${err}`);
+      toast.error(`Could not open the folder: ${toErrorMessage(err)}`);
     }
   };
 
@@ -244,7 +244,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       {cleanupConfirm && (
         <CleanupModal
           mode="confirm"
-          title="Remove UCOnline2 files?"
+          title="Remove UCO2 files?"
           text={cleanupConfirm}
           busy={cleanupBusy}
           onConfirm={() => void confirmCleanup()}
@@ -254,7 +254,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
       {cleanupWarning && (
         <CleanupModal
           mode="warning"
-          title="UCOnline2 files removed"
+          title="UCO2 files removed"
           text={cleanupWarning}
           onClose={() => setCleanupWarning(null)}
         />

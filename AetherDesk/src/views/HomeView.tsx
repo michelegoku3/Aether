@@ -204,7 +204,8 @@ export const HomeView = memo(function HomeView() {
 
       toast.show(result.message, result.success ? 'success' : 'error');
     } catch (err: unknown) {
-      toast.error(`Steamless failed: ${toErrorMessage(err)}`);
+      const detail = toErrorMessage(err);
+      toast.error(/^steamless\b/i.test(detail) ? detail : `Steamless failed: ${detail}`);
     } finally {
       setIsSteamlessRunning(false);
     }

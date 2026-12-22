@@ -467,7 +467,7 @@ pub async fn set_aetheronline(
                     if foreign.uco2 && !crate::commands::online::uco2_enabled(app_id) {
                         foreign.refuse_online_aether_uco2()
                     } else {
-                        "Disable UCO2 first — Online Aether and UCO2 cannot share a process."
+                        "Disable UCO2 first — AetherOnline and UCO2 cannot share a process."
                             .to_string()
                     },
                 );
@@ -513,7 +513,10 @@ pub async fn set_aetheronline(
         })
     })
     .await
-    .map_err(|e| format!("set_aetheronline task failed: {e}"))?
+    .map_err(|e| {
+        crate::desk_log_error!("steam", "set_aetheronline task failed: {e}");
+        "Could not update AetherOnline setting.".to_string()
+    })?
 }
 
 /// True when the game has an active showonline marker for Aether.

@@ -710,7 +710,7 @@ describe('useSettingsController', () => {
       await result.current.save();
     });
 
-    expect(latestToast().text).toContain('Invalid App ID');
+    expect(latestToast().text).toContain('Invalid AppID');
     expect(invokeMock.mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
   });
 

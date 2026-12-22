@@ -625,7 +625,10 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         const conflicts = results.filter((r) => r.phase === 'conflict').length;
         const synced = results.length - failed - conflicts;
         if (failed > 0 || conflicts > 0) {
-          showToast(`Synced ${synced}/${results.length} game(s) (${conflicts} conflict, ${failed} failed).`, 'error');
+          showToast(
+            `Synced ${synced}/${results.length} game(s) (${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'}, ${failed} failed).`,
+            'error'
+          );
         } else {
           showToast(`Synced ${synced} game(s) to cloud.`, 'success');
         }

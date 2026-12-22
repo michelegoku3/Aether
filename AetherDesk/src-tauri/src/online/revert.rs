@@ -23,7 +23,7 @@ const RESTORE_CHECKPOINT: &str = "rollback_pending.json";
 
 /// Text shown before the destructive, journal-less cleanup.
 const CONFIRM_CLEANUP_MESSAGE: &str =
-    "No recovery journal found. AetherDesk can remove the known UCOnline2 files, but some \
+    "No recovery journal found. AetherDesk can remove the known UCO2 files, but some \
      legitimate game files may also be removed. You can easily restore them by verifying the \
      game file integrity.\n\nContinue?";
 
@@ -54,20 +54,34 @@ pub fn disable(
     let backup_dir = backup_dir_for(backup_root, app_id);
     // Do not turn a corrupt/unreadable recovery index into an empty store.
     let mut store: OnlineStateStore = match fs::read_to_string(state_path) {
-        Ok(content) => serde_json::from_str(&content)
-            .map_err(|e| format!("Invalid online state {}: {e}", state_path.display()))?,
+        Ok(content) => serde_json::from_str(&content).map_err(|e| {
+            crate::desk_log_error!(
+                "online",
+                "Invalid online state {}: {e}",
+                state_path.display()
+            );
+            "Could not read the online state file.".to_string()
+        })?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => OnlineStateStore::default(),
         Err(error) => {
-            return Err(format!(
+            crate::desk_log_error!(
+                "online",
                 "Read online state {}: {error}",
                 state_path.display()
-            ))
+            );
+            return Err("Could not read the online state file.".to_string());
         }
     };
     let journal_path = backup_dir.join("journal.json");
     let mut journal: Journal = match fs::read_to_string(&journal_path) {
-        Ok(content) => serde_json::from_str(&content)
-            .map_err(|e| format!("Invalid recovery journal {}: {e}", journal_path.display()))?,
+        Ok(content) => serde_json::from_str(&content).map_err(|e| {
+            crate::desk_log_error!(
+                "online",
+                "Invalid recovery journal {}: {e}",
+                journal_path.display()
+            );
+            "Could not read the online recovery journal.".to_string()
+        })?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return handle_missing_journal(
                 app_id,
@@ -79,10 +93,12 @@ pub fn disable(
             );
         }
         Err(error) => {
-            return Err(format!(
+            crate::desk_log_error!(
+                "online",
                 "Read recovery journal {}: {error}",
                 journal_path.display()
-            ))
+            );
+            return Err("Could not read the online recovery journal.".to_string());
         }
     };
 
@@ -124,7 +140,7 @@ fn handle_missing_journal(
             });
         }
         let root = game_root.ok_or_else(|| {
-            "The game folder is unknown; cannot remove UCOnline2 files safely.".to_string()
+            "The game folder could not be found. Cannot remove UCO2 files safely.".to_string()
         })?;
         let removed = cleanup_orphaned_uco2(root)?;
         if record_exists {
@@ -138,16 +154,21 @@ fn handle_missing_journal(
             backup_has_content.then_some(backup_dir),
         );
         return Ok(DisableOutcome::Done {
-            message: "Online disabled: UCOnline2 files removed without a recovery journal.".into(),
+            message: "Online disabled. UCO2 files removed without a recovery journal.".into(),
             warning: Some(warning),
         });
     }
 
     if backup_has_content {
-        return Err(format!(
+        crate::desk_log_warn!(
+            "online",
             "Recovery journal is missing at {}; backups retained for manual recovery",
             backup_dir.join("journal.json").display()
-        ));
+        );
+        return Err(
+            "Recovery journal is missing. Existing backups were kept for manual recovery."
+                .to_string(),
+        );
     }
 
     if record_exists && game_root.is_none() {
@@ -157,7 +178,7 @@ fn handle_missing_journal(
             app_id
         );
         return Err(
-            "Recovery journal is missing and the game folder could not be located; state preserved to avoid stranding UCOnline2 files."
+            "Recovery journal is missing and the game folder could not be located. State was preserved to avoid leaving UCO2 files behind."
                 .to_string(),
         );
     }
@@ -165,7 +186,7 @@ fn handle_missing_journal(
     if record_exists {
         store.remove(app_id, state_path)?;
         return Ok(DisableOutcome::Done {
-            message: "No tracked UCOnline2 deployment to restore; stale state cleared.".into(),
+            message: "No tracked UCO2 deployment to restore. Stale state cleared.".into(),
             warning: None,
         });
     }

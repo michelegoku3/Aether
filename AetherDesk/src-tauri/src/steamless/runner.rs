@@ -49,12 +49,16 @@ impl SteamlessRunner {
         if output.timed_out || !output.status.success() {
             let detail =
                 map_steamless_failure(request, &output.stdout, &output.stderr, output.timed_out);
+            crate::desk_log_warn!(
+                "steamless",
+                "Steamless exited unsuccessfully (status={}, timed_out={}): {}",
+                output.status,
+                output.timed_out,
+                request.exe_path.display()
+            );
             return Ok(failure_result(
                 request,
-                format!(
-                    "{detail} Process status: {}. Original unchanged.",
-                    output.status
-                ),
+                format!("{detail} Original unchanged."),
                 &output,
             ));
         }
@@ -289,20 +293,39 @@ pub(crate) fn recover_interrupted_swap(original: &Path) -> Result<bool, String> 
     let raw = match fs::read_to_string(&journal_path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("Cannot read Steamless swap journal: {e}")),
+        Err(e) => {
+            crate::desk_log_error!(
+                "steamless",
+                "Cannot read Steamless swap journal {}: {e}",
+                journal_path.display()
+            );
+            return Err(
+                "Could not recover from an interrupted Steamless run. Check logs for details."
+                    .to_string(),
+            );
+        }
     };
-    let journal: SteamlessSwapJournal =
-        serde_json::from_str(&raw).map_err(|e| format!("Corrupt Steamless swap journal: {e}"))?;
+    let journal: SteamlessSwapJournal = serde_json::from_str(&raw).map_err(|e| {
+        crate::desk_log_error!(
+            "steamless",
+            "Corrupt Steamless swap journal {}: {e}",
+            journal_path.display()
+        );
+        "Could not recover from an interrupted Steamless run. Check logs for details.".to_string()
+    })?;
     let backup = PathBuf::from(&journal.backup);
     let snapshot = PathBuf::from(&journal.snapshot);
     let mut recovered = false;
     if !original.exists() && backup.is_file() {
         fs::rename(&backup, original).map_err(|e| {
-            format!(
+            crate::desk_log_error!(
+                "steamless",
                 "Failed to recover Steamless backup {} -> {}: {e}",
                 backup.display(),
                 original.display()
-            )
+            );
+            "Could not restore the original executable from the Steamless backup. Restore it manually from the backup file."
+                .to_string()
         })?;
         recovered = true;
         crate::desk_log_warn!(
@@ -321,10 +344,15 @@ fn replace_executable(original: &Path, snapshot: &Path, backup: &Path) -> Result
     recover_interrupted_swap(original)?;
     match fs::symlink_metadata(backup) {
         Ok(_) => {
-            return Err(format!(
+            crate::desk_log_warn!(
+                "steamless",
                 "Refusing to overwrite existing Steamless backup {}",
                 backup.display()
-            ))
+            );
+            return Err(
+                "A Steamless backup already exists for this executable. Restore or remove it first."
+                    .to_string(),
+            );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
@@ -381,17 +409,32 @@ fn restore_after_failed_replace(
         Err(error) => Err(error),
     };
     match restoration {
-        Ok(()) => format!(
-            "Could not replace executable: {replace_error}. Original restored at {}.",
-            original.display()
-        ),
+        Ok(()) => {
+            crate::desk_log_warn!(
+                "steamless",
+                "Could not replace executable {}: {replace_error}. Original restored.",
+                original.display()
+            );
+            format!(
+                "Could not replace executable: {replace_error}. The original file was restored."
+            )
+        }
         Err(restore_error) => {
+            crate::desk_log_error!(
+                "steamless",
+                "Could not replace {} ({replace_error}) and could not restore backup {} ({restore_error})",
+                original.display(),
+                backup.display()
+            );
             let recovery = if backup.is_file() {
-                "Original backup retained at"
+                "Original backup kept at"
             } else {
-                "Backup unavailable; last recovery location"
+                "Last recovery location"
             };
-            format!("Could not replace executable: {replace_error}. ORIGINAL NOT RESTORED: {restore_error}. {recovery} {} for manual recovery.", backup.display())
+            format!(
+                "Could not replace the executable and could not restore the original automatically. {recovery} {} for manual recovery.",
+                backup.display()
+            )
         }
     }
 }
@@ -422,7 +465,7 @@ fn map_steamless_failure(
 
     if combined.contains("all unpackers failed") {
         return format!(
-            "Steamless detected protected-code markers in {}, but none of the bundled unpackers support this wrapper variant yet.",
+            "Steamless detected protected-code markers in {}, but none of the bundled unpackers support this wrapper variant yet. Try applying a crack instead.",
             exe_name
         );
     }
@@ -438,7 +481,7 @@ fn map_steamless_failure(
     }
 
     format!(
-        "Steamless did not produce an unpacked executable for {}. The file may not be protected, or may use an unsupported wrapper variant.",
+        "Steamless did not produce an unpacked executable for {}. The file may not be protected, or may use an unsupported wrapper variant. Try applying a crack instead.",
         exe_name
     )
 }
@@ -662,7 +705,7 @@ mod tests {
         fs::write(&original, b"original sentinel").unwrap();
         let error =
             replace_executable(&original, &temp.path().join("missing.tmp"), &backup).unwrap_err();
-        assert!(error.contains("Original restored"));
+        assert!(error.contains("The original file was restored."));
         assert_eq!(fs::read(original).unwrap(), b"original sentinel");
         assert!(!backup.exists());
     }
@@ -678,7 +721,7 @@ mod tests {
         fs::write(original.join("sentinel.txt"), b"collision sentinel").unwrap();
         let replace_error = fs::rename(temp.path().join("missing.tmp"), &original).unwrap_err();
         let error = restore_after_failed_replace(&original, &backup, &replace_error);
-        assert!(error.contains("ORIGINAL NOT RESTORED"));
+        assert!(error.contains("could not restore the original automatically"));
         assert!(error.contains(&backup.display().to_string()));
         assert_eq!(fs::read(backup).unwrap(), b"original sentinel");
         assert_eq!(
@@ -740,7 +783,7 @@ mod tests {
         fs::write(&original, b"new user sentinel").unwrap();
         let replacement_error = fs::rename(temp.path().join("missing.tmp"), &original).unwrap_err();
         let message = restore_after_failed_replace(&original, &backup, &replacement_error);
-        assert!(message.contains("ORIGINAL NOT RESTORED"));
+        assert!(message.contains("could not restore the original automatically"));
         assert_eq!(fs::read(original).unwrap(), b"new user sentinel");
         assert_eq!(fs::read(backup).unwrap(), b"original backup");
     }
@@ -760,7 +803,7 @@ mod tests {
             .unwrap();
         let replacement_error = fs::rename(temp.path().join("missing.tmp"), &original).unwrap_err();
         let message = restore_after_failed_replace(&original, &backup, &replacement_error);
-        assert!(message.contains("ORIGINAL NOT RESTORED"));
+        assert!(message.contains("could not restore the original automatically"));
         assert!(message.contains(&backup.display().to_string()));
         assert!(backup.is_file());
         assert!(!original.exists());

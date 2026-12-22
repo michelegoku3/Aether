@@ -63,7 +63,7 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
       });
       toast.success(message);
     } catch (err: unknown) {
-      toast.error(`${toErrorMessage(err)}`);
+      toast.error(toErrorMessage(err));
     } finally {
       setIsApplying(false);
     }

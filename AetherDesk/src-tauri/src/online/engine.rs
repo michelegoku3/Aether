@@ -80,19 +80,22 @@ impl OnlineEngine {
         let detection = inspect(game_root)?;
         let record = deploy::deploy(app_id, &detection, bundle, request, backup_root, state_path)?;
 
+        crate::desk_log_info!(
+            "online",
+            "Online enabled for app {} (ogAppId={}, spoof={}, backends: {})",
+            app_id,
+            record.og_app_id,
+            record.spoof_app_id,
+            if record.backends_deployed.is_empty() {
+                "none".to_string()
+            } else {
+                record.backends_deployed.join(", ")
+            }
+        );
+
         Ok(OnlineActionResult {
             success: true,
-            message: format!(
-                "Online enabled for app {} (ogAppId={}, spoof={}, backends: {}).",
-                app_id,
-                record.og_app_id,
-                record.spoof_app_id,
-                if record.backends_deployed.is_empty() {
-                    "none".to_string()
-                } else {
-                    record.backends_deployed.join(", ")
-                }
-            ),
+            message: format!("Online enabled for app {app_id}."),
             record: Some(record),
             confirmation_required: false,
             warning: None,
@@ -215,7 +218,7 @@ fn build_notices(
     if detection.steamless_applied {
         notices.push(
             "Steamless already processed one of the game executables: no conflict with \
-             UCOnline2."
+             UCO2."
                 .to_string(),
         );
     }
@@ -231,7 +234,7 @@ fn build_notices(
         Ok(_) => {
             if bundle.is_some_and(|item| item.overlay_proxy_dll().is_none()) {
                 notices.push(
-                    "Early overlay proxy is not in this UCOnline2 bundle: Shift+Tab may \
+                    "Early overlay proxy is not in this UCO2 bundle: Shift+Tab may \
                      be missing on engines that init graphics before steam_api."
                         .to_string(),
                 );

@@ -37,7 +37,7 @@ impl Uco2Bundle {
     /// Open a bundle from its root directory. `Err` if invalid.
     pub fn open(dir: PathBuf) -> Result<Self, String> {
         if !Self::is_valid_dir(&dir) {
-            return Err("UCOnline2 bundle not valid.".to_string());
+            return Err("UCO2 bundle is not valid.".to_string());
         }
         Ok(Self { dir })
     }
