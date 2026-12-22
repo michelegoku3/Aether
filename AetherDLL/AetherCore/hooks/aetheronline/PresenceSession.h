@@ -26,6 +26,7 @@ struct SessionSnapshot {
     steam::AppId realAppId = 0;         // AetherOnline: arms payload injection
     steam::AppId spoofedRealAppId = 0;  // AetherOnline or UCO2/OFME: real app behind 480 mask
     steam::AppId showOnlineAppId = 0;   // ShowOnline: wire-only presence rewrite
+    steam::AppId spawnedAppId = 0;      // Last non-480 app Steam asked us to spawn (cleared on EndSession)
     bool spacewarSpoofExpected = false; // UCO2/OFME spoof on disk at spawn time
 
     // "aetheronline" | "showonline" | "none" (diagnostics only).
@@ -57,6 +58,7 @@ std::shared_ptr<const SessionSnapshot> Current();
 steam::AppId RealAppId();
 steam::AppId SpoofedRealAppId();
 steam::AppId ShowOnlineAppId();
+steam::AppId SpawnedAppId();
 bool SpacewarSpoofExpected();
 
 } // namespace ac::presence

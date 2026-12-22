@@ -434,13 +434,6 @@ struct AetherCoreState {
     // spoof flag) lives in hooks/aetheronline/PresenceSession — owned by
     // AetherOnlineHooks::h_SpawnProcess, consumed via immutable snapshot.
 
-    // Last app Steam asked us to spawn (even in exclude/None). Used only to
-    // name a later Spacewar (480) spoof from UCO2/OFME. Cleared on a 480
-    // launch (direct UCO2/OFME launch, or the user playing Spacewar itself):
-    // the spoofed session is then named from its live pipe image, not from an
-    // earlier real game.
-    std::atomic<steam::AppId> lastSpawnedAppId{0};
-
     // ---- Presence runtime -------------------------------------------------
     // Wire-level friends/UI presence (GamesPlayed track + PersonaState inject).
     // Decoupled from GetAppIDForCurrentPipe / session identity. Guarded by mutex.

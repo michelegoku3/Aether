@@ -47,7 +47,7 @@ steam::AppId RealAppForSpoofedSession() {
     if (ofReal != 0 && ofReal != constants::kSpacewarAppId)
         return ofReal;
 
-    const steam::AppId spawned = g_state.lastSpawnedAppId.load();
+    const steam::AppId spawned = presence::SpawnedAppId();
     if (spawned != 0 && spawned != constants::kSpacewarAppId)
         return spawned;
 

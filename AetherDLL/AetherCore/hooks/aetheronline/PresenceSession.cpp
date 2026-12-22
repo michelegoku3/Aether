@@ -18,6 +18,7 @@ constexpr const char* kModule = "Presence";
 std::atomic<steam::AppId> s_realAppId{0};
 std::atomic<steam::AppId> s_spoofedRealAppId{0};
 std::atomic<steam::AppId> s_showOnlineAppId{0};
+std::atomic<steam::AppId> s_spawnedAppId{0};
 std::atomic<bool> s_spacewarSpoofExpected{false};
 
 std::mutex s_mutex;
@@ -29,6 +30,7 @@ void PublishLocked(SessionSnapshot next) {
     s_realAppId.store(next.realAppId, std::memory_order_release);
     s_spoofedRealAppId.store(next.spoofedRealAppId, std::memory_order_release);
     s_showOnlineAppId.store(next.showOnlineAppId, std::memory_order_release);
+    s_spawnedAppId.store(next.spawnedAppId, std::memory_order_release);
     s_spacewarSpoofExpected.store(next.spacewarSpoofExpected, std::memory_order_release);
     s_snapshot = std::make_shared<const SessionSnapshot>(next);
 }
@@ -40,11 +42,11 @@ void Publish(SessionSnapshot next) {
     const auto prev = s_snapshot;
     PublishLocked(next);
     AC_LOG_INFO(kModule,
-                "Session published: mode=%s real=%u spoofed_real=%u showonline=%u spoof_expected=%d "
-                "(was: mode=%s real=%u spoofed_real=%u showonline=%u).",
-                next.ModeText(), next.realAppId, s_snapshot->spoofedRealAppId, next.showOnlineAppId,
+                "Session published: mode=%s real=%u spoofed_real=%u showonline=%u spawned=%u spoof_expected=%d "
+                "(was: mode=%s real=%u spoofed_real=%u showonline=%u spawned=%u).",
+                next.ModeText(), next.realAppId, s_snapshot->spoofedRealAppId, next.showOnlineAppId, next.spawnedAppId,
                 next.spacewarSpoofExpected ? 1 : 0, prev->ModeText(), prev->realAppId, prev->spoofedRealAppId,
-                prev->showOnlineAppId);
+                prev->showOnlineAppId, prev->spawnedAppId);
 }
 
 void ClearShowOnline() {
@@ -63,12 +65,14 @@ void ClearShowOnline() {
 void EndSession() {
     std::lock_guard<std::mutex> lock(s_mutex);
     if (s_snapshot->realAppId == 0 && s_snapshot->spoofedRealAppId == 0 && s_snapshot->showOnlineAppId == 0 &&
-        !s_snapshot->spacewarSpoofExpected) {
+        s_snapshot->spawnedAppId == 0 && !s_snapshot->spacewarSpoofExpected) {
         return; // nothing was active; GamesPlayed empties arrive periodically
     }
+    const steam::AppId prevSpawned = s_snapshot->spawnedAppId;
     SessionSnapshot next; // all zero/empty
     PublishLocked(next);
-    AC_LOG_INFO(kModule, "Session ended: no running games reported; presence state reset.");
+    AC_LOG_INFO(kModule, "Session ended: no running games reported; presence state reset (was spawned=%u).",
+                prevSpawned);
 }
 
 std::shared_ptr<const SessionSnapshot> Current() {
@@ -79,6 +83,7 @@ std::shared_ptr<const SessionSnapshot> Current() {
 steam::AppId RealAppId() { return s_realAppId.load(std::memory_order_acquire); }
 steam::AppId SpoofedRealAppId() { return s_spoofedRealAppId.load(std::memory_order_acquire); }
 steam::AppId ShowOnlineAppId() { return s_showOnlineAppId.load(std::memory_order_acquire); }
+steam::AppId SpawnedAppId() { return s_spawnedAppId.load(std::memory_order_acquire); }
 bool SpacewarSpoofExpected() { return s_spacewarSpoofExpected.load(std::memory_order_acquire); }
 
 } // namespace ac::presence

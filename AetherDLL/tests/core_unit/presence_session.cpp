@@ -7,7 +7,28 @@ void PresenceSessionTest() {
     CHECK_EQ(ac::presence::RealAppId(), 0u);
     CHECK_EQ(ac::presence::SpoofedRealAppId(), 0u);
     CHECK_EQ(ac::presence::ShowOnlineAppId(), 0u);
+    CHECK_EQ(ac::presence::SpawnedAppId(), 0u);
     CHECK(!ac::presence::SpacewarSpoofExpected());
+
+    // spawnedAppId alone must be tracked and cleared by EndSession so an earlier
+    // Steam Library launch never leaks into a later direct-exe 480 launch.
+    {
+        ac::presence::SessionSnapshot snap;
+        snap.spawnedAppId = 2868840u;
+        ac::presence::Publish(snap);
+        CHECK_EQ(ac::presence::SpawnedAppId(), 2868840u);
+
+        ac::presence::EndSession();
+        CHECK_EQ(ac::presence::SpawnedAppId(), 0u);
+
+        // Publishing a snapshot with spawnedAppId = 0 clears it immediately.
+        snap.spawnedAppId = 2868840u;
+        ac::presence::Publish(snap);
+        CHECK_EQ(ac::presence::SpawnedAppId(), 2868840u);
+        ac::presence::SessionSnapshot cleared;
+        ac::presence::Publish(cleared);
+        CHECK_EQ(ac::presence::SpawnedAppId(), 0u);
+    }
 
     // UCO2/OFME launch: spoofedRealAppId is set for overlay/stats/callbacks,
     // while RealAppId stays 0 so AetherPayload.dll is never injected.

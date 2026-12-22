@@ -490,16 +490,6 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         // belongs to DirWatch, never to this process-creation hook.
         const LaunchDecision d = ResolveLaunchDecision(*gameId, cmdLine, exe, workDir);
 
-        if (d.realApp != 0 && d.realApp != constants::kSpacewarAppId) {
-            g_state.lastSpawnedAppId.store(d.realApp);
-        } else if (d.realApp == constants::kSpacewarAppId) {
-            // A 480 launch is the foreign-crack (UCO2/OFME) signature — or the
-            // user playing Spacewar itself. A real appid left over from an
-            // earlier launch must not be attributed to it: the spoofed
-            // session is named from its live pipe image instead
-            // (GamesPlayed::RealAppForSpoofedSession).
-            g_state.lastSpawnedAppId.store(0);
-        }
         // Verdict line for EVERY launch (including mode None / depot misses,
         // which the mask branches leave silent): with the build stamp this
         // tells you exactly what the DLL decided and why — marker read vs
@@ -518,6 +508,9 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         childCmd = PrepareChildCommandLine(cmdLine, d, childCmdStorage);
 
         presence::SessionSnapshot session;
+        // Track the last non-480 app Steam asked us to spawn inside the session
+        // snapshot so EndSession() clears it atomically with the other fields.
+        session.spawnedAppId = (d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
         ApplyLaunchMask(d, gameId, session);
         if (session.spoofedRealAppId != 0 || session.showOnlineAppId != 0) {
             g_state.hookTelemetry.RecordEffective(telemetry::HookId::SpawnProcess);
