@@ -127,6 +127,11 @@ impl SteamSyncDirection {
 
 static DOWNGRADE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+/// Returns `true` while a Steam client update/downgrade sync is active.
+pub fn is_in_progress() -> bool {
+    DOWNGRADE_IN_PROGRESS.load(Ordering::Acquire)
+}
+
 /// Process-wide mutual exclusion guard preventing concurrent downgrade runs.
 #[derive(Debug)]
 pub struct DowngradeGuard;
@@ -137,7 +142,11 @@ impl DowngradeGuard {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return Err("A Steam downgrade is already in progress.".to_string());
+            crate::desk_log_warn!(
+                "steam_sync",
+                "Refusing concurrent Steam client sync: another update/downgrade is already in progress"
+            );
+            return Err("A Steam client update/downgrade is already in progress.".to_string());
         }
         Ok(Self)
     }
@@ -1569,6 +1578,15 @@ mod tests {
         drop(first);
         let second = DowngradeGuard::try_acquire().expect("reacquire after drop");
         drop(second);
+    }
+
+    #[test]
+    fn is_in_progress_reflects_guard_lifecycle() {
+        assert!(!is_in_progress());
+        let guard = DowngradeGuard::try_acquire().expect("acquire guard");
+        assert!(is_in_progress());
+        drop(guard);
+        assert!(!is_in_progress());
     }
 
     #[test]

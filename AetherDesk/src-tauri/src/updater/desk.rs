@@ -70,6 +70,11 @@ impl Drop for UpdateSlot {
     }
 }
 
+/// Returns `true` while an AetherDesk portable update or restore is in flight.
+pub(crate) fn is_update_in_flight() -> bool {
+    UPDATE_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
 /// Claims the single update slot; `None` when another update is running.
 pub(crate) fn claim_update_slot() -> Option<UpdateSlot> {
     UPDATE_IN_FLIGHT

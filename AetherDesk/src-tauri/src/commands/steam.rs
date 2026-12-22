@@ -10,8 +10,36 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tauri_plugin_dialog::DialogExt;
 
+/// Returns `Err` when a Steam client sync, AetherDesk update, or AetherDLL
+/// operation is currently running so concurrent commands cannot corrupt files.
+pub(crate) fn ensure_no_active_update(op_name: &str) -> Result<(), String> {
+    let active = if crate::steam::downgrade::is_in_progress() {
+        Some("a Steam client update/downgrade")
+    } else if crate::updater::desk::is_update_in_flight() {
+        Some("an AetherDesk update")
+    } else if crate::commands::aether_dll::is_dll_op_in_flight() {
+        Some("an AetherDLL operation")
+    } else {
+        None
+    };
+
+    if let Some(label) = active {
+        crate::desk_log_warn!(
+            "lifecycle",
+            "Refusing {} while {} is in progress",
+            op_name,
+            label
+        );
+        return Err(format!(
+            "Cannot run {op_name} while {label} is in progress. Wait for it to finish first."
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn start_steam(app: tauri::AppHandle) -> Result<String, String> {
+    ensure_no_active_update("start_steam")?;
     crate::core::logger::reset_session_dedup();
     let settings = load_settings(&app);
     let steam_dir = std::path::PathBuf::from(&settings.steam_path);
@@ -37,6 +65,7 @@ pub fn start_steam(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
+    ensure_no_active_update("restart_steam")?;
     crate::core::logger::reset_session_dedup();
     crate::desk_log_info!(
         "lifecycle",
@@ -180,6 +209,7 @@ pub async fn block_steam_updates(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
+    ensure_no_active_update("block_steam_updates")?;
     // Write into the Steam folder: strict validation, readable error.
     let steam_path = command_steam_path(&app)?;
 
@@ -223,6 +253,7 @@ pub async fn unblock_steam_updates(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
+    ensure_no_active_update("unblock_steam_updates")?;
     let steam_path = command_steam_path(&app)?;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -262,6 +293,24 @@ pub async fn downgrade_steam_client(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
+    if crate::updater::desk::is_update_in_flight() {
+        crate::desk_log_warn!(
+            "steam_sync",
+            "Refusing downgrade_steam_client while an AetherDesk update is in progress"
+        );
+        return Err(
+            "An AetherDesk update is in progress. Wait for it to finish first.".to_string(),
+        );
+    }
+    if crate::commands::aether_dll::is_dll_op_in_flight() {
+        crate::desk_log_warn!(
+            "steam_sync",
+            "Refusing downgrade_steam_client while an AetherDLL operation is in progress"
+        );
+        return Err(
+            "An AetherDLL operation is in progress. Wait for it to finish first.".to_string(),
+        );
+    }
     let steam_path = command_steam_path(&app)?;
     let app_handle = app.clone();
     crate::steam::downgrade::run_steam_downgrade(&steam_path, allow_steam_kill, move |progress| {
@@ -894,5 +943,14 @@ mod tests {
             .err()
             .expect("should fail");
         assert!(err.contains("appinfo"));
+    }
+
+    #[test]
+    fn ensure_no_active_update_blocks_while_steam_sync_in_progress() {
+        let _guard = crate::steam::downgrade::DowngradeGuard::try_acquire().expect("acquire guard");
+        let err = ensure_no_active_update("restart_steam")
+            .err()
+            .expect("should block while Steam sync is running");
+        assert!(err.contains("Steam"));
     }
 }
