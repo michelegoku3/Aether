@@ -1,6 +1,7 @@
 #include "cases.h"
 #include "core/Settings.h"
 #include "hooks/aetheronline/LaunchPolicy.h"
+#include "utils/SteamLibraryPaths.h"
 
 void LaunchPolicyTest() {
     using ac::presence::IsAppExcluded;
@@ -63,5 +64,23 @@ void LaunchPolicyTest() {
         CHECK(!d.excluded);
         CHECK(d.mode == LaunchMode::ShowOnline);
         CHECK(!d.spacewarMask);
+    }
+
+    // IsPathUnderSteamLibrary: case-insensitive, slash-normalized, boundary-safe.
+    {
+        const std::vector<std::string> libs = {
+            R"(C:\Program Files (x86)\Steam\steamapps)",
+            R"(D:/SteamLibrary/steamapps/)",
+        };
+        CHECK(ac::steamlibrary::IsPathUnderSteamLibrary(
+            R"(D:\SteamLibrary\steamapps\common\Slay the Spire 2\SlayTheSpire2.exe)", libs));
+        CHECK(ac::steamlibrary::IsPathUnderSteamLibrary(
+            R"(d:/steamlibrary/steamapps/common/Slay the Spire 2/SlayTheSpire2.exe)", libs));
+        CHECK(ac::steamlibrary::IsPathUnderSteamLibrary(
+            R"(C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe)", libs));
+        CHECK(!ac::steamlibrary::IsPathUnderSteamLibrary(R"(D:\Repacks\Slay the Spire 2\SlayTheSpire2.exe)", libs));
+        CHECK(!ac::steamlibrary::IsPathUnderSteamLibrary(R"(D:\SteamLibrary\steamapps2\common\game.exe)", libs));
+        CHECK(!ac::steamlibrary::IsPathUnderSteamLibrary("", libs));
+        CHECK(!ac::steamlibrary::IsPathUnderSteamLibrary(R"(D:\SteamLibrary\steamapps\common\game.exe)", {}));
     }
 }

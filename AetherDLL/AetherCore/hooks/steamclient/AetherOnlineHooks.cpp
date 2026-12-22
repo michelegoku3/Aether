@@ -436,7 +436,8 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         // Track the last non-480 app Steam asked us to spawn inside the session
         // snapshot so EndSession() clears it atomically with the other fields.
         // Excluded apps never populate spawnedAppId so later 480 launches stay clean.
-        session.spawnedAppId = (!d.excluded && d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
+        session.spawnedAppId =
+            (!d.excluded && d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
         ApplyLaunchMask(d, gameId, session);
         if (session.spoofedRealAppId != 0 || session.showOnlineAppId != 0) {
             g_state.hookTelemetry.RecordEffective(telemetry::HookId::SpawnProcess);

@@ -45,4 +45,40 @@ inline std::vector<std::string> SteamAppsDirs(const std::string& steamInstallPat
     return dirs;
 }
 
+inline std::string NormalizeLibraryPath(const std::string& path) {
+    std::string out;
+    out.reserve(path.size());
+    for (unsigned char c : path) {
+        if (c == '/')
+            out.push_back('\\');
+        else if (c >= 'A' && c <= 'Z')
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        else
+            out.push_back(static_cast<char>(c));
+    }
+    while (!out.empty() && out.back() == '\\')
+        out.pop_back();
+    return out;
+}
+
+// True when `imagePath` resides strictly beneath one of `steamAppsDirs`
+// (case-insensitive, slash-normalized, path-boundary checked).
+inline bool IsPathUnderSteamLibrary(const std::string& imagePath, const std::vector<std::string>& steamAppsDirs) {
+    if (imagePath.empty() || steamAppsDirs.empty())
+        return false;
+    const std::string imageNorm = NormalizeLibraryPath(imagePath);
+    if (imageNorm.empty())
+        return false;
+    for (const std::string& dir : steamAppsDirs) {
+        const std::string dirNorm = NormalizeLibraryPath(dir);
+        if (dirNorm.empty())
+            continue;
+        if (imageNorm.size() > dirNorm.size() && imageNorm.compare(0, dirNorm.size(), dirNorm) == 0 &&
+            imageNorm[dirNorm.size()] == '\\') {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace ac::steamlibrary

@@ -13,6 +13,7 @@
 #include "core/AetherCoreState.h"
 #include "core/Constants.h"
 #include "core/Logger.h"
+#include "hooks/aetheronline/LaunchPolicy.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/wire/AchievementBackup.h"
@@ -22,6 +23,7 @@
 #include "hooks/wire/PersonaInject.h"
 #include "scripting/LuaData.h"
 #include "utils/GameNameResolver.h"
+#include "utils/SteamLibraryPaths.h"
 
 #include "steam_messages.pb.h"
 
@@ -40,28 +42,78 @@ bool SnapshotLooksSpoofed(const pipewatch::ProcessSnapshot& snap) {
            snap.envSteamAppId == constants::kSpacewarAppId || snap.envSteamGameId == constants::kSpacewarAppId;
 }
 
-// Real app behind a Spacewar (480) session: Online Aether first, then UCO2/OFME
-// recovered from the live pipe image (GetAppID reports 480; the exe name does not).
-steam::AppId RealAppForSpoofedSession() {
+// Real app behind a Spacewar (480) session: Online Aether session first,
+// then the last spawned non-480 app, then UCO2/OFME recovered from the live
+// pipe image. Never holds pipeWatch.mutex across filesystem I/O or name lookup,
+// refuses standalone copies outside Steam libraries, and honors exclude_apps.
+steam::AppId RealAppForSpoofedSession(const Settings& settings, std::uint32_t pid480, const char*& sourceOut) {
+    sourceOut = "none";
+
     const steam::AppId ofReal = presence::SpoofedRealAppId();
-    if (ofReal != 0 && ofReal != constants::kSpacewarAppId)
+    if (ofReal != 0 && ofReal != constants::kSpacewarAppId) {
+        if (presence::IsAppExcluded(settings, ofReal)) {
+            sourceOut = "excluded_session";
+            return 0;
+        }
+        sourceOut = "session";
         return ofReal;
+    }
 
     const steam::AppId spawned = presence::SpawnedAppId();
-    if (spawned != 0 && spawned != constants::kSpacewarAppId)
+    if (spawned != 0 && spawned != constants::kSpacewarAppId) {
+        if (presence::IsAppExcluded(settings, spawned)) {
+            sourceOut = "excluded_spawned";
+            return 0;
+        }
+        sourceOut = "spawned";
         return spawned;
+    }
 
-    std::lock_guard<std::mutex> lock(g_state.pipeWatch.mutex);
-    for (const auto& entry : g_state.pipeWatch.snapshots) {
-        const auto& snap = entry.second;
-        if (!SnapshotLooksSpoofed(snap))
+    std::vector<pipewatch::ProcessSnapshot> candidates;
+    {
+        std::lock_guard<std::mutex> lock(g_state.pipeWatch.mutex);
+        for (const auto& entry : g_state.pipeWatch.snapshots) {
+            const auto& snap = entry.second;
+            if (!SnapshotLooksSpoofed(snap))
+                continue;
+            if (pid480 != 0 && snap.pid != pid480)
+                continue;
+            candidates.push_back(snap);
+        }
+    }
+    if (candidates.empty()) {
+        if (pid480 != 0)
+            sourceOut = "pipewatch_pid_miss";
+        return 0;
+    }
+
+    const auto steamAppsDirs = steamlibrary::SteamAppsDirs(g_state.steamInstallPath);
+    for (const auto& snap : candidates) {
+        if (!snap.imagePath.empty() && !steamAppsDirs.empty() &&
+            !steamlibrary::IsPathUnderSteamLibrary(snap.imagePath, steamAppsDirs)) {
+            AC_LOG_INFO_ONCE(kModule,
+                             "PipeWatch spoofed process '%s' (pid=%u) is outside Steam libraries; keeping Spacewar "
+                             "(480) untouched.",
+                             snap.imagePath.c_str(), snap.pid);
+            sourceOut = "outside_steam_library";
             continue;
+        }
         const std::string stem = fmt::ImageStem(snap.imageName.empty() ? snap.imagePath : snap.imageName);
         if (stem.empty())
             continue;
         const steam::AppId byName = gamename::ResolveAppIdByName(stem);
-        if (byName != 0 && byName != constants::kSpacewarAppId)
-            return byName;
+        if (byName == 0 || byName == constants::kSpacewarAppId)
+            continue;
+        if (presence::IsAppExcluded(settings, byName)) {
+            AC_LOG_INFO_ONCE(kModule,
+                             "PipeWatch resolved app %u ('%s', pid=%u) is in exclude_apps; keeping Spacewar (480) "
+                             "untouched.",
+                             byName, stem.c_str(), snap.pid);
+            sourceOut = "excluded_pipewatch";
+            return 0;
+        }
+        sourceOut = "pipewatch";
+        return byName;
     }
     return 0;
 }
@@ -97,29 +149,53 @@ std::int32_t HandleSend(const WireFrame& frame, std::uint8_t* out, std::uint32_t
 
     steam::AppId topmost = 0;
     bool stackHas480 = false;
+    std::uint32_t pid480 = 0;
     if (msg.games_played_size() > 0) {
         const auto& tail = msg.games_played(msg.games_played_size() - 1);
         if (tail.has_game_id())
             topmost = fmt::AppIdFromGameId(tail.game_id());
         for (int i = 0; i < msg.games_played_size(); ++i) {
-            if (fmt::AppIdFromGameId(msg.games_played(i).game_id()) == constants::kSpacewarAppId) {
+            const auto& entry = msg.games_played(i);
+            if (fmt::AppIdFromGameId(entry.game_id()) == constants::kSpacewarAppId) {
                 stackHas480 = true;
+                pid480 = entry.process_id();
                 break;
             }
         }
     }
 
-    const steam::AppId spoofReal = RealAppForSpoofedSession();
+    const char* spoofSource = "none";
+    const steam::AppId spoofReal = RealAppForSpoofedSession(*settings, pid480, spoofSource);
+    const bool excludedTop = topmost != 0 && presence::IsAppExcluded(*settings, topmost);
     // Foreign DLL (UCO2/OFME) owns Spacewar: known at spawn, or 480 already
-    // on the stack. Aether then only writes extra_info on that 480.
-    const bool foreignSpoof = presence::SpacewarSpoofExpected() || (stackHas480 && spoofReal != 0);
+    // on the stack with a resolved, non-excluded real app.
+    const bool foreignSpoof = spoofReal != 0 && (presence::SpacewarSpoofExpected() || stackHas480);
+
+    {
+        static std::atomic<std::uint64_t> s_lastCtxSig{~0ull};
+        std::uint64_t sig = static_cast<std::uint64_t>(topmost);
+        sig = sig * 1000003ull + (stackHas480 ? 1ull : 0ull);
+        sig = sig * 1000003ull + static_cast<std::uint64_t>(pid480);
+        sig = sig * 1000003ull + static_cast<std::uint64_t>(spoofReal);
+        sig = sig * 1000003ull + (foreignSpoof ? 1ull : 0ull);
+        sig = sig * 1000003ull + (excludedTop ? 1ull : 0ull);
+        for (const char* p = spoofSource; p && *p; ++p)
+            sig = sig * 131ull + static_cast<unsigned char>(*p);
+        if (s_lastCtxSig.exchange(sig) != sig) {
+            AC_LOG_INFO(kModule,
+                        "Presence context: topmost=%u stack480=%d pid480=%u spoof_real=%u source=%s "
+                        "foreign_spoof=%d excluded_top=%d.",
+                        topmost, stackHas480 ? 1 : 0, pid480, spoofReal, spoofSource, foreignSpoof ? 1 : 0,
+                        excludedTop ? 1 : 0);
+        }
+    }
 
     const steam::AppId prevPlaying = PersonaInject::PlayingApp();
     if (foreignSpoof) {
         presence::ClearShowOnline();
         if (PersonaInject::PlayingApp() != 0)
             PersonaInject::SetPlayingApp(0);
-    } else if (settings->presenceInjectLocal && topmost != 0 && topmost != constants::kSpacewarAppId &&
+    } else if (!excludedTop && settings->presenceInjectLocal && topmost != 0 && topmost != constants::kSpacewarAppId &&
                luadata::HasDepot(topmost)) {
         if (PersonaInject::PlayingApp() != topmost) {
             PersonaInject::SetPlayingApp(topmost);
