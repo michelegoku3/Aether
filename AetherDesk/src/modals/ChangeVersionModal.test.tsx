@@ -184,7 +184,7 @@ describe('ChangeVersionModal status banner and error toast', () => {
 
     expect(
       await screen.findByText(
-        'Failed to apply specific version, the selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.'
+        'Failed to apply specific version: the selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.'
       )
     ).toBeInTheDocument();
   });

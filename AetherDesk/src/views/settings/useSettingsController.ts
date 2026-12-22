@@ -155,7 +155,7 @@ export function useSettingsController(params: Params) {
     hasBootstrappedRef.current = true;
     void invoke<AppSettings>('get_settings')
       .then(applySettings)
-      .catch((err) => showStatus(`Error loading settings: ${err}`, 'error'));
+      .catch((err) => showStatus(`Could not load settings: ${toErrorMessage(err)}`, 'error'));
     void appearance.reload();
     void invoke<boolean>('get_presence_default_mode')
       .then((value) => {
@@ -209,11 +209,11 @@ export function useSettingsController(params: Params) {
       if (form.libraryBannerEnabled) {
         const { ids, invalid } = parseAppIdList(form.libraryBannerAppIds);
         if (invalid.length > 0) {
-          showStatus(`Invalid App ID: ${invalid.map((token) => `"${token}"`).join(', ')}`, 'error');
+          showStatus(`Invalid AppID: ${invalid.map((token) => `"${token}"`).join(', ')}.`, 'error');
           return finishSave(false);
         }
         if (ids.length === 0) {
-          showStatus('Add at least one App ID for the library banner.', 'error');
+          showStatus('Add at least one AppID for the library banner.', 'error');
           return finishSave(false);
         }
         if (!isValidSteamId64(form.libraryBannerSteamId)) {
@@ -224,7 +224,7 @@ export function useSettingsController(params: Params) {
       let apiKeyWarning = '';
       let hubcapKeyValid = false;
       if (form.apiKey.trim()) {
-        showStatus('Validating API key...', 'info', { persist: true });
+        showStatus('Validating API key…', 'info', { persist: true });
         try {
           hubcapKeyValid = Boolean(await invoke('validate_hubcap_key', { apiKey: form.apiKey.trim() }));
           if (!hubcapKeyValid) {
@@ -332,8 +332,8 @@ export function useSettingsController(params: Params) {
         } else {
           showStatus(
             wasCorrupt
-              ? `Settings recovered and saved successfully!${devtoolsNote}`
-              : apiKeyWarning || `Settings saved successfully!${devtoolsNote}`,
+              ? `Settings recovered and saved.${devtoolsNote}`
+              : apiKeyWarning || `Settings saved.${devtoolsNote}`,
             apiKeyWarning || devtoolsNote ? 'error' : 'success'
           );
         }
@@ -351,7 +351,7 @@ export function useSettingsController(params: Params) {
         // The wrapped status text below no longer starts with the code, so the
         // conflict flag is raised here on the raw error instead of in showStatus.
         if (isSettingsConflict(err)) setSettingsConflict(true);
-        showStatus(`Error during save: ${toErrorMessage(err)}`, 'error');
+        showStatus(`Could not save settings: ${toErrorMessage(err)}`, 'error');
         return finishSave(false);
       }
     },
@@ -413,7 +413,7 @@ export function useSettingsController(params: Params) {
       await params.onRefreshCustomCss();
       showStatus('Saved settings reloaded. Unsaved edits discarded.', 'info');
     } catch (err) {
-      showStatus(`Could not reload settings: ${String(err)}`, 'error');
+      showStatus(`Could not reload settings: ${toErrorMessage(err)}`, 'error');
     }
   }, [applySettings, params, showStatus]);
 
@@ -432,12 +432,12 @@ export function useSettingsController(params: Params) {
       } catch {
         /* best effort */
       }
-      showStatus('Settings reset to defaults!', 'success');
+      showStatus('Settings reset to defaults.', 'success');
       await params.onRefreshUsage('');
       await params.onRefreshCustomCss();
       await appearance.reload();
     } catch (err) {
-      showStatus(`Failed to reset settings: ${err}`, 'error');
+      showStatus(`Could not reset settings: ${toErrorMessage(err)}`, 'error');
     }
   }, [appearance, applySettings, model, params, recheckTestChannel, showStatus]);
 

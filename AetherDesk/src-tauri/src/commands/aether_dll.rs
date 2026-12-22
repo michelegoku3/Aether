@@ -273,7 +273,8 @@ pub async fn install_aether_dll(
         .await
         .map_err(|e| {
             crate::desk_log_error!("updater", "AetherDLL download network error: {}", e);
-            format!("Failed to reach download server: {}", e)
+            "Could not reach the download server. Check your internet connection and try again."
+                .to_string()
         })?;
 
     crate::desk_log_info!("updater", "AetherDLL download HTTP {}", response.status());
@@ -285,20 +286,22 @@ pub async fn install_aether_dll(
             download_url
         );
         return Err(format!(
-            "Download server returned HTTP error: {}",
+            "Download server returned HTTP {}.",
             response.status()
         ));
     }
 
     let bytes = response.bytes().await.map_err(|e| {
         crate::desk_log_error!("updater", "AetherDLL download body error: {}", e);
-        format!("Failed to read downloaded bytes: {}", e)
+        "Could not read the downloaded update. Please try again.".to_string()
     })?;
     crate::desk_log_info!("updater", "AetherDLL zip size={} bytes", bytes.len());
 
     let temp_zip_path = std::env::temp_dir().join("aether_dll_latest.zip");
-    std::fs::write(&temp_zip_path, &bytes)
-        .map_err(|e| format!("Failed to write temporary ZIP: {}", e))?;
+    std::fs::write(&temp_zip_path, &bytes).map_err(|e| {
+        crate::desk_log_error!("updater", "AetherDLL temp zip write error: {}", e);
+        "Could not save the temporary download file.".to_string()
+    })?;
 
     if let Err(error) = crate::updater::github::verify_file_sha256(
         &temp_zip_path,
@@ -329,10 +332,7 @@ pub async fn install_aether_dll(
                 tag_name,
                 steam_path
             );
-            Ok(format!(
-                "AetherDLL {} successfully installed into Steam!",
-                tag_name
-            ))
+            Ok(format!("AetherDLL {} installed into Steam.", tag_name))
         }
         Err(error) => {
             crate::desk_log_error!(
@@ -365,10 +365,13 @@ pub async fn uninstall_aether_dll(
         );
 
         DllInstaller::new(&steam_path).uninstall()?;
-        Ok("AetherDLL files removed successfully from Steam.".to_string())
+        Ok("AetherDLL files removed from Steam.".to_string())
     })
     .await
-    .map_err(|error| format!("Uninstall task failed to run: {error}"))?
+    .map_err(|error| {
+        crate::desk_log_error!("updater", "Uninstall task failed: {error}");
+        "Uninstall failed unexpectedly. Check logs for details.".to_string()
+    })?
 }
 
 #[tauri::command]
@@ -394,12 +397,15 @@ pub async fn reset_aether_steam_path(
             steam_path
         );
         Ok(format!(
-            "Steam path reset completed. Removed {} Aether-created item(s).",
+            "Steam reset complete: removed {} Aether item(s).",
             removed
         ))
     })
     .await
-    .map_err(|error| format!("Reset task failed to run: {error}"))?
+    .map_err(|error| {
+        crate::desk_log_error!("updater", "Reset task failed: {error}");
+        "Reset failed unexpectedly. Check logs for details.".to_string()
+    })?
 }
 
 /// Reports residual Aether artifacts, including the obsolete Steam proxy.

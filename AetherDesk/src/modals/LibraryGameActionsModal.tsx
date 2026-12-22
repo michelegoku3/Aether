@@ -165,9 +165,10 @@ const summarizeBundleExport = (report: GameBundleExportReport): { text: string; 
 const describeUpdateToggleFailure = (error: string, enabling: boolean): string => {
   const action = enabling ? 'enable' : 'disable';
   if (/Invalid setManifestid call at Lua line (\d+)/.test(error)) {
-    return `Cannot ${action} updates for this game: ${error} Open Modify and repair that line first.`;
+    const detail = error.endsWith('.') ? error : `${error}.`;
+    return `Cannot ${action} updates for this game: ${detail} Open Modify and repair that line first.`;
   }
-  return `Failed to update version pin state: ${error}`;
+  return `Could not update version pin state: ${error}`;
 };
 
 interface LibraryGameActionsModalProps {
@@ -457,7 +458,7 @@ export const LibraryGameActionsModal = ({
           return;
         }
       } catch (err: unknown) {
-        onStatus(`Failed to check UCOnline2 status: ${toErrorMessage(err)}`, 'error');
+        onStatus(`Failed to check UCO2 status: ${toErrorMessage(err)}`, 'error');
         return;
       }
     }
@@ -648,7 +649,7 @@ export const LibraryGameActionsModal = ({
       {cleanConfirm && (
         <CleanupModal
           mode="confirm"
-          title="Remove crack and UCOnline2 files?"
+          title="Remove crack and UCO2 files?"
           text={cleanConfirm}
           busy={cleanBusy}
           onConfirm={() => void runClean(true)}

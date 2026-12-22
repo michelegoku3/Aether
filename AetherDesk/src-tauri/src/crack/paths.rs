@@ -16,7 +16,8 @@ pub(crate) fn normalized_relative(value: &str) -> Result<String, String> {
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err(format!("Invalid game-relative crack path: {value:?}"));
+        crate::desk_log_warn!("crack", "Invalid game-relative crack path: {value:?}");
+        return Err("A file path inside the crack archive is invalid.".to_string());
     }
     let path: PathBuf = Path::new(&value).components().collect();
     Ok(path.to_string_lossy().replace('\\', "/"))

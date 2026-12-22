@@ -266,10 +266,15 @@ pub fn deploy(
             match revert::rollback_partial(&journal, &backup_dir) {
                 Ok(()) => {
                     revert::cleanup_rolled_back_backup(&backup_dir);
-                    Err(format!("{error}. The partial deployment was rolled back."))
+                    Err(format!(
+                        "{}. The partial deployment was rolled back.",
+                        error.trim_end_matches('.')
+                    ))
                 }
                 Err(rollback) => Err(format!(
-                    "{error}. Automatic rollback failed: {rollback}. Use Disable online."
+                    "{}. Automatic rollback failed: {}. Use Disable online.",
+                    error.trim_end_matches('.'),
+                    rollback.trim_end_matches('.')
                 )),
             }
         }

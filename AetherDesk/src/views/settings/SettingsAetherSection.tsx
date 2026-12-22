@@ -53,7 +53,7 @@ export const SettingsAetherSection: React.FC<SettingsAetherSectionProps> = ({
 
       <div
         className="settings-toggle-row"
-        title="AetherDLL copies backed-up .manifest missing from Steam\depotcache back into place on each Steam start, avoiding No Internet Connection Error when installing with its .manifest wiped out."
+        title="AetherDLL restores missing backed-up .manifest files to Steam\depotcache each time Steam starts, preventing 'No Internet Connection' errors during installation."
       >
         <span className="settings-toggle-text">Restore manifests on Steam startup</span>
         <label className="version-switch">

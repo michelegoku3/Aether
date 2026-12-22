@@ -47,12 +47,12 @@ pub async fn sync_hubcap_game_manifest(
     use crate::application::acquisition::{global_registry, AcquisitionKind, AcquisitionPhase};
 
     if app_id == 0 {
-        return Err("A valid AppID is required".to_string());
+        return Err("A valid AppID is required.".to_string());
     }
 
     let settings = crate::core::settings::SettingsManager::new(&app).try_load()?;
     if settings.steam_path.trim().is_empty() {
-        return Err("Manifest repair cannot run because the Steam path is empty".to_string());
+        return Err("Manifest repair cannot run because the Steam path is empty.".to_string());
     }
 
     let mut job = global_registry().start(
@@ -475,7 +475,7 @@ pub async fn export_game_bundle(
     game_name: String,
 ) -> Result<GameBundleExportReport, String> {
     if app_id == 0 {
-        return Err("A valid AppID is required".to_string());
+        return Err("A valid AppID is required.".to_string());
     }
     let steam_path = crate::commands::command_steam_path(&app)?;
     let settings = crate::core::settings::SettingsManager::new(&app).try_load()?;

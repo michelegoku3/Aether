@@ -135,7 +135,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
         setBaseline(normalized);
         if (normalized.length === 0) {
           setStatus({
-            text: 'Lua ready, but no editable setManifestid entries were found.',
+            text: 'Lua ready, but no editable manifest version pins (setManifestid) were found.',
             type: 'error',
           });
         } else if (normalized.some((row) => row.issue && row.issue.active)) {
@@ -227,7 +227,7 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
       onClose();
     } catch (err: unknown) {
       const detail = toErrorMessage(err).replace(/^The\b/, 'the');
-      toast.error(`Failed to apply specific version, ${detail}`);
+      toast.error(`Failed to apply specific version: ${detail}`);
     } finally {
       setIsRequesting(false);
     }

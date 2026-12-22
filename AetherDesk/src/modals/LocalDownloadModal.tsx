@@ -105,7 +105,7 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
         onInstalled?.();
       }
     } catch (err: unknown) {
-      toast.error(`${toErrorMessage(err)}`);
+      toast.error(toErrorMessage(err));
     } finally {
       setIsInstalling(false);
     }

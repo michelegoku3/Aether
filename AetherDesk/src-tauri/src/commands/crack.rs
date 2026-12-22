@@ -79,7 +79,10 @@ pub async fn apply_crack(
         crack::apply_crack_pipeline(app_id, &game_root, &backup, &crack_files, vn_patch_mode)
     })
     .await
-    .map_err(|e| format!("apply_crack task failed: {e}"))??;
+    .map_err(|e| {
+        crate::desk_log_error!("crack", "apply_crack task failed: {e}");
+        "Could not apply the crack.".to_string()
+    })??;
 
     crate::desk_log_info!(
         "crack",
@@ -137,7 +140,10 @@ pub async fn reapply_saved_crack(app: tauri::AppHandle, app_id: u32) -> Result<S
         crack::reapply_saved_crack(app_id, &game_root, &backup)
     })
     .await
-    .map_err(|e| format!("reapply_saved_crack task failed: {e}"))??;
+    .map_err(|e| {
+        crate::desk_log_error!("crack", "reapply_saved_crack task failed: {e}");
+        "Could not re-apply the saved crack.".to_string()
+    })??;
 
     crate::desk_log_info!(
         "crack",
@@ -183,7 +189,10 @@ pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<
         crack::remove_applied_crack_from_game(app_id, &game_root, &backup)
     })
     .await
-    .map_err(|e| format!("remove_applied_crack task failed: {e}"))??;
+    .map_err(|e| {
+        crate::desk_log_error!("crack", "remove_applied_crack task failed: {e}");
+        "Could not remove the applied crack.".to_string()
+    })??;
 
     crate::desk_log_info!(
         "crack",

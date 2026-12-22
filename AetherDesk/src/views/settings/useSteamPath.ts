@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { checkSteamPath, getSettings, type AppSettings, type SteamPathCheck } from '../../hooks/useSettings';
+import { toErrorMessage } from '../../util/errors';
 import type { SteamCheckStatus } from './types';
 
 type StatusKind = 'info' | 'success' | 'error';
@@ -53,7 +54,7 @@ export function useSteamPath(params: Params) {
       }
       if (!check.valid) {
         setCheckStatus({ state: 'invalid', message: check.error || 'Invalid Steam path.' });
-        params.showStatus(`${actionLabel}, but it is not a valid Steam installation: ${check.error || path}`, 'error');
+        params.showStatus(`The selected folder is not a valid Steam installation: ${check.error || path}`, 'error');
         return;
       }
       try {
@@ -69,7 +70,7 @@ export function useSteamPath(params: Params) {
         params.showStatus(`${actionLabel}: ${check.normalized}`, 'success');
         await params.refreshCustomCss();
       } catch (error) {
-        params.showStatus(`Failed to save Steam path: ${error}`, 'error');
+        params.showStatus(`Could not save Steam path: ${toErrorMessage(error)}`, 'error');
       }
     },
     [params]
@@ -80,7 +81,7 @@ export function useSteamPath(params: Params) {
       const path = await invoke<string | null>('pick_steam_folder');
       if (path) await saveNow(path, 'Steam folder selected');
     } catch (error) {
-      params.showStatus(`Failed to open folder picker: ${error}`, 'error');
+      params.showStatus(`Could not open folder picker: ${toErrorMessage(error)}`, 'error');
     }
   }, [params, saveNow]);
 
@@ -93,7 +94,7 @@ export function useSteamPath(params: Params) {
       }
       await saveNow(path, 'Steam auto-detected');
     } catch (error) {
-      params.showStatus(`Steam auto-detection failed: ${error}`, 'error');
+      params.showStatus(`Steam auto-detection failed: ${toErrorMessage(error)}`, 'error');
     }
   }, [params, saveNow]);
 

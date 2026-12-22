@@ -37,7 +37,10 @@ pub fn apply_staged_files(
         .map_err(|e| e.to_string())?
         .starts_with(fs::canonicalize(game_root).map_err(|e| e.to_string())?)
     {
-        return Err("Crack staging must be outside the game root".into());
+        return Err(
+            "Could not apply the crack because the temporary folder is inside the game folder."
+                .into(),
+        );
     }
     let mut inventory = load_recovery(backup, app_id)?;
     let mut report = ApplyReport::default();
@@ -192,9 +195,17 @@ fn apply_one(
     verify_original(&original, record)?;
     if let Some(hash) = &current {
         if !known_content(record, hash) {
-            return Err(format!(
+            let file_name = target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("A target file");
+            crate::desk_log_warn!(
+                "crack",
                 "Crack target changed outside the recorded operation: {}; no overwrite",
                 target.display()
+            );
+            return Err(format!(
+                "{file_name} was modified since the last crack was applied (for example by a game update). Nothing was overwritten — remove the previous crack or verify game files first."
             ));
         }
         report.replaced += 1;

@@ -301,7 +301,7 @@ export const AetherView = memo(function AetherView({
       showStatus(result, 'success');
       await refreshAfterDllChange();
     } catch (err: unknown) {
-      showStatus(`Installation failed: ${toErrorMessage(err)}`, 'error');
+      showStatus(`AetherDLL installation failed: ${toErrorMessage(err)}`, 'error');
     }
   };
 
@@ -313,7 +313,7 @@ export const AetherView = memo(function AetherView({
       showStatus(result, 'success');
       await refreshAfterDllChange();
     } catch (err: unknown) {
-      showStatus(`Uninstall failed: ${toErrorMessage(err)}`, 'error');
+      showStatus(`AetherDLL uninstall failed: ${toErrorMessage(err)}`, 'error');
     }
   };
 
@@ -326,7 +326,7 @@ export const AetherView = memo(function AetherView({
       await refreshAfterDllChange();
       showStatus(msg, 'success');
     } catch (err: unknown) {
-      showStatus(`Reset operation failed: ${toErrorMessage(err)}`, 'error');
+      showStatus(`Steam path reset failed: ${toErrorMessage(err)}`, 'error');
     }
   };
 
@@ -336,7 +336,7 @@ export const AetherView = memo(function AetherView({
       const msg = await invoke<string>(blocked ? 'block_steam_updates' : 'unblock_steam_updates', args);
       showStatus(msg, 'success');
     } catch (err: unknown) {
-      showStatus(`Operation failed: ${toErrorMessage(err)}`, 'error');
+      showStatus(`Could not update Steam update block: ${toErrorMessage(err)}`, 'error');
     } finally {
       // The label is derived from the persisted state: refresh even after a
       // failure, because the gate may already have closed Steam. The read is
