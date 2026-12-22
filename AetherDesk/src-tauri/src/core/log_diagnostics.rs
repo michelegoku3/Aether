@@ -22,9 +22,6 @@ use std::time::UNIX_EPOCH;
 /// Per-ACF size cap so a corrupted or unexpected file can never bloat the zip.
 const MAX_ACF_BYTES: u64 = 512 * 1024;
 
-/// Maximum directory depth walked under `AetherData/backup`.
-const MAX_BACKUP_DEPTH: usize = 4;
-
 static RE_ADDAPPID: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)\baddappid\s*\(\s*(\d+)\s*(?:,\s*([^)]*))?\)"#).expect("valid addappid regex")
 });
@@ -369,7 +366,7 @@ pub fn build_backup_index(backup_root: &Path) -> Option<String> {
 
     let mut rows: Vec<(String, u64)> = Vec::new();
     let mut total_bytes: u64 = 0;
-    walk_backup_dir(backup_root, backup_root, 0, &mut rows, &mut total_bytes);
+    walk_backup_dir(backup_root, &mut rows, &mut total_bytes);
     rows.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut out = String::new();
@@ -385,35 +382,33 @@ pub fn build_backup_index(backup_root: &Path) -> Option<String> {
     Some(out)
 }
 
-fn walk_backup_dir(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    rows: &mut Vec<(String, u64)>,
-    total_bytes: &mut u64,
-) {
-    if depth > MAX_BACKUP_DEPTH {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+fn walk_backup_dir(root: &Path, rows: &mut Vec<(String, u64)>, total_bytes: &mut u64) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        if meta.is_dir() {
-            walk_backup_dir(root, &path, depth + 1, rows, total_bytes);
-        } else if meta.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let size = meta.len();
-            *total_bytes = total_bytes.saturating_add(size);
-            rows.push((rel, size));
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                // `entry.file_type()` does not follow symlinks/junctions, preventing cycles.
+                stack.push(entry.path());
+            } else if file_type.is_file() {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let size = meta.len();
+                *total_bytes = total_bytes.saturating_add(size);
+                rows.push((rel, size));
+            }
         }
     }
 }
@@ -647,6 +642,13 @@ enabled = true
         std::fs::write(steamapps.join("appmanifest_999.acf"), "\"AppState\" {}").unwrap();
         std::fs::write(depotcache.join("221_12345.manifest"), b"binarydata").unwrap();
         std::fs::write(backup.join("stats.bin"), b"12345").unwrap();
+        let deep_crack_dir = backup
+            .join("crack")
+            .join("SinglePlayer")
+            .join("Binaries")
+            .join("Win32");
+        std::fs::create_dir_all(&deep_crack_dir).unwrap();
+        std::fs::write(deep_crack_dir.join("steam_api.dll"), b"abcdef").unwrap();
 
         let lua_bundle = collect_managed_lua_summary(&steam);
         assert_eq!(lua_bundle.report.file_count, 1);
@@ -663,5 +665,6 @@ enabled = true
 
         let bk_index = build_backup_index(&dir.path().join("AetherData").join("backup")).unwrap();
         assert!(bk_index.contains("220/stats.bin\t5"));
+        assert!(bk_index.contains("220/crack/SinglePlayer/Binaries/Win32/steam_api.dll\t6"));
     }
 }
