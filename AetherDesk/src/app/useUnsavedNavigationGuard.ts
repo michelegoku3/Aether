@@ -3,7 +3,23 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { hasValidSteamPath } from '../hooks/useSettings';
 import type { TabType } from '../layout/Sidebar';
+import type { ActiveUpdateKind } from '../types/ui';
+import { toast } from '../ui/toastStore';
 import type { SettingsGuard } from '../views/SettingsView';
+
+function closeBlockedMessage(kind: ActiveUpdateKind): string {
+  switch (kind) {
+    case 'steam-update':
+      return 'Steam update is in progress. Wait for it to finish before closing AetherDesk.';
+    case 'steam-downgrade':
+      return 'Steam downgrade is in progress. Wait for it to finish before closing AetherDesk.';
+    case 'dll-update':
+      return 'AetherDLL update is in progress. Wait for it to finish before closing AetherDesk.';
+    case 'desk-update':
+    case 'desk-restore':
+      return 'AetherDesk update is in progress. Wait for it to finish before closing AetherDesk.';
+  }
+}
 
 type PendingAction = { type: 'tab'; tab: TabType } | { type: 'close' };
 
@@ -120,12 +136,20 @@ export function useUnsavedNavigationGuard() {
 /** Registers the native close interception after startup hydration is wired. */
 export function useWindowCloseGuard(
   settingsGuardRef: MutableRefObject<SettingsGuard | null>,
-  beginPendingClose: () => void
+  beginPendingClose: () => void,
+  activeUpdateRef?: MutableRefObject<ActiveUpdateKind | null>
 ) {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested((event) => {
+        const activeUpdate = activeUpdateRef?.current ?? null;
+        if (activeUpdate) {
+          event.preventDefault();
+          console.warn(`[WindowCloseGuard] Blocked close while ${activeUpdate} is in progress`);
+          toast.warning(closeBlockedMessage(activeUpdate), { replaceKey: 'close-blocked-update' });
+          return;
+        }
         if (settingsGuardRef.current?.isDirty()) {
           event.preventDefault();
           beginPendingClose();
@@ -135,5 +159,5 @@ export function useWindowCloseGuard(
         unlisten = off;
       });
     return () => unlisten?.();
-  }, [beginPendingClose, settingsGuardRef]);
+  }, [activeUpdateRef, beginPendingClose, settingsGuardRef]);
 }

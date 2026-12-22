@@ -1,6 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type { ActiveUpdateKind } from '../types/ui';
 import type { SettingsGuard } from '../views/SettingsView';
+import { getToastsSnapshot } from '../ui/toastStore';
 import { invokeMock, mockInvokeCommands, requestWindowClose } from '../test/tauriMocks';
 import { useUnsavedNavigationGuard, useWindowCloseGuard } from './useUnsavedNavigationGuard';
 
@@ -16,10 +18,11 @@ const guard = (overrides: Partial<SettingsGuard> = {}): SettingsGuard => ({
   ...overrides,
 });
 
-const useHarness = () => {
+const useHarness = (activeUpdate: ActiveUpdateKind | null = null) => {
   const navigation = useUnsavedNavigationGuard();
-  useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose);
-  return navigation;
+  const activeUpdateRef = { current: activeUpdate };
+  useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose, activeUpdateRef);
+  return { ...navigation, activeUpdateRef };
 };
 
 describe('useUnsavedNavigationGuard', () => {
@@ -159,5 +162,48 @@ describe('useUnsavedNavigationGuard', () => {
 
     expect(result.current.activeTab).toBe('home');
     await waitFor(() => expect(result.current.showSteamPathWarning).toBe(true));
+  });
+
+  it('blocks native close with a deduplicated warning toast while an update is in progress', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { result } = renderHook(() => useHarness('steam-update'));
+    // Even with dirty Settings, the update guard must take precedence without opening the modal.
+    result.current.settingsGuardRef.current = guard({ isDirty: () => true });
+
+    let firstClose!: ReturnType<typeof requestWindowClose>;
+    let secondClose!: ReturnType<typeof requestWindowClose>;
+    act(() => {
+      firstClose = requestWindowClose();
+      secondClose = requestWindowClose();
+    });
+
+    expect(firstClose.preventDefault).toHaveBeenCalledOnce();
+    expect(secondClose.preventDefault).toHaveBeenCalledOnce();
+    expect(result.current.showUnsavedModal).toBe(false);
+    expect(warnSpy).toHaveBeenCalled();
+
+    const closeToasts = getToastsSnapshot().filter((t) => /finish before closing/i.test(t.text));
+    expect(closeToasts).toHaveLength(1);
+    expect(closeToasts[0]?.type).toBe('warning');
+    expect(closeToasts[0]?.text).toMatch(/steam update/i);
+
+    warnSpy.mockRestore();
+  });
+
+  it('allows native close again once the active update clears', () => {
+    const { result } = renderHook(() => useHarness('dll-update'));
+    result.current.settingsGuardRef.current = guard({ isDirty: () => false });
+
+    act(() => {
+      result.current.activeUpdateRef.current = null;
+    });
+
+    let close!: ReturnType<typeof requestWindowClose>;
+    act(() => {
+      close = requestWindowClose();
+    });
+
+    expect(close.preventDefault).not.toHaveBeenCalled();
+    expect(result.current.showUnsavedModal).toBe(false);
   });
 });

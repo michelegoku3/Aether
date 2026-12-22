@@ -64,7 +64,7 @@ export default function App() {
     warnIfSteamPathMissing: navigation.warnIfSteamPathMissing,
     checkInstallLocation: installLocation.checkInstallLocation,
   });
-  useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose);
+  useWindowCloseGuard(navigation.settingsGuardRef, navigation.beginPendingClose, activeUpdateRef);
   const steam = useSteamRuntime();
 
   const handleSteamAction = useCallback(() => {
