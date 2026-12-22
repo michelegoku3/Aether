@@ -101,10 +101,19 @@ pub async fn apply_crack(
     )
 }
 
-/// Whether `AetherData/backup/<app_id>/crack/` already holds saved crack files.
+/// Probe crack state from existing backup and recovery journal without
+/// creating folders.
 #[tauri::command]
-pub fn has_saved_crack(app_id: u32) -> bool {
-    crack::has_saved_crack(app_id)
+pub fn get_crack_status(app_id: u32) -> crack::CrackStatus {
+    let status = crack::crack_status(app_id);
+    crate::desk_log_debug!(
+        "crack",
+        "AppID {}: crack status probe -> applied={}, saved={}",
+        app_id,
+        status.has_applied_crack,
+        status.has_saved_crack
+    );
+    status
 }
 
 /// Re-apply the crack previously stored under `backup/<app_id>/crack/`.

@@ -250,7 +250,7 @@ fn main() {
             commands::custom_css::apply_window_icon,
             commands::crack::pick_crack_files,
             commands::crack::apply_crack,
-            commands::crack::has_saved_crack,
+            commands::crack::get_crack_status,
             commands::crack::reapply_saved_crack,
             commands::crack::remove_applied_crack,
             commands::dlc::list_dlc_target_games,

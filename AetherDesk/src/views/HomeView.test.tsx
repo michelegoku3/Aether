@@ -24,7 +24,18 @@ const game = (id: number, state: Partial<InstalledGame> = {}): InstalledGame => 
 });
 
 const applyCrackButton = () => screen.getByRole('button', { name: 'Apply Crack' });
+const manageCrackButton = () => screen.getByRole('button', { name: 'Manage Crack' });
 const addDlcButton = () => screen.getByRole('button', { name: 'ADD DLCs' });
+
+const createDeferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
 
 /** Type a name and pick the suggestion, exactly like a user would. */
 const selectGame = async (name: string) => {
@@ -102,6 +113,169 @@ describe('HomeView game actions', () => {
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(await screen.findByRole('tab', { name: 'AetherDLL' })).toBeInTheDocument();
+  });
+
+  it('shows Manage Crack for an installed game with an applied crack and removes it cleanly', async () => {
+    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+    const removeMock = vi.fn(() => {
+      status = { hasAppliedCrack: false, hasSavedCrack: false };
+      return 'Removed 2 crack file(s) from the game and deleted the saved crack backup.';
+    });
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: () => status,
+      remove_applied_crack: removeMock,
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    expect(await screen.findByRole('button', { name: 'Manage Crack' })).toBeInTheDocument();
+
+    await user.click(manageCrackButton());
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('Manage Crack', { selector: '.modal-title' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove Crack' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Removed 2 crack file(s) from the game and deleted the saved crack backup.')
+      ).toBeInTheDocument()
+    );
+    expect(removeMock).toHaveBeenCalledWith({ appId: 100 });
+    expect(await screen.findByRole('button', { name: 'Apply Crack' })).toBeInTheDocument();
+  });
+
+  it('opens CrackModal directly on New Crack without showing SavedCrackModal', async () => {
+    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: () => status,
+      remove_applied_crack: () => {
+        status = { hasAppliedCrack: false, hasSavedCrack: false };
+        return 'Removed 1 crack file(s) from the game and deleted the saved crack backup.';
+      },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(await screen.findByRole('button', { name: 'Manage Crack' }));
+    await user.click(await screen.findByRole('button', { name: 'New Crack' }));
+
+    expect(await screen.findByText(/Apply Crack for:/)).toBeInTheDocument();
+    expect(screen.queryByText('Saved crack found')).not.toBeInTheDocument();
+
+    // Closing CrackModal without applying leaves the game on Apply Crack.
+    await user.click(screen.getByRole('button', { name: '×' }));
+    expect(await screen.findByRole('button', { name: 'Apply Crack' })).toBeInTheDocument();
+  });
+
+  it('ignores a stale get_crack_status response when switching games quickly', async () => {
+    const alphaProbe = createDeferred<{ hasAppliedCrack: boolean; hasSavedCrack: boolean }>();
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: (args: unknown) => {
+        const appId = Number((args as { appId?: number } | undefined)?.appId);
+        if (appId === 100) return alphaProbe.promise;
+        return { hasAppliedCrack: false, hasSavedCrack: false };
+      },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [
+        game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' }),
+        game(200, { name: 'Beta', installed: true, gamePath: 'C:/Steam/steamapps/common/Beta' }),
+      ],
+      isLoading: false,
+    });
+
+    render(<HomeView />);
+    const user = await selectGame('Alpha');
+
+    const input = screen.getByPlaceholderText('Search games by name or App ID...');
+    await user.clear(input);
+    await user.type(input, 'Beta');
+    await user.click(await screen.findByRole('button', { name: /Beta/ }));
+
+    alphaProbe.resolve({ hasAppliedCrack: true, hasSavedCrack: true });
+    await waitFor(() => expect(applyCrackButton()).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Manage Crack' })).not.toBeInTheDocument();
+  });
+
+  it('opens SavedCrackModal when only a saved crack backup exists', async () => {
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: { hasAppliedCrack: false, hasSavedCrack: true },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(<HomeView />);
+    const user = await selectGame('Alpha');
+
+    expect(applyCrackButton()).toBeInTheDocument();
+    await user.click(applyCrackButton());
+    expect(await screen.findByText('Saved crack found')).toBeInTheDocument();
+  });
+
+  it('refreshes the Home button to Manage Crack after applying a crack in CrackModal', async () => {
+    let status = { hasAppliedCrack: false, hasSavedCrack: false };
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: () => status,
+      pick_crack_files: ['C:/Downloads/crack.zip'],
+      apply_crack: () => {
+        status = { hasAppliedCrack: true, hasSavedCrack: true };
+        return 'Crack applied (1 file, 1 replaced).';
+      },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(applyCrackButton());
+    await user.click(await screen.findByRole('button', { name: 'Select crack file(s)' }));
+    const modalButtons = await screen.findAllByRole('button', { name: 'Apply Crack' });
+    await user.click(modalButtons[modalButtons.length - 1]);
+
+    await waitFor(() => expect(screen.getByText('Crack applied (1 file, 1 replaced).')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '×' }));
+    expect(await screen.findByRole('button', { name: 'Manage Crack' })).toBeInTheDocument();
   });
 });
 
