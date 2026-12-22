@@ -287,15 +287,48 @@ pub fn reapply_saved_crack(
     })
 }
 
-/// Revert every game file listed in the crack inventory: restore backed-up
-/// originals for replaced files and delete crack-only files. Originals under
-/// `backup/original/` remain immutable and the active inventory is cleared.
+/// Outcome of removing an applied crack and clearing its saved backup.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CrackRemovalSummary {
+    pub removed_from_game: usize,
+    pub removed_from_backup: usize,
+}
+
+/// Revert every game file listed in the crack inventory and then delete the
+/// saved crack backup under `backup/crack/`.
+///
+/// Ordering invariant: `backup/crack/` is cleared only after the game folder
+/// restoration succeeds, so a failed restore preserves recovery bytes.
+/// Originals under `backup/original/` remain immutable.
 pub fn remove_applied_crack_from_game(
     app_id: u32,
     game_root: &Path,
     backup: &GameBackup,
-) -> Result<usize, String> {
-    apply::remove_applied_crack_files(app_id, game_root, backup)
+) -> Result<CrackRemovalSummary, String> {
+    let removed_from_game = match apply::remove_applied_crack_files(app_id, game_root, backup) {
+        Ok(count) => count,
+        Err(err) => {
+            crate::desk_log_warn!(
+                "crack",
+                "AppID {}: game restore failed; keeping saved crack backup intact ({})",
+                app_id,
+                err
+            );
+            return Err(err);
+        }
+    };
+    let removed_from_backup = backup.clear_saved_crack()?;
+    crate::desk_log_info!(
+        "crack",
+        "AppID {}: removed crack ({} game file(s), {} backup file(s))",
+        app_id,
+        removed_from_game,
+        removed_from_backup
+    );
+    Ok(CrackRemovalSummary {
+        removed_from_game,
+        removed_from_backup,
+    })
 }
 
 /// Error shown when a crack is applied while UCOnline2 is active: the two
@@ -370,8 +403,12 @@ mod tests {
         );
         assert_eq!(
             remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
-            2
+            CrackRemovalSummary {
+                removed_from_game: 2,
+                removed_from_backup: 2,
+            }
         );
+        assert!(!backup.has_saved_crack());
         assert_eq!(
             std::fs::read(backup.original_dir().join("a.dll")).unwrap(),
             b"original a"
@@ -400,12 +437,52 @@ mod tests {
         assert_eq!(applied_paths(&backup, APP_ID).unwrap(), vec!["a.dll"]);
         assert_eq!(
             remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
-            1
+            CrackRemovalSummary {
+                removed_from_game: 1,
+                removed_from_backup: 1,
+            }
         );
+        assert!(!backup.has_saved_crack());
         assert_eq!(
             fs::read(backup.original_dir().join("a.dll")).unwrap(),
             b"original a"
         );
+    }
+
+    #[test]
+    fn remove_preserves_saved_backup_when_game_restore_fails() {
+        let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
+        assert!(result.is_ok());
+        // Simulate a game update modifying the file outside AetherDesk.
+        fs::write(game.join("a.dll"), b"unknown update bytes").unwrap();
+
+        let err = remove_applied_crack_from_game(APP_ID, &game, &backup);
+        assert!(err.is_err());
+        assert!(backup.has_saved_crack());
+        assert_eq!(
+            fs::read(backup.crack_dir().join("a.dll")).unwrap(),
+            b"patch a"
+        );
+    }
+
+    #[test]
+    fn remove_clears_leftover_saved_backup_even_when_nothing_is_active_in_game() {
+        let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
+        assert!(result.is_ok());
+        assert_eq!(
+            apply::remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
+            1
+        );
+        assert!(backup.has_saved_crack());
+
+        assert_eq!(
+            remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
+            CrackRemovalSummary {
+                removed_from_game: 0,
+                removed_from_backup: 1,
+            }
+        );
+        assert!(!backup.has_saved_crack());
     }
 
     #[test]

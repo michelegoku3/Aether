@@ -185,7 +185,7 @@ pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<
         app_id
     );
 
-    let removed = tauri::async_runtime::spawn_blocking(move || {
+    let summary = tauri::async_runtime::spawn_blocking(move || {
         crack::remove_applied_crack_from_game(app_id, &game_root, &backup)
     })
     .await
@@ -196,18 +196,25 @@ pub async fn remove_applied_crack(app: tauri::AppHandle, app_id: u32) -> Result<
 
     crate::desk_log_info!(
         "crack",
-        "Removed {} applied crack file(s) for AppID {}",
-        removed,
-        app_id
+        "Removed crack for AppID {}: {} game file(s), {} backup file(s)",
+        app_id,
+        summary.removed_from_game,
+        summary.removed_from_backup
     );
 
-    if removed == 0 {
-        Ok("No applied crack files were found in the game folder.".to_string())
-    } else {
-        Ok(format!(
-            "Removed {} crack file(s) from the game. You can drop a new crack now.",
-            removed
-        ))
+    Ok(removal_outcome(summary))
+}
+
+fn removal_outcome(summary: crack::CrackRemovalSummary) -> String {
+    match (summary.removed_from_game, summary.removed_from_backup) {
+        (game, backup) if game > 0 && backup > 0 => format!(
+            "Removed {game} crack file(s) from the game and deleted the saved crack backup."
+        ),
+        (game, _) if game > 0 => format!("Removed {game} crack file(s) from the game."),
+        (_, backup) if backup > 0 => {
+            format!("Deleted the saved crack backup ({backup} file(s)).")
+        }
+        _ => "No applied crack files or saved crack backup were found.".to_string(),
     }
 }
 
@@ -313,5 +320,37 @@ mod tests {
         let outcome = apply_outcome("Crack applied", 0, 0, &[], &[]);
 
         assert_eq!(outcome, Err("No files were applied.".to_string()));
+    }
+
+    #[test]
+    fn removal_outcome_formats_game_and_backup_counts() {
+        assert_eq!(
+            removal_outcome(crack::CrackRemovalSummary {
+                removed_from_game: 2,
+                removed_from_backup: 2,
+            }),
+            "Removed 2 crack file(s) from the game and deleted the saved crack backup."
+        );
+        assert_eq!(
+            removal_outcome(crack::CrackRemovalSummary {
+                removed_from_game: 3,
+                removed_from_backup: 0,
+            }),
+            "Removed 3 crack file(s) from the game."
+        );
+        assert_eq!(
+            removal_outcome(crack::CrackRemovalSummary {
+                removed_from_game: 0,
+                removed_from_backup: 4,
+            }),
+            "Deleted the saved crack backup (4 file(s))."
+        );
+        assert_eq!(
+            removal_outcome(crack::CrackRemovalSummary {
+                removed_from_game: 0,
+                removed_from_backup: 0,
+            }),
+            "No applied crack files or saved crack backup were found."
+        );
     }
 }
