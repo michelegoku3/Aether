@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
         {"retired_depot_keys_codec", RetiredDepotKeysCodecTest},
         {"uninstall_cleanup", UninstallCleanupPolicyTest},
         {"presence_session", PresenceSessionTest},
+        {"launch_policy", LaunchPolicyTest},
         {"invite_rewriter", InviteRewriterTest},
         {"hook_telemetry", HookTelemetryTest},
         {"cloud_sync_trigger", CloudSyncTriggerTest},

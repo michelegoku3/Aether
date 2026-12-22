@@ -14,6 +14,7 @@
 #include "core/Logger.h"
 #include "core/SteamTypes.h"
 #include "diagnostics/StatusWriter.h"
+#include "hooks/aetheronline/LaunchPolicy.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "hooks/aetheronline/SpawnEnvPatch.h"
 #include "hooks/ipc/SteamCapture.h"
@@ -123,58 +124,8 @@ static bool HasSpacewarSpoofOnDisk(const char* exe, const char* workDir) {
     return false;
 }
 
-// Centralised per-app launch policy: is the launch a normal
-// one, a -showonline presence session, or a -aetheronline masked session?
-// The TOML arrays in [presence] are the source of truth; the legacy argv
-// tokens keep working for unmigrated configs but are always stripped from
-// the child command line below.
-enum class LaunchMode : std::uint8_t { None, ShowOnline, AetherOnline };
-
-static bool InAppList(const std::vector<std::uint32_t>& list, AppId app) {
-    return std::find(list.begin(), list.end(), static_cast<std::uint32_t>(app)) != list.end();
-}
-
-// Precedence (documented): exclude > aetheronline > showonline > default_mode.
-// exclude is a HARD opt-out: it beats even a forgotten legacy argv token.
-static LaunchMode ResolveLaunchMode(AppId app, bool aetherOnlineToken, bool showOnlineToken, const char** sourceOut) {
-    const auto settings = Settings::Snapshot();
-    const auto& s = *settings;
-    *sourceOut = "none";
-    if (InAppList(s.presenceExcludeApps, app)) {
-        *sourceOut = "exclude_apps (hard opt-out)";
-        return LaunchMode::None;
-    }
-    if (InAppList(s.presenceAetherOnlineApps, app)) {
-        *sourceOut = "aetheronline_apps";
-        return LaunchMode::AetherOnline;
-    }
-    if (InAppList(s.presenceShowOnlineApps, app)) {
-        *sourceOut = "showonline_apps";
-        return LaunchMode::ShowOnline;
-    }
-    // Global custom presence name: when set, EVERY app without
-    // an explicit entry behaves like a -showonline session — presence-only,
-    // never the AetherOnline mask. The name itself already overrides the display
-    // in BOTH pipelines via DisplayName() (GamesPlayedModule), so -aetheronline
-    // games also show the custom name while keeping their mask.
-    if (!s.presenceCustomGameName.empty()) {
-        *sourceOut = "custom_game_name (global presence override)";
-        return LaunchMode::ShowOnline;
-    }
-    if (aetherOnlineToken) {
-        *sourceOut = "-aetheronline argv token";
-        return LaunchMode::AetherOnline;
-    }
-    if (showOnlineToken) {
-        *sourceOut = "legacy -showonline argv token";
-        return LaunchMode::ShowOnline;
-    }
-    if (s.presenceDefaultShowOnline) {
-        *sourceOut = "default_mode=showonline";
-        return LaunchMode::ShowOnline;
-    }
-    return LaunchMode::None;
-}
+using ac::presence::LaunchDecision;
+using ac::presence::LaunchMode;
 
 // Returns cmdLine minus every Aether control token (-aetheronline / -showonline).
 // Same whitespace-tokenisation as HasFlagArg; outStripped tells whether at
@@ -363,47 +314,15 @@ void SyncLanguageToSpacewar(AppId realAppId) {
 // ApplyLaunchMask (mask/session + language sync).
 // ---------------------------------------------------------------------------
 
-// Everything the spawn hook must know BEFORE touching gameId/session: real
-// appid, launch mode (TOML > argv token), on-disk UCO2/OFME spoof and the
-// 480-mask decision.
-struct LaunchDecision {
-    AppId realApp = 0;
-    LaunchMode mode = LaunchMode::None;
-    const char* modeSource = nullptr;
-    bool spoofOnDisk = false;
-    bool spacewarMask = false;
-    bool hasAetherOnlineToken = false;
-    bool hasShowOnlineToken = false;
-};
-
 static LaunchDecision ResolveLaunchDecision(std::uint64_t gameId, const char* cmdLine, const char* exe,
                                             const char* workDir) {
-    LaunchDecision d;
-    d.realApp = static_cast<AppId>(gameId & constants::kGameIdAppIdMask);
-    d.hasAetherOnlineToken = HasAetherOnlineFlag(cmdLine);
-    d.hasShowOnlineToken = HasShowOnlineFlag(cmdLine);
-    d.mode = ResolveLaunchMode(d.realApp, d.hasAetherOnlineToken, d.hasShowOnlineToken, &d.modeSource);
-    d.spoofOnDisk = HasSpacewarSpoofOnDisk(exe, workDir);
-    if (d.mode == LaunchMode::ShowOnline && d.spoofOnDisk) {
-        d.mode = LaunchMode::None;
-        d.modeSource = "UCO2/OFME on disk; skip showonline";
-    }
-    // UCO2/OFME launched FROM THE LIBRARY: the client already registered this
-    // process under its real appid, and a foreign crack cannot re-key it
-    // afterwards — UCO2's Spacewar spoof only applies to the process-originated
-    // Launch (direct exe / steam_appid.txt), which a library launch never
-    // performs. UCO2 would then announce the real identity on the wire, which
-    // breaks the Spacewar-based invite system (lobbies and invites are keyed
-    // on 480). Apply the same 480 process mask AetherOnline uses, WITHOUT any
-    // Online Aether state: the foreign crack owns the process and the
-    // networking (UCO2's AppId=480 ini matches the mask; ogAppId keeps
-    // DLC/tickets/stats on the real app), Aether only supplies the Spacewar
-    // identity.
-    d.spacewarMask =
-        d.spoofOnDisk && d.mode != LaunchMode::AetherOnline && d.realApp != 0 && d.realApp != constants::kSpacewarAppId;
-    if (d.spacewarMask)
-        d.modeSource = "UCO2/OFME on disk; Spacewar mask";
-    return d;
+    const auto settings = Settings::Snapshot();
+    const AppId realApp = static_cast<AppId>(gameId & constants::kGameIdAppIdMask);
+    const bool hasAetherOnlineToken = HasAetherOnlineFlag(cmdLine);
+    const bool hasShowOnlineToken = HasShowOnlineFlag(cmdLine);
+    const bool spoofOnDisk = HasSpacewarSpoofOnDisk(exe, workDir);
+    return ac::presence::ResolveLaunchDecision(*settings, realApp, hasAetherOnlineToken, hasShowOnlineToken,
+                                               spoofOnDisk);
 }
 
 // Hands the child process a clean argv whenever an Aether token was present
@@ -428,6 +347,10 @@ static const char* PrepareChildCommandLine(const char* cmdLine, const LaunchDeci
 // ShowOnline session, plus the 480 ACF language sync. `session` is expected
 // freshly constructed by the caller; spacewarSpoofExpected is always set.
 static void ApplyLaunchMask(const LaunchDecision& d, std::uint64_t* gameId, presence::SessionSnapshot& session) {
+    if (d.excluded) {
+        // Hard opt-out: leave gameId, overlay, presence and spoof tracking untouched.
+        return;
+    }
     session.spacewarSpoofExpected = d.spoofOnDisk;
     if (d.mode == LaunchMode::AetherOnline && luadata::HasDepot(d.realApp)) {
         // AetherOnline: full 480 process mask — a strict superset of what
@@ -495,13 +418,15 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         // tells you exactly what the DLL decided and why — marker read vs
         // argv token vs default — instead of guessing after the fact.
         AC_LOG_INFO(kModule,
-                    "Presence resolve: app %u -> %s (source: %s; argv aetheronline=%d showonline=%d; depot=%d).",
+                    "Presence resolve: app %u -> %s (source: %s; excluded=%d spoof_on_disk=%d spacewar_mask=%d; "
+                    "argv aetheronline=%d showonline=%d; depot=%d).",
                     d.realApp,
                     d.mode == LaunchMode::AetherOnline ? "aetheronline"
                     : d.mode == LaunchMode::ShowOnline ? "showonline"
                                                        : "none",
-                    d.modeSource ? d.modeSource : "unknown", d.hasAetherOnlineToken ? 1 : 0,
-                    d.hasShowOnlineToken ? 1 : 0, luadata::HasDepot(d.realApp) ? 1 : 0);
+                    d.modeSource ? d.modeSource : "unknown", d.excluded ? 1 : 0, d.spoofOnDisk ? 1 : 0,
+                    d.spacewarMask ? 1 : 0, d.hasAetherOnlineToken ? 1 : 0, d.hasShowOnlineToken ? 1 : 0,
+                    luadata::HasDepot(d.realApp) ? 1 : 0);
 
         // Clean argv for the child whenever an Aether token was present.
         // Never null; empty string only when the token was the whole line.
@@ -510,7 +435,8 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         presence::SessionSnapshot session;
         // Track the last non-480 app Steam asked us to spawn inside the session
         // snapshot so EndSession() clears it atomically with the other fields.
-        session.spawnedAppId = (d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
+        // Excluded apps never populate spawnedAppId so later 480 launches stay clean.
+        session.spawnedAppId = (!d.excluded && d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
         ApplyLaunchMask(d, gameId, session);
         if (session.spoofedRealAppId != 0 || session.showOnlineAppId != 0) {
             g_state.hookTelemetry.RecordEffective(telemetry::HookId::SpawnProcess);

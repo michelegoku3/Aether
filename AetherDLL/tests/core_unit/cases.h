@@ -141,6 +141,7 @@ void RetiredDepotKeysTest();
 void RetiredDepotKeysCodecTest();
 void UninstallCleanupPolicyTest();
 void PresenceSessionTest();
+void LaunchPolicyTest();
 void InviteRewriterTest();
 void GamesPlayedOrderTest();
 void HookTelemetryTest();
