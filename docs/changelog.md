@@ -1,5 +1,67 @@
 # Changelog
 
+## AetherDesk V1.7.1
+
+### Install location and Settings
+
+- AetherDesk now detects when it is running from a protected Windows folder
+  (such as `Program Files`), blocks startup with a warning modal explaining
+  why, and guards self-updates early before touching anything on disk.
+- Added a **Create desktop shortcut** button in Settings under **Clear
+  cache**.
+
+### User-facing messages and errors
+
+- Cleaned up error and success messages across AetherDesk: removed internal
+  task names, raw debug paths and redundant prefixes, and standardized terms
+  such as `UCO2`, `AppID` and `AetherOnline`.
+- Steamless errors no longer show raw `Process status: exit code` output and
+  suggest trying a crack when the bundled unpackers cannot unwrap an
+  executable; crack target mismatches explain the safety check without
+  dumping internal recovery details.
+- Provider downloads that return HTTP 404 now show a clear not-found error.
+
+### Store and manifests
+
+- Search cards now show a **LuaTools** availability badge for the first 20
+  non-DLC games on the page, backed by a deduplicated prober with a circuit
+  breaker.
+- Manifest repair falls back to LuaTools and reports clearer errors, and
+  requests to the public manifest mirror send the expected `opensteamtool`
+  user agent.
+
+### Cracks and Online
+
+- Hierarchical cracks anchor into matching game subdirectories, prioritizing
+  binary matches and archive coverage and preserving crack-introduced
+  subdirectories during batch target resolution.
+- Removing an applied crack restores backed-up originals, and online conflict
+  cleanup detects OFME `.of` wrapper pairs, restores tracked OFME originals
+  and handles runtime-modified configs while keeping recovery state in sync.
+- Added detailed diagnostic logging for crack target resolution/removal and
+  online conflict cleanup.
+
+### DLCs
+
+- DLC discovery resolves depots owned directly by DLCs when
+  `hasdepotsindlc` is set, keeps released delisted DLCs from `listofdlc`,
+  classifies soundtrack apps as depot DLCs and preserves merged DLC depots
+  across cache and mutations, with structured diagnostic logging.
+
+### Steam sync and AetherDLL updates
+
+- Added a post-sync integrity check for core Steam files, `bootstrap_log`
+  delta parsing, an explicit post-sync state machine that waits for the
+  bootstrapper to settle, and safe cleanup of paired stale `.old` Steam
+  backups.
+- When the installed AetherDLL version is unreadable, AetherDesk logs the
+  probe diagnosis and still offers the update button; process enumeration uses
+  lighter snapshots and logs Win32 kill outcomes.
+
+### Security
+
+- Updated `parse5` to `8.1.1` to resolve an audit advisory.
+
 ## AetherDesk V1.7.0
 
 ### Backup: local-first game backups with optional cloud mirror
@@ -694,6 +756,37 @@
 - Legacy compatibility dropped: Roaming/ProgramFiles and old-settings adoption,
   legacy wallpaper and `aether.ico` paths, `-aetheronline`/`-showonline` launch
   options, and the `dwmapi.dll` proxy bookkeeping in the DLL installer.
+
+## AetherDLL V1.1.1
+
+### Manifests and Workshop
+
+- ManifestDeX manifest request codes are now validated against the Steam CDN
+  before being served to Steam, and local manifests no longer synthesize an
+  `mrc 0` reply.
+- Added a public LuaTools mirror fallback with cooldown for manifest fetches,
+  wired fallback availability into the MRC circuit breaker, hardened the
+  rejection window and duplicate guard, extended the MRC receive wait budget,
+  and escalated with diagnostic logging before notifying waiters.
+- Added a bounded wait for proactive Hubcap manifest fetches.
+- DirWatch now parses pending manifests from Workshop ACF files and
+  prefetches them automatically.
+
+### Presence and `exclude_apps`
+
+- `exclude_apps` is now enforced as a hard opt-out in launch policy and in
+  `GamesPlayedRewriter`.
+- Spoofed session resolution is gated by PID, library path and
+  `exclude_apps`, and the `spawnedAppId` lifecycle is unified inside
+  `PresenceSession`.
+
+### Ownership tickets and stability
+
+- Valid Steam ownership tickets pass through directly, sub-app tickets are
+  forged when needed, and active warmup prepares ownership tickets for
+  cold-start forging.
+- Background workers and DirWatch holders are kept alive across process exit
+  to prevent shutdown crashes.
 
 ## AetherDLL V1.1.0
 
