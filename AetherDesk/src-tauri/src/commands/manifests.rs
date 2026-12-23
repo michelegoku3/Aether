@@ -54,6 +54,14 @@ pub async fn sync_hubcap_game_manifest(
     if settings.steam_path.trim().is_empty() {
         return Err("Manifest repair cannot run because the Steam path is empty.".to_string());
     }
+    {
+        let root = std::path::PathBuf::from(&settings.steam_path);
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
 
     let mut job = global_registry().start(
         app_id,

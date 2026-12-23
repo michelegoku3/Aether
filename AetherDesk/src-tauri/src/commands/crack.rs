@@ -76,6 +76,11 @@ pub async fn apply_crack(
     );
 
     let report = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::steam_process::ensure_game_not_running(
+            std::path::Path::new(&steam_root),
+            app_id,
+            Some(&game.name),
+        )?;
         crack::apply_crack_pipeline(app_id, &game_root, &backup, &crack_files, vn_patch_mode)
     })
     .await
@@ -153,6 +158,11 @@ pub async fn remove_applied_crack(
     );
 
     let summary = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::steam_process::ensure_game_not_running(
+            std::path::Path::new(&steam_root),
+            app_id,
+            Some(&game.name),
+        )?;
         crack::remove_applied_crack_from_game(app_id, &game_root, &backup)
     })
     .await

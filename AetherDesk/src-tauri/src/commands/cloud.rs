@@ -581,14 +581,20 @@ pub async fn cloud_restore_game(
 
     let scope = scope_from_settings(&settings, scope_override);
     if conflict_resolution != Some(CloudConflictResolution::KeepLocal) {
-        // Check STEAM_RUNNING guard before acquiring locks so the UI gets an
-        // immediate prompt instead of waiting behind an active background sync.
+        let root = steam_root.clone();
+        let game_running = tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::is_game_running(&root, app_id)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))?;
+        // Check GAME_RUNNING / STEAM_RUNNING guards before acquiring locks so
+        // the UI gets an immediate prompt instead of waiting behind sync work.
         evaluate_sync_guards(
             app_id,
             CloudSyncDirection::Restore,
             scope,
             allow_steam_kill,
-            false,
+            game_running,
             is_steam_running(),
         )
         .map_err(|(_, err)| err.to_string())?;
@@ -734,12 +740,20 @@ pub async fn cloud_smart_sync_game(
     let settings = SettingsManager::new(&app).load();
 
     let scope = scope_from_settings(&settings, scope_override);
+    let game_running = {
+        let root = steam_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::is_game_running(&root, app_id)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))?
+    };
     evaluate_sync_guards(
         app_id,
         CloudSyncDirection::Backup,
         scope,
         false,
-        false,
+        game_running,
         is_steam_running(),
     )
     .map_err(|(_, err)| err.to_string())?;
@@ -2063,7 +2077,7 @@ fn run_backup_game_inner(
         CloudSyncDirection::Backup,
         scope,
         false,
-        false,
+        crate::core::steam_process::is_game_running(steam_root, app_id),
         is_steam_running(),
     )
     .map_err(|(_, err)| err)?;
@@ -2454,7 +2468,7 @@ fn run_restore_game_inner(
         CloudSyncDirection::Restore,
         scope,
         allow_steam_kill,
-        false,
+        crate::core::steam_process::is_game_running(steam_root, app_id),
         is_steam_running(),
     )
     .map_err(|(_, err)| err)?;

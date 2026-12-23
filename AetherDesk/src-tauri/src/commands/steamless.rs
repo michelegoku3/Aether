@@ -15,6 +15,15 @@ pub async fn pick_and_run_steamless(
     let steam_root = crate::commands::command_steam_path(&app)?;
     let game = resolve_installed_game(&app, app_id)?;
     let game_root = PathBuf::from(&game.game_path);
+    {
+        let root = PathBuf::from(&steam_root);
+        let name = game.name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, Some(&name))
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
 
     // Enforce tool presence and exact version before opening the file picker
     // so an outdated or missing bundle is rejected immediately.
@@ -57,6 +66,11 @@ pub async fn pick_and_run_steamless(
     crate::core::game_mutations::ensure_current_root(&app, std::path::Path::new(&steam_root))?;
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let _mutation = mutation;
+        crate::core::steam_process::ensure_game_not_running(
+            std::path::Path::new(&steam_root),
+            app_id,
+            Some(&game.name),
+        )?;
         SteamlessRunner::new(tool).run(&SteamlessRunRequest {
             exe_path,
             game_root,

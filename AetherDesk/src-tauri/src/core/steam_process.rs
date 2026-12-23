@@ -547,6 +547,172 @@ fn is_under_game_root(exe: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
+fn capture_acf_installdir(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"installdir\"") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(after_quote) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let Some(value) = after_quote.split('"').next() else {
+            continue;
+        };
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// Locate the installed folder for `app_id` by checking `appmanifest_<app_id>.acf`
+/// across all configured Steam libraries.
+fn find_game_install_dir(steam_root: &Path, app_id: u32) -> Option<PathBuf> {
+    let manifest_name = format!("appmanifest_{app_id}.acf");
+    for library in
+        crate::steam::library::SteamLibraryScanner::new(steam_root).discover_library_paths()
+    {
+        let acf_path = library.join("steamapps").join(&manifest_name);
+        let Ok(content) = std::fs::read_to_string(&acf_path) else {
+            continue;
+        };
+        let Some(install_dir) = capture_acf_installdir(&content) else {
+            continue;
+        };
+        let game_dir = library.join("steamapps").join("common").join(install_dir);
+        if game_dir.is_dir() {
+            return Some(game_dir);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn is_game_running_in_steam_registry(app_id: u32) -> Option<&'static str> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let app_key_path = format!(r"Software\Valve\Steam\Apps\{app_id}");
+    if let Ok(app_key) = hkcu.open_subkey(&app_key_path) {
+        if let Ok(running) = app_key.get_value::<u32, _>("Running") {
+            if running == 1 {
+                return Some("steam_registry:Apps/Running");
+            }
+        }
+    }
+    if let Ok(steam_key) = hkcu.open_subkey(r"Software\Valve\Steam") {
+        if let Ok(running_app_id) = steam_key.get_value::<u32, _>("RunningAppID") {
+            if running_app_id == app_id {
+                return Some("steam_registry:RunningAppID");
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_game_running_in_steam_registry(_app_id: u32) -> Option<&'static str> {
+    None
+}
+
+/// Pure testable matcher returning the first process whose executable lives
+/// under `game_root` (component-aware, case-insensitive).
+fn match_process_under_game_dir<'a>(
+    game_root: &Path,
+    processes: impl IntoIterator<Item = (&'a str, u32, &'a Path)>,
+) -> Option<(String, u32, PathBuf)> {
+    let roots = [game_root.to_path_buf()];
+    for (name, pid, exe) in processes {
+        if is_under_game_root(exe, &roots) {
+            return Some((name.to_string(), pid, exe.to_path_buf()));
+        }
+    }
+    None
+}
+
+fn find_running_game_process(game_root: &Path) -> Option<(String, u32, PathBuf)> {
+    let mut sys = sysinfo::System::new();
+    refresh_process_exes(&mut sys);
+    match_process_under_game_dir(
+        game_root,
+        sys.processes().values().filter_map(|process| {
+            let exe = process.exe()?;
+            Some((process.name(), process.pid().as_u32(), exe))
+        }),
+    )
+}
+
+fn detect_running_game(steam_root: &Path, app_id: u32) -> Option<String> {
+    if app_id == 0 {
+        return None;
+    }
+    if let Some(signal) = is_game_running_in_steam_registry(app_id) {
+        return Some(signal.to_string());
+    }
+    if let Some(game_dir) = find_game_install_dir(steam_root, app_id) {
+        if let Some((name, pid, exe)) = find_running_game_process(&game_dir) {
+            return Some(format!("{name} ({pid}) [{}]", exe.display()));
+        }
+    }
+    None
+}
+
+fn format_game_running_error(app_id: u32, game_name: Option<&str>) -> String {
+    let label = game_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Game {app_id}"));
+    format!("{label} is currently running. Close the game and try again.")
+}
+
+/// True when `app_id` is running according to Steam's registry OR has an active
+/// process whose executable resides under the game's install directory (covers
+/// direct `.exe` launches and OnlineFix/Spacewar sessions).
+pub fn is_game_running(steam_root: &Path, app_id: u32) -> bool {
+    match detect_running_game(steam_root, app_id) {
+        Some(signal) => {
+            crate::desk_log_info!(
+                "lifecycle",
+                "Detected running game for AppID {}: {}",
+                app_id,
+                signal
+            );
+            true
+        }
+        None => {
+            crate::desk_log_debug!(
+                "lifecycle",
+                "Running-game check passed for AppID {} (not running)",
+                app_id
+            );
+            false
+        }
+    }
+}
+
+/// Refuses a mutating operation while the target game is running.
+pub fn ensure_game_not_running(
+    steam_root: &Path,
+    app_id: u32,
+    game_name: Option<&str>,
+) -> Result<(), String> {
+    if let Some(signal) = detect_running_game(steam_root, app_id) {
+        crate::desk_log_warn!(
+            "lifecycle",
+            "Blocked operation for AppID {}: game is running ({})",
+            app_id,
+            signal
+        );
+        return Err(format_game_running_error(app_id, game_name));
+    }
+    Ok(())
+}
+
 /// Close every process whose executable lives under a Steam game folder and
 /// wait until they are gone. Returns the names that were matched.
 ///
@@ -942,6 +1108,95 @@ mod tests {
         assert_eq!(
             classify_win32_kill_error(KillStage::TerminateProcess, 1234),
             KillOutcome::Failed(1234)
+        );
+    }
+
+    #[test]
+    fn match_process_under_game_dir_handles_casing_separators_and_siblings() {
+        let game_root = Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Big Walk");
+        let matched = match_process_under_game_dir(
+            game_root,
+            [
+                (
+                    "other.exe",
+                    10,
+                    Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Big Walk 2\game.exe"),
+                ),
+                (
+                    "notepad.exe",
+                    20,
+                    Path::new(r"C:\Windows\System32\notepad.exe"),
+                ),
+                (
+                    "BigWalk.exe",
+                    30,
+                    Path::new(
+                        "c:/program files (x86)/steam/steamapps/common/big walk/Bin/BigWalk.exe",
+                    ),
+                ),
+            ],
+        );
+        assert_eq!(
+            matched,
+            Some((
+                "BigWalk.exe".to_string(),
+                30,
+                PathBuf::from(
+                    "c:/program files (x86)/steam/steamapps/common/big walk/Bin/BigWalk.exe"
+                ),
+            ))
+        );
+
+        let sibling_only = match_process_under_game_dir(
+            game_root,
+            [(
+                "other.exe",
+                10,
+                Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Big Walk 2\game.exe"),
+            )],
+        );
+        assert_eq!(sibling_only, None);
+    }
+
+    #[test]
+    fn find_game_install_dir_reads_acf_across_libraries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam = tmp.path().join("Steam");
+        let extra = tmp.path().join("ExtraLib");
+        let game_dir = extra.join("steamapps").join("common").join("Big Walk");
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(
+            steam.join("steamapps").join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+                extra.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            extra.join("steamapps").join("appmanifest_12345.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"12345\"\n\t\"installdir\"\t\t\"Big Walk\"\n}\n",
+        )
+        .unwrap();
+
+        assert_eq!(find_game_install_dir(&steam, 12345), Some(game_dir));
+        assert_eq!(find_game_install_dir(&steam, 99999), None);
+    }
+
+    #[test]
+    fn format_game_running_error_uses_name_or_appid_fallback() {
+        assert_eq!(
+            format_game_running_error(123, Some("Big Walk")),
+            "Big Walk is currently running. Close the game and try again."
+        );
+        assert_eq!(
+            format_game_running_error(123, Some("   ")),
+            "Game 123 is currently running. Close the game and try again."
+        );
+        assert_eq!(
+            format_game_running_error(123, None),
+            "Game 123 is currently running. Close the game and try again."
         );
     }
 }

@@ -162,6 +162,15 @@ pub async fn enable_online(
     crate::core::game_mutations::ensure_current_root(&app, Path::new(&steam_root))?;
     let game = resolve_installed_game(&app, app_id)?;
     let game_root = PathBuf::from(&game.game_path);
+    {
+        let root = PathBuf::from(&steam_root);
+        let name = game.name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, Some(&name))
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
     let state_path = state_path();
 
     // Pre-flight: inspection walks the game tree (heavy synchronous I/O). It
@@ -274,6 +283,7 @@ pub async fn disable_online(
     crate::desk_log_info!("online", "disable_online: app={}", app_id);
 
     let (_mutation, result) = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::steam_process::ensure_game_not_running(Path::new(&steam_root), app_id, None)?;
         let result = OnlineEngine::disable(
             app_id,
             &backup_root,
@@ -281,10 +291,10 @@ pub async fn disable_online(
             game_root.as_deref(),
             confirm_cleanup,
         );
-        (mutation, result)
+        Ok::<_, String>((mutation, result))
     })
     .await
-    .map_err(|e| format!("Online worker failed: {e}"))?;
+    .map_err(|e| format!("Online worker failed: {e}"))??;
     let result = result?;
 
     if result.success {
@@ -340,16 +350,21 @@ pub async fn clean_online_conflicts(
     crate::desk_log_info!("online", "clean_online_conflicts: app={}", app_id);
 
     let (_mutation, result) = tauri::async_runtime::spawn_blocking(move || {
+        crate::core::steam_process::ensure_game_not_running(
+            Path::new(&steam_root),
+            app_id,
+            Some(&game.name),
+        )?;
         let result = crate::online::revert::clean_online_conflicts(
             app_id,
             &backup_root,
             &state_path,
             &game_root,
         );
-        (mutation, result)
+        Ok::<_, String>((mutation, result))
     })
     .await
-    .map_err(|e| format!("Online worker failed: {e}"))?;
+    .map_err(|e| format!("Online worker failed: {e}"))??;
     let (message, warning) = result?;
 
     // UCO2 is gone: return the game to the default presence behavior.

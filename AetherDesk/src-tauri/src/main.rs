@@ -324,6 +324,7 @@ fn main() {
             commands::steam::is_steam_blocked,
             commands::steam::check_steam_client_update,
             commands::steam::is_steam_running,
+            commands::steam::is_game_running,
             commands::steam::probe_steam_running,
             commands::steam::block_steam_updates,
             commands::steam::unblock_steam_updates,
