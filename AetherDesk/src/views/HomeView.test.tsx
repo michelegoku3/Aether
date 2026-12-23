@@ -50,6 +50,7 @@ describe('HomeView game actions', () => {
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
+      is_game_running: false,
       get_game_dlcs: {
         baseAppId: 100,
         baseName: 'Alpha',
@@ -96,23 +97,68 @@ describe('HomeView game actions', () => {
     );
   });
 
-  it('enables ADD DLCs for any selected game (including non-installed) and opens AddDlcModal on click', async () => {
+  it('keeps Home buttons clickable with no game selected and shows a toast', async () => {
     useLibraryGamesMock.mockReturnValue({
-      games: [game(100, { name: 'Alpha', installed: false }), game(200, { name: 'Beta', installed: true })],
+      games: [game(100, { name: 'Alpha', installed: false })],
       isLoading: false,
     });
-    render(<HomeView />);
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
 
-    expect(addDlcButton()).toBeDisabled();
-
-    // Selecting a non-installed game enables ADD DLCs so .lua edits work before install.
-    const user = await selectGame('Alpha');
+    const user = userEvent.setup();
     expect(addDlcButton()).toBeEnabled();
+    expect(applyCrackButton()).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Find Crack' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Steamless' })).toBeEnabled();
 
+    await user.click(addDlcButton());
+    expect(await screen.findByText('Select a Lua game first.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Selecting a non-installed game lets ADD DLCs open so .lua edits work before install.
+    await selectGame('Alpha');
     await user.click(addDlcButton());
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(await screen.findByRole('tab', { name: 'AetherDLL' })).toBeInTheDocument();
+  });
+
+  it('blocks Crack, ADD DLCs, and Steamless with a toast while the game is running', async () => {
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      is_game_running: true,
+      get_crack_status: { hasAppliedCrack: false },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(applyCrackButton());
+    expect(await screen.findByText('Alpha is currently running. Close the game and try again.')).toBeInTheDocument();
+    expect(screen.queryByText(/Apply Crack for:/)).not.toBeInTheDocument();
+
+    await user.click(addDlcButton());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Steamless' }));
+    expect(screen.queryByText(/Install Steamless/i)).not.toBeInTheDocument();
+
+    // Find Crack only opens a browser link, so it remains usable.
+    await user.click(screen.getByRole('button', { name: 'Find Crack' }));
+    expect(await screen.findByText('Choose a crack source to open in your browser.')).toBeInTheDocument();
   });
 
   it('shows Manage Crack for an installed game with an applied crack and removes it cleanly', async () => {

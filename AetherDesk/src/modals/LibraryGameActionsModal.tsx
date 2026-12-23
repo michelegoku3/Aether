@@ -14,6 +14,8 @@ import type { ExternalToolStatus } from '../types/externalTools';
 import type { OnlineActionResult, PresenceToggleArgs } from '../types/online';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
+import { checkGameRunning } from '../util/gameGuard';
+import { toast } from '../ui/toastStore';
 
 export interface LibraryActionGame {
   id: number;
@@ -261,6 +263,9 @@ export const LibraryGameActionsModal = ({
   useModalDismiss(onClose, disabled || childPopupOpen);
 
   const handleToggleUpdates = async () => {
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
     setIsBusy(true);
     const nextEnabled = !updatesEnabled;
     try {
@@ -285,6 +290,9 @@ export const LibraryGameActionsModal = ({
   };
 
   const handleRepairManifests = async () => {
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
     setIsBusy(true);
     try {
       // Local-first on the backend: backup/config hits are restored into
@@ -338,7 +346,14 @@ export const LibraryGameActionsModal = ({
     }
   };
 
-  const requestRemove = () => {
+  const requestRemove = async () => {
+    if (liveInstalling) {
+      toast.error('Steam is still writing this game; wait for the download to finish.');
+      return;
+    }
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
     if (liveInstalled) {
       setShowRemoveConfirm(true);
       return;
@@ -387,8 +402,33 @@ export const LibraryGameActionsModal = ({
   };
 
   const handleOpenOnline = async () => {
+    if (!liveInstalled) {
+      toast.error('Online requires the game to be installed in Steam first.');
+      return;
+    }
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
     await refreshOnlineStates();
     setShowOnlineChoice(true);
+  };
+
+  const handleOpenVersionEditor = async () => {
+    if (updatesEnabled) {
+      toast.error('Disable updates first to change version.');
+      return;
+    }
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
+    onOpenVersionEditor(game);
+  };
+
+  const handleOpenAchievements = async () => {
+    if (await checkGameRunning(game.appId, game.name)) {
+      return;
+    }
+    setShowAchievements(true);
   };
 
   const currentPresenceMode: AppPresenceMode = resolveEffectivePresenceMode(
@@ -529,59 +569,36 @@ export const LibraryGameActionsModal = ({
         <div className="game-action-body">
           <div className="game-action-row">
             <div className="game-action-grid">
-              {/* Each button is wrapped so the tooltip still appears when the
-                  button itself is disabled (Chromium/WebView2 suppress hover on
-                  disabled controls, so the title must live on the wrapper). */}
               <span className="game-action-btn-wrap">
-                <button className="game-action-btn" onClick={handleToggleUpdates} disabled={disabled}>
+                <button className="game-action-btn" onClick={() => void handleToggleUpdates()} disabled={disabled}>
                   {updatesEnabled ? 'Disable Update' : 'Enable Update'}
                 </button>
               </span>
-              <span
-                className="game-action-btn-wrap"
-                title={updatesEnabled ? 'Disable updates to change version' : undefined}
-              >
+              <span className="game-action-btn-wrap">
                 <button
                   className={`game-action-btn${hasPinsToFix ? ' fix-pins-outline' : ''}`}
-                  onClick={() => onOpenVersionEditor(game)}
-                  disabled={disabled || updatesEnabled}
+                  onClick={() => void handleOpenVersionEditor()}
+                  disabled={disabled}
                 >
                   Change Version
                 </button>
               </span>
-              <span
-                className="game-action-btn-wrap"
-                title={!liveInstalled ? 'Online requires the game to be installed in Steam first' : undefined}
-              >
-                <button className="game-action-btn" onClick={handleOpenOnline} disabled={disabled || !liveInstalled}>
+              <span className="game-action-btn-wrap">
+                <button className="game-action-btn" onClick={() => void handleOpenOnline()} disabled={disabled}>
                   ONLINE
                 </button>
               </span>
-              <span
-                className="game-action-btn-wrap"
-                title={
-                  liveInstalling
-                    ? 'Steam is still writing this game; wait for the download to finish'
-                    : 'Remove Lua from Aether Library'
-                }
-              >
-                <button
-                  className="game-action-btn danger"
-                  onClick={requestRemove}
-                  disabled={disabled || liveInstalling}
-                >
+              <span className="game-action-btn-wrap">
+                <button className="game-action-btn danger" onClick={() => void requestRemove()} disabled={disabled}>
                   Remove
                 </button>
               </span>
             </div>
             <span className="game-action-icon-col">
-              {/* The `title` lives on the wrapper too: WebView2 suppresses
-                  hover on disabled controls, so the hint must survive the
-                  button being disabled. */}
               <span className="game-action-icon-wrap" title="View, unlock, or lock Steam achievements for this game">
                 <button
                   className="game-action-btn game-action-icon-btn"
-                  onClick={() => setShowAchievements(true)}
+                  onClick={() => void handleOpenAchievements()}
                   disabled={disabled}
                   aria-label="Achievements"
                   title="Achievements"

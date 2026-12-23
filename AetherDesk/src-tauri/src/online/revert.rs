@@ -1238,8 +1238,8 @@ mod tests {
                 .unwrap(),
             b"orig-eos"
         );
-        // Saved crack copy remains untouched for future reapply.
-        assert!(app_backup_dir.join("crack/OnlineFix64.dll").is_file());
+        // Crack bytes are never duplicated into backup/<appId>/crack/.
+        assert!(!app_backup_dir.join("crack/OnlineFix64.dll").exists());
     }
 
     #[test]

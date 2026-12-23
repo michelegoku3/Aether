@@ -15,6 +15,7 @@ import { toast } from '../ui/toastStore';
 import { filterAndSortGames } from '../util/search';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
+import { checkGameRunning } from '../util/gameGuard';
 
 const MAX_VISIBLE_RESULTS = 5;
 
@@ -268,6 +269,10 @@ export const HomeView = memo(function HomeView() {
       return;
     }
 
+    if (await checkGameRunning(liveGame.id, liveGame.name)) {
+      return;
+    }
+
     try {
       const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
         toolId: 'steamless',
@@ -362,7 +367,6 @@ export const HomeView = memo(function HomeView() {
       <div className="home-action-grid">
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame}
           onClick={() => {
             if (!hasSelectedGame) {
               toast.error('Select a Lua game first.');
@@ -375,24 +379,45 @@ export const HomeView = memo(function HomeView() {
         </button>
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame}
           onClick={async () => {
-            if (!selectedGame) return;
+            if (!selectedGame) {
+              toast.error('Select a Lua game first.');
+              return;
+            }
             const target: CrackTargetGame = {
               name: selectedGame.name,
               appId: selectedGame.appId,
             };
+            if (!liveGame?.installed) {
+              toast.error('Apply Crack requires the selected game to be installed locally.');
+              return;
+            }
+            if (await checkGameRunning(target.appId, target.name)) {
+              return;
+            }
             await beginCrackFlow(target);
           }}
         >
           {showManageCrack ? 'Manage Crack' : 'Apply Crack'}
         </button>
-        <button className="game-action-btn" disabled={!hasSelectedGame} onClick={() => setShowAddDlc(true)}>
+        <button
+          className="game-action-btn"
+          onClick={async () => {
+            if (!selectedGame) {
+              toast.error('Select a Lua game first.');
+              return;
+            }
+            if (await checkGameRunning(selectedGame.id, selectedGame.name)) {
+              return;
+            }
+            setShowAddDlc(true);
+          }}
+        >
           ADD DLCs
         </button>
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame || isSteamlessRunning}
+          disabled={isSteamlessRunning}
           onClick={runSteamless}
           title="Use Steamless for error 54, 86, or 6:0000065432. Search .exe in the top right and select the game .exe, prefer the one with Shipping in it if present."
         >

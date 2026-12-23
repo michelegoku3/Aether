@@ -4,6 +4,7 @@ import { emitTauriEvent, invokeMock, mockInvokeCommands } from '../test/tauriMoc
 import { DESK_UPDATE_PROGRESS_EVENT } from '../constants/updates';
 import type { SteamUpdateAdvisory } from '../types/steam';
 import { AetherView } from './AetherView';
+import { ToastViewport } from '../ui/ToastViewport';
 
 const baseProps = () => ({
   isUpdateAvailable: false,
@@ -319,7 +320,7 @@ describe('AetherView Steam close confirm', () => {
     fireEvent.click(installButton);
     await act(async () => {});
     expect(screen.getByText(STEAM_CLOSE_LEAD)).toBeInTheDocument();
-    expect(installButton).toBeDisabled();
+    expect(installButton).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await act(async () => {});
@@ -637,9 +638,8 @@ describe('AetherView full UI lock during updates', () => {
 
     await waitFor(() => expect(onActiveUpdateChange).toHaveBeenCalledWith('steam-update'));
     expect(onUiLockChange).toHaveBeenCalledWith(true);
-    for (const button of screen.getAllByRole('button')) {
-      expect(button).toBeDisabled();
-    }
+    expect(updateBtn).toBeDisabled();
+    expect(within(steamPanel).getByRole('button', { name: 'Reset Path' })).toBeEnabled();
 
     await act(async () => {
       resolveSync('Steam updated to build 1797451042');
@@ -663,25 +663,33 @@ describe('AetherView full UI lock during updates', () => {
     const onActiveUpdateChange = vi.fn();
 
     render(
-      <AetherView
-        {...baseProps()}
-        isDeskUpdateAvailable={true}
-        onUiLockChange={onUiLockChange}
-        onActiveUpdateChange={onActiveUpdateChange}
-      />
+      <>
+        <AetherView
+          {...baseProps()}
+          isDeskUpdateAvailable={true}
+          onUiLockChange={onUiLockChange}
+          onActiveUpdateChange={onActiveUpdateChange}
+        />
+        <ToastViewport />
+      </>
     );
     await act(async () => {});
 
     const deskPanel = screen
       .getByText('AetherDesk', { selector: '.panel-title' })
       .closest('.aether-panel') as HTMLElement;
-    fireEvent.click(within(deskPanel).getByRole('button', { name: 'Update' }));
+    const deskUpdateBtn = within(deskPanel).getByRole('button', { name: 'Update' });
+    fireEvent.click(deskUpdateBtn);
 
     await waitFor(() => expect(onActiveUpdateChange).toHaveBeenCalledWith('desk-update'));
     expect(onUiLockChange).toHaveBeenCalledWith(true);
-    for (const button of screen.getAllByRole('button')) {
-      expect(button).toBeDisabled();
-    }
+    expect(deskUpdateBtn).toBeDisabled();
+
+    // Non-active buttons stay clickable and show an explanatory toast.
+    const deskUninstallBtn = within(deskPanel).getByRole('button', { name: 'Uninstall' });
+    expect(deskUninstallBtn).toBeEnabled();
+    fireEvent.click(deskUninstallBtn);
+    expect(await screen.findByText('Wait for the current operation to finish.')).toBeInTheDocument();
 
     await act(async () => {
       rejectUpdate('network error');

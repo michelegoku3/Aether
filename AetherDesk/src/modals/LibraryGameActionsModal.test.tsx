@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LibraryGameActionsModal } from './LibraryGameActionsModal';
 import type { InstalledGame } from '../hooks/useLibraryGames';
 import { invokeMock, mockInvokeCommands } from '../test/tauriMocks';
+import { ToastViewport } from '../ui/ToastViewport';
 
 const { useLibraryGamesMock, queryGameStateMock } = vi.hoisted(() => ({
   useLibraryGamesMock: vi.fn(),
@@ -37,14 +38,17 @@ const renderModal = (snapshot: InstalledGame, live: InstalledGame[], onStatus = 
     invalidateGameState: vi.fn(),
   });
   render(
-    <LibraryGameActionsModal
-      game={snapshot}
-      isProcessing={false}
-      onClose={vi.fn()}
-      onStatus={onStatus}
-      onRefresh={vi.fn()}
-      onOpenVersionEditor={vi.fn()}
-    />
+    <>
+      <LibraryGameActionsModal
+        game={snapshot}
+        isProcessing={false}
+        onClose={vi.fn()}
+        onStatus={onStatus}
+        onRefresh={vi.fn()}
+        onOpenVersionEditor={vi.fn()}
+      />
+      <ToastViewport />
+    </>
   );
   return onStatus;
 };
@@ -65,18 +69,61 @@ describe('LibraryGameActionsModal install state', () => {
     expect(removeButton()).toBeEnabled();
   });
 
-  it('keeps ONLINE and Remove unavailable while Steam is still installing', () => {
+  it('keeps ONLINE, Remove, and Change Version clickable and reports domain guards via toast', async () => {
+    queryGameStateMock.mockResolvedValue(true);
+    mockInvokeCommands({ is_game_running: false });
     renderModal(game(100, { installing: true }), [game(100, { installing: true })]);
+    const user = userEvent.setup();
 
-    expect(onlineButton()).toBeDisabled();
-    expect(removeButton()).toBeDisabled();
+    expect(onlineButton()).toBeEnabled();
+    expect(removeButton()).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Change Version' })).toBeEnabled();
+
+    await user.click(onlineButton());
+    expect(await screen.findByText('Online requires the game to be installed in Steam first.')).toBeInTheDocument();
+
+    await user.click(removeButton());
+    expect(
+      await screen.findByText('Steam is still writing this game; wait for the download to finish.')
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Change Version' }));
+    expect(await screen.findByText('Disable updates first to change version.')).toBeInTheDocument();
   });
 
-  it('offers Remove for a game Steam does not hold at all', () => {
-    renderModal(game(100), [game(100)]);
+  it('blocks mutating actions while the game is running but keeps Export enabled', async () => {
+    queryGameStateMock.mockResolvedValue(false);
+    mockInvokeCommands({
+      is_game_running: true,
+      export_game_bundle: {
+        path: 'C:\\Users\\me\\Downloads\\Game 100.zip',
+        pins: 1,
+        manifestsIncluded: 1,
+        manifestsGenerated: 0,
+        manifestsMissing: [],
+      },
+    });
+    const onStatus = renderModal(game(100, { installed: true }), [game(100, { installed: true })]);
+    const user = userEvent.setup();
 
-    expect(onlineButton()).toBeDisabled();
+    await user.click(onlineButton());
+    expect(await screen.findByText('Game 100 is currently running. Close the game and try again.')).toBeInTheDocument();
+
+    await user.click(removeButton());
+    expect(invokeMock).not.toHaveBeenCalledWith('remove_lua_game_from_library', expect.anything());
+
+    await user.click(screen.getByRole('button', { name: 'Export Lua and manifests' }));
+    await waitFor(() => expect(onStatus).toHaveBeenCalledWith(expect.stringContaining('Game 100.zip'), 'success'));
+  });
+
+  it('offers Remove for a game Steam does not hold at all', async () => {
+    renderModal(game(100), [game(100)]);
+    const user = userEvent.setup();
+
+    expect(onlineButton()).toBeEnabled();
     expect(removeButton()).toBeEnabled();
+    await user.click(onlineButton());
+    expect(await screen.findByText('Online requires the game to be installed in Steam first.')).toBeInTheDocument();
   });
 });
 
