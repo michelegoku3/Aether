@@ -253,6 +253,7 @@ fn apply_sources_in_staging(
     let _ = archive::remove_staging(staging);
 
     result?;
+    let _ = backup.clear_saved_crack();
     Ok(report)
 }
 
@@ -262,12 +263,10 @@ fn apply_sources_in_staging(
 #[serde(rename_all = "camelCase")]
 pub struct CrackStatus {
     pub has_applied_crack: bool,
-    pub has_saved_crack: bool,
 }
 
 /// Inspect crack state inside an already-opened `GameBackup`.
 pub fn crack_status_in_backup(app_id: u32, backup: &GameBackup) -> CrackStatus {
-    let has_saved_crack = backup.has_saved_crack();
     let has_applied_crack = match apply::active_tracked_paths(app_id, backup) {
         Ok(paths) => !paths.is_empty(),
         Err(err) => {
@@ -280,10 +279,7 @@ pub fn crack_status_in_backup(app_id: u32, backup: &GameBackup) -> CrackStatus {
             false
         }
     };
-    CrackStatus {
-        has_applied_crack,
-        has_saved_crack,
-    }
+    CrackStatus { has_applied_crack }
 }
 
 /// Pure read of existing backup state for `app_id`; never creates folders.
@@ -293,30 +289,7 @@ pub fn crack_status(app_id: u32) -> CrackStatus {
         .unwrap_or_default()
 }
 
-/// Re-apply every file stored in `backup/<app_id>/crack/` into the game install.
-///
-/// Layout under `crack/` mirrors game-relative paths, so no archive extraction
-/// or locate heuristics are needed — each file is copied straight to its path.
-/// A crack saved before the wrapped-game-root rule existed therefore keeps the
-/// location it was saved with; removing it (which clears the recorded paths)
-/// and applying the crack again is what moves those files next to the game.
-pub fn reapply_saved_crack(
-    app_id: u32,
-    game_root: &Path,
-    backup: &GameBackup,
-) -> Result<CrackReport, String> {
-    apply::reapply_saved_crack_files(app_id, game_root, backup).map(|sub| CrackReport {
-        sources: 1,
-        applied: sub.applied,
-        replaced: sub.replaced,
-        files: sub.files,
-        // A re-apply copies stored files straight to their paths, so it has no
-        // source that can fail without applying anything.
-        failures: Vec::new(),
-    })
-}
-
-/// Outcome of removing an applied crack and clearing its saved backup.
+/// Outcome of removing an applied crack and clearing any legacy saved backup.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CrackRemovalSummary {
     pub removed_from_game: usize,
@@ -452,7 +425,7 @@ mod tests {
             remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
             CrackRemovalSummary {
                 removed_from_game: 2,
-                removed_from_backup: 2,
+                removed_from_backup: 0,
                 missing_original_backups: Vec::new(),
             }
         );
@@ -487,7 +460,7 @@ mod tests {
             remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
             CrackRemovalSummary {
                 removed_from_game: 1,
-                removed_from_backup: 1,
+                removed_from_backup: 0,
                 missing_original_backups: Vec::new(),
             }
         );
@@ -499,9 +472,12 @@ mod tests {
     }
 
     #[test]
-    fn remove_preserves_saved_backup_when_game_restore_fails() {
+    fn remove_preserves_recovery_state_when_game_restore_fails() {
         let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
         assert!(result.is_ok());
+        // Simulate a legacy saved crack remaining on disk.
+        fs::create_dir_all(backup.crack_dir()).unwrap();
+        fs::write(backup.crack_dir().join("a.dll"), b"patch a").unwrap();
         // Simulate a game update modifying the file outside AetherDesk.
         fs::write(game.join("a.dll"), b"unknown update bytes").unwrap();
 
@@ -515,9 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn remove_clears_leftover_saved_backup_even_when_nothing_is_active_in_game() {
+    fn remove_clears_leftover_legacy_backup_even_when_nothing_is_active_in_game() {
         let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
         assert!(result.is_ok());
+        fs::create_dir_all(backup.crack_dir()).unwrap();
+        fs::write(backup.crack_dir().join("a.dll"), b"patch a").unwrap();
         assert_eq!(
             apply::remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
             1
@@ -536,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_clears_runtime_modified_crack_only_file_and_saved_backup() {
+    fn remove_clears_runtime_modified_crack_only_file() {
         let (_temp, backup, game, result) = run(
             &[
                 ("a.dll", b"patch a"),
@@ -557,7 +535,7 @@ mod tests {
             remove_applied_crack_from_game(APP_ID, &game, &backup).unwrap(),
             CrackRemovalSummary {
                 removed_from_game: 2,
-                removed_from_backup: 2,
+                removed_from_backup: 0,
                 missing_original_backups: Vec::new(),
             }
         );
@@ -567,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_deletes_cracked_file_clears_backup_and_reports_missing_original() {
+    fn remove_deletes_cracked_file_and_reports_missing_original() {
         let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
         assert!(result.is_ok());
         fs::remove_file(backup.original_dir().join("a.dll")).unwrap();
@@ -577,11 +555,33 @@ mod tests {
             summary,
             CrackRemovalSummary {
                 removed_from_game: 1,
-                removed_from_backup: 1,
+                removed_from_backup: 0,
                 missing_original_backups: vec![game.join("a.dll")],
             }
         );
         assert!(!game.join("a.dll").exists());
+        assert!(!backup.has_saved_crack());
+    }
+
+    #[test]
+    fn apply_clears_legacy_saved_crack_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let backup_root = temp.path().join("backup");
+        fs::create_dir_all(backup_root.join("crack")).unwrap();
+        fs::write(backup_root.join("crack").join("old.dll"), b"old").unwrap();
+        fs::create_dir_all(backup_root.join("original")).unwrap();
+        let backup = GameBackup::for_tests(backup_root);
+        let game = temp.path().join("game");
+        let input = temp.path().join("input");
+        let staging = temp.path().join("staging");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&input).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let source = input.join("a.dll");
+        fs::write(&source, b"patch a").unwrap();
+        let sources = vec![source.to_str().unwrap().to_string()];
+
+        apply_sources_in_staging(APP_ID, &game, &backup, &sources, false, &staging).unwrap();
         assert!(!backup.has_saved_crack());
     }
 
@@ -598,11 +598,11 @@ mod tests {
     }
 
     #[test]
-    fn crack_status_reports_clean_applied_saved_only_legacy_and_corrupt_states() {
-        // S0: clean backup (no recovery state, no saved crack).
+    fn crack_status_reports_clean_applied_legacy_and_corrupt_states() {
+        // S0: clean backup (no recovery state, no legacy crack).
         let temp = tempfile::tempdir().unwrap();
         let backup_root = temp.path().join("backup");
-        for directory in ["lua", "original", "crack"] {
+        for directory in ["lua", "original"] {
             fs::create_dir_all(backup_root.join(directory)).unwrap();
         }
         let clean = GameBackup::for_tests(backup_root);
@@ -610,45 +610,29 @@ mod tests {
             crack_status_in_backup(APP_ID, &clean),
             CrackStatus {
                 has_applied_crack: false,
-                has_saved_crack: false,
             }
         );
 
-        // S1: after applying a crack, both flags are true.
+        // S1: after applying a crack, has_applied_crack is true.
         let (_temp, backup, game, result) = run(&[("a.dll", b"patch a")], false);
         assert!(result.is_ok());
         assert_eq!(
             crack_status_in_backup(APP_ID, &backup),
             CrackStatus {
                 has_applied_crack: true,
-                has_saved_crack: true,
             }
         );
 
-        // S2: recovery has active files while backup/crack is empty.
-        backup.clear_saved_crack().unwrap();
+        // S2: recovery cleared after game-only restore reports false.
+        apply::remove_applied_crack_files(APP_ID, &game, &backup).unwrap();
         assert_eq!(
             crack_status_in_backup(APP_ID, &backup),
             CrackStatus {
-                has_applied_crack: true,
-                has_saved_crack: false,
-            }
-        );
-
-        // S3: recovery cleared by game-only restore while backup/crack is still populated.
-        let (_temp2, backup2, game2, result2) = run(&[("a.dll", b"patch a")], false);
-        assert!(result2.is_ok());
-        apply::remove_applied_crack_files(APP_ID, &game2, &backup2).unwrap();
-        assert_eq!(
-            crack_status_in_backup(APP_ID, &backup2),
-            CrackStatus {
                 has_applied_crack: false,
-                has_saved_crack: true,
             }
         );
 
         // Legacy saved crack: no recovery journal file, only files under backup/crack/.
-        let _ = (game, game2);
         let legacy_temp = tempfile::tempdir().unwrap();
         let legacy_root = legacy_temp.path().join("backup");
         fs::create_dir_all(legacy_root.join("crack")).unwrap();
@@ -658,17 +642,15 @@ mod tests {
             crack_status_in_backup(APP_ID, &legacy),
             CrackStatus {
                 has_applied_crack: true,
-                has_saved_crack: true,
             }
         );
 
-        // Corrupt recovery journal: never panics, keeps has_saved_crack accurate.
+        // Corrupt recovery journal: never panics, reports false.
         fs::write(legacy.crack_recovery_path(APP_ID), b"{not valid json").unwrap();
         assert_eq!(
             crack_status_in_backup(APP_ID, &legacy),
             CrackStatus {
                 has_applied_crack: false,
-                has_saved_crack: true,
             }
         );
     }

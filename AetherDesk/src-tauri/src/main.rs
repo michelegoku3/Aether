@@ -251,7 +251,6 @@ fn main() {
             commands::crack::pick_crack_files,
             commands::crack::apply_crack,
             commands::crack::get_crack_status,
-            commands::crack::reapply_saved_crack,
             commands::crack::remove_applied_crack,
             commands::dlc::list_dlc_target_games,
             commands::dlc::get_game_dlcs,

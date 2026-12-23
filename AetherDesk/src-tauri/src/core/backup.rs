@@ -5,9 +5,8 @@
 //
 //   <AetherData>/backup/<app_id>/
 //       lua/        <app_id>.lua + any bundled Steam .manifest files
-//       original/   original game files replaced by the crack, plus a text file
-//                   listing every file the crack adds (crack "inventory")
-//       crack/      the crack files themselves (reused if still working)
+//       original/   original game files replaced by the crack, tracked by
+//                   crack_<app_id>.state.json in the backup root
 //
 // This module owns creating that structure and writing into it. It is a pure
 // filesystem service: it takes no AppHandle and knows nothing about Steam, so
@@ -30,13 +29,13 @@ pub struct GameBackup {
 
 impl GameBackup {
     /// Build a `GameBackup` handle for an app, creating the `backup/<app_id>/`
-    /// tree (with `lua`, `original` and `crack` sub-folders) on first use.
+    /// tree (with `lua` and `original` sub-folders) on first use.
     pub fn for_app(app_id: u32) -> Result<Self, String> {
         let root = LocalAppPaths::data_root()
             .join(BACKUP_ROOT)
             .join(app_id.to_string());
 
-        for sub in [LUA_SUBDIR, ORIGINAL_SUBDIR, CRACK_SUBDIR] {
+        for sub in [LUA_SUBDIR, ORIGINAL_SUBDIR] {
             fs::create_dir_all(root.join(sub)).map_err(|error| {
                 format!(
                     "Failed to create backup folder {}: {}",

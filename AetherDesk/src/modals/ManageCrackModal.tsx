@@ -13,11 +13,10 @@ export interface RemoveCrackResult {
 export interface ManageCrackModalProps {
   game: CrackTargetGame;
   /**
-   * Current crack was removed and backup cleared; open CrackModal directly
-   * without going through SavedCrackModal.
+   * Current crack was removed; open CrackModal directly.
    */
   onNewCrack: (cleanupMessage: string, warning?: string) => void;
-  /** Current crack was removed and backup cleared; stay on Home. */
+  /** Current crack was removed; stay on Home. */
   onRemoved: (message: string, warning?: string) => void;
   /** Close without modifying the game or its backup. */
   onCancel: () => void;
@@ -66,16 +65,11 @@ export const ManageCrackModal = ({ game, onNewCrack, onRemoved, onCancel }: Mana
       </p>
       <p className="uninstall-modal-copy">
         Choose New Crack to remove the current crack and apply a different one, or Remove Crack to restore the original
-        game files and delete the saved crack backup.
+        game files.
       </p>
 
       <div className="uninstall-modal-actions">
-        <button
-          type="button"
-          className="uninstall-btn uninstall-btn-primary"
-          onClick={() => void runRemoval('new')}
-          disabled={isBusy}
-        >
+        <button type="button" className="uninstall-btn" onClick={() => void runRemoval('new')} disabled={isBusy}>
           {busyAction === 'new' ? 'Working…' : 'New Crack'}
         </button>
         <button

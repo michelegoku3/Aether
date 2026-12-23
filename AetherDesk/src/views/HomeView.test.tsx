@@ -116,11 +116,11 @@ describe('HomeView game actions', () => {
   });
 
   it('shows Manage Crack for an installed game with an applied crack and removes it cleanly', async () => {
-    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+    let status = { hasAppliedCrack: true };
     const removeMock = vi.fn(() => {
-      status = { hasAppliedCrack: false, hasSavedCrack: false };
+      status = { hasAppliedCrack: false };
       return {
-        message: 'Removed 2 crack file(s) from the game and deleted the saved crack backup.',
+        message: 'Removed 2 crack file(s) from the game.',
         warning: null,
       };
     });
@@ -151,25 +151,21 @@ describe('HomeView game actions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Remove Crack' }));
 
-    await waitFor(() =>
-      expect(
-        screen.getByText('Removed 2 crack file(s) from the game and deleted the saved crack backup.')
-      ).toBeInTheDocument()
-    );
+    await waitFor(() => expect(screen.getByText('Removed 2 crack file(s) from the game.')).toBeInTheDocument());
     expect(removeMock).toHaveBeenCalledWith({ appId: 100 });
     expect(await screen.findByRole('button', { name: 'Apply Crack' })).toBeInTheDocument();
   });
 
-  it('opens CrackModal directly on New Crack without showing SavedCrackModal', async () => {
-    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+  it('opens CrackModal directly on New Crack', async () => {
+    let status = { hasAppliedCrack: true };
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
       get_crack_status: () => status,
       remove_applied_crack: () => {
-        status = { hasAppliedCrack: false, hasSavedCrack: false };
+        status = { hasAppliedCrack: false };
         return {
-          message: 'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+          message: 'Removed 1 crack file(s) from the game.',
           warning: null,
         };
       },
@@ -199,15 +195,15 @@ describe('HomeView game actions', () => {
   });
 
   it('shows CleanupModal warning when removing a crack with missing original backups', async () => {
-    let status = { hasAppliedCrack: true, hasSavedCrack: true };
+    let status = { hasAppliedCrack: true };
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
       get_crack_status: () => status,
       remove_applied_crack: () => {
-        status = { hasAppliedCrack: false, hasSavedCrack: false };
+        status = { hasAppliedCrack: false };
         return {
-          message: 'Removed 1 crack file(s) from the game and deleted the saved crack backup.',
+          message: 'Removed 1 crack file(s) from the game.',
           warning:
             'The crack was removed, but original backup files could not be found so they were not restored. Verify the game file integrity to restore them. Missing originals: steam_api64.dll.',
         };
@@ -237,14 +233,14 @@ describe('HomeView game actions', () => {
   });
 
   it('ignores a stale get_crack_status response when switching games quickly', async () => {
-    const alphaProbe = createDeferred<{ hasAppliedCrack: boolean; hasSavedCrack: boolean }>();
+    const alphaProbe = createDeferred<{ hasAppliedCrack: boolean }>();
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
       get_crack_status: (args: unknown) => {
         const appId = Number((args as { appId?: number } | undefined)?.appId);
         if (appId === 100) return alphaProbe.promise;
-        return { hasAppliedCrack: false, hasSavedCrack: false };
+        return { hasAppliedCrack: false };
       },
     });
     useLibraryGamesMock.mockReturnValue({
@@ -263,39 +259,20 @@ describe('HomeView game actions', () => {
     await user.type(input, 'Beta');
     await user.click(await screen.findByRole('button', { name: /Beta/ }));
 
-    alphaProbe.resolve({ hasAppliedCrack: true, hasSavedCrack: true });
+    alphaProbe.resolve({ hasAppliedCrack: true });
     await waitFor(() => expect(applyCrackButton()).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Manage Crack' })).not.toBeInTheDocument();
   });
 
-  it('opens SavedCrackModal when only a saved crack backup exists', async () => {
-    mockInvokeCommands({
-      get_antivirus_exclusion_done: true,
-      list_dlc_target_games: [],
-      get_crack_status: { hasAppliedCrack: false, hasSavedCrack: true },
-    });
-    useLibraryGamesMock.mockReturnValue({
-      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
-      isLoading: false,
-    });
-
-    render(<HomeView />);
-    const user = await selectGame('Alpha');
-
-    expect(applyCrackButton()).toBeInTheDocument();
-    await user.click(applyCrackButton());
-    expect(await screen.findByText('Saved crack found')).toBeInTheDocument();
-  });
-
   it('refreshes the Home button to Manage Crack after applying a crack in CrackModal', async () => {
-    let status = { hasAppliedCrack: false, hasSavedCrack: false };
+    let status = { hasAppliedCrack: false };
     mockInvokeCommands({
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
       get_crack_status: () => status,
       pick_crack_files: ['C:/Downloads/crack.zip'],
       apply_crack: () => {
-        status = { hasAppliedCrack: true, hasSavedCrack: true };
+        status = { hasAppliedCrack: true };
         return 'Crack applied (1 file, 1 replaced).';
       },
     });

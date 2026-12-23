@@ -122,41 +122,6 @@ pub fn apply_staged_files(
     Ok(report)
 }
 
-pub fn reapply_saved_crack_files(
-    app_id: u32,
-    game_root: &Path,
-    backup: &GameBackup,
-) -> Result<ApplyReport, String> {
-    check_backup_scope(game_root, backup)?;
-    let saved = backup.list_saved_crack_files()?;
-    if saved.is_empty() {
-        return Err("No saved crack files found in the backup folder.".into());
-    }
-    let mut inventory = load_recovery(backup, app_id)?;
-    let mut report = ApplyReport::default();
-    for relative in saved {
-        let relative = normalized_relative(&relative)?;
-        let source = backup.crack_dir().join(&relative);
-        let target = game_root.join(&relative);
-        let relative = recorded_casing(
-            game_relative_path(&target, game_root)?,
-            game_root,
-            &inventory,
-        );
-        let target = game_root.join(&relative);
-        apply_one(
-            app_id,
-            &source,
-            &target,
-            &relative,
-            backup,
-            &mut inventory,
-            &mut report,
-        )?;
-    }
-    Ok(report)
-}
-
 fn apply_one(
     app_id: u32,
     source: &Path,
@@ -214,10 +179,6 @@ fn apply_one(
     record.pending_sha256 = Some(incoming.clone());
     save_recovery(backup, app_id, inventory)?;
 
-    let saved = backup.crack_dir().join(&relative);
-    if source != saved.as_path() {
-        atomic_copy(source, &saved, &incoming, true)?;
-    }
     atomic_copy(source, target, &incoming, true)?;
     let record = inventory
         .files
@@ -568,19 +529,20 @@ mod tests {
     }
 
     #[test]
-    fn repeated_import_and_saved_reapply_keep_the_first_original() {
+    fn repeated_import_keeps_the_first_original_without_saving_crack_bytes() {
         let (_temp, backup, game, staging) = setup();
         fs::write(game.join("api.dll"), b"pristine").unwrap();
         fs::write(staging.join("api.dll"), b"patch one").unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
         fs::write(staging.join("api.dll"), b"patch two").unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
-        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
         assert_eq!(
             fs::read(backup.original_dir().join("api.dll")).unwrap(),
             b"pristine"
         );
         assert_eq!(fs::read(game.join("api.dll")).unwrap(), b"patch two");
+        assert!(!backup.crack_dir().join("api.dll").exists());
+        assert!(!backup.has_saved_crack());
         assert_eq!(applied_paths(&backup, APP_ID).unwrap(), vec!["api.dll"]);
     }
 
@@ -619,13 +581,12 @@ mod tests {
     }
 
     #[test]
-    fn originally_absent_file_never_becomes_an_original_on_reapply() {
+    fn originally_absent_file_never_becomes_an_original_on_reimport() {
         let (_temp, backup, game, staging) = setup();
         fs::write(staging.join("added.dll"), b"patch one").unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
         fs::write(staging.join("added.dll"), b"patch two").unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
-        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
         assert!(!backup.original_dir().join("added.dll").exists());
         assert!(load_recovery(&backup, APP_ID).unwrap().files["added.dll"]
             .original_sha256
@@ -634,7 +595,7 @@ mod tests {
             remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
             1
         );
-        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
         assert!(!backup.original_dir().join("added.dll").exists());
         assert_eq!(fs::read(game.join("added.dll")).unwrap(), b"patch two");
     }
@@ -659,36 +620,34 @@ mod tests {
         assert_eq!(applied_paths(&backup, APP_ID).unwrap(), vec!["api.dll"]);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn failed_saved_copy_keeps_original_live_and_pending_removal_does_not_delete_it() {
+    fn failed_target_copy_keeps_original_live_and_pending_removal_does_not_delete_it() {
         let (_temp, backup, game, staging) = setup();
-        fs::write(game.join("api.dll"), b"pristine sentinel").unwrap();
-        fs::write(staging.join("api.dll"), b"patch").unwrap();
-        // A real rename failure, not a mock of the implementation.
-        fs::create_dir(backup.crack_dir().join("api.dll")).unwrap();
+        let source = staging.join("api.dll");
+        let target = game.join("api.dll");
+        fs::write(&target, b"pristine sentinel").unwrap();
+        fs::write(&source, b"patch").unwrap();
+        // A real rename failure while keeping the target readable for hashing.
+        block_replacement(&target, true);
         assert!(apply_staged_files(APP_ID, &staging, &game, &backup).is_err());
-        assert_eq!(
-            fs::read(game.join("api.dll")).unwrap(),
-            b"pristine sentinel"
-        );
+        assert_eq!(fs::read(&target).unwrap(), b"pristine sentinel");
         assert!(load_recovery(&backup, APP_ID).unwrap().files["api.dll"]
             .pending_sha256
             .is_some());
+        block_replacement(&target, false);
         assert_eq!(
             remove_applied_crack_files(APP_ID, &game, &backup).unwrap(),
             0
         );
-        assert_eq!(
-            fs::read(game.join("api.dll")).unwrap(),
-            b"pristine sentinel"
-        );
+        assert_eq!(fs::read(&target).unwrap(), b"pristine sentinel");
         assert_eq!(
             fs::read(backup.original_dir().join("api.dll")).unwrap(),
             b"pristine sentinel"
         );
-        fs::remove_dir(backup.crack_dir().join("api.dll")).unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
-        assert_eq!(fs::read(game.join("api.dll")).unwrap(), b"patch");
+        assert_eq!(fs::read(&target).unwrap(), b"patch");
+        assert!(!backup.crack_dir().join("api.dll").exists());
     }
 
     #[cfg(windows)]
@@ -948,7 +907,6 @@ mod tests {
         fs::remove_file(staging.join("Bin/api.dll")).unwrap();
         fs::write(staging.join("Bin/API.DLL"), b"patch two").unwrap();
         apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
-        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
         assert!(!backup.original_dir().join("Bin/api.dll").exists());
         assert_eq!(applied_paths(&backup, APP_ID).unwrap().len(), 1);
         assert_eq!(
@@ -999,12 +957,8 @@ mod tests {
         assert!(!game.join("uplay_r264.dll").exists());
         assert!(!game.join("rune.cfg").exists());
         assert!(!game.join("avatar_64.png").exists());
-        // Saved crack tree mirrors the real game-relative subdirectories.
-        assert!(backup.crack_dir().join("RUNE/uplay_r264.dll").is_file());
-        assert!(backup
-            .crack_dir()
-            .join("RUNE/cache/avatars/avatar_64.png")
-            .is_file());
+        // Crack bytes are never duplicated into backup/crack/.
+        assert!(!backup.has_saved_crack());
 
         // Removal deletes crack-only files and prunes the empty RUNE tree.
         assert_eq!(
@@ -1012,13 +966,6 @@ mod tests {
             6
         );
         assert!(!game.join("RUNE").exists());
-
-        // Saved reapply puts everything back in the right subdirectories.
-        reapply_saved_crack_files(APP_ID, &game, &backup).unwrap();
-        assert_eq!(
-            fs::read(game.join("RUNE/uplay_r264.dll")).unwrap(),
-            b"rune emu"
-        );
     }
 
     #[test]

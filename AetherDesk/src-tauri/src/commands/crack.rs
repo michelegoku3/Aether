@@ -108,67 +108,11 @@ pub fn get_crack_status(app_id: u32) -> crack::CrackStatus {
     let status = crack::crack_status(app_id);
     crate::desk_log_debug!(
         "crack",
-        "AppID {}: crack status probe -> applied={}, saved={}",
+        "AppID {}: crack status probe -> applied={}",
         app_id,
-        status.has_applied_crack,
-        status.has_saved_crack
+        status.has_applied_crack
     );
     status
-}
-
-/// Re-apply the crack previously stored under `backup/<app_id>/crack/`.
-#[tauri::command]
-pub async fn reapply_saved_crack(app: tauri::AppHandle, app_id: u32) -> Result<String, String> {
-    let steam_root = crate::commands::command_steam_path(&app)?;
-    let _mutation = crate::core::game_mutations::acquire(
-        std::path::Path::new(&steam_root),
-        app_id,
-        "reapply_saved_crack",
-    )
-    .await?;
-    crate::core::game_mutations::ensure_current_root(&app, std::path::Path::new(&steam_root))?;
-    let game = resolve_installed_game(&app, app_id)?;
-    let game_root = PathBuf::from(&game.game_path);
-    if crack::has_active_uco2(&game_root) {
-        return Err(crack::UCO2_ACTIVE_ERROR.to_string());
-    }
-    let backup = GameBackup::for_app(app_id)?;
-
-    if !backup.has_saved_crack() {
-        return Err("No saved crack found for this game.".to_string());
-    }
-
-    crate::desk_log_info!(
-        "crack",
-        "Re-applying saved crack for AppID {} from {}",
-        app_id,
-        backup.crack_dir().display()
-    );
-
-    let report = tauri::async_runtime::spawn_blocking(move || {
-        crack::reapply_saved_crack(app_id, &game_root, &backup)
-    })
-    .await
-    .map_err(|e| {
-        crate::desk_log_error!("crack", "reapply_saved_crack task failed: {e}");
-        "Could not re-apply the saved crack.".to_string()
-    })??;
-
-    crate::desk_log_info!(
-        "crack",
-        "Re-applied saved crack for AppID {}: {} files ({} replaced)",
-        app_id,
-        report.applied,
-        report.replaced
-    );
-
-    apply_outcome(
-        "Saved crack re-applied",
-        report.applied,
-        report.replaced,
-        &report.files,
-        &report.failures,
-    )
 }
 
 const VERIFY_INTEGRITY_STEPS: &str =

@@ -65,6 +65,14 @@ describe('ManageCrackModal', () => {
     expect(onRemoved).not.toHaveBeenCalled();
   });
 
+  it('styles New Crack as a normal button without primary blue accent', () => {
+    render(<ManageCrackModal game={targetGame} onNewCrack={vi.fn()} onRemoved={vi.fn()} onCancel={vi.fn()} />);
+
+    const newCrackBtn = screen.getByRole('button', { name: 'New Crack' });
+    expect(newCrackBtn).toHaveClass('uninstall-btn');
+    expect(newCrackBtn).not.toHaveClass('uninstall-btn-primary');
+  });
+
   it('forwards the verify-integrity warning when original backups are missing', async () => {
     mockInvokeCommands({
       remove_applied_crack: {
