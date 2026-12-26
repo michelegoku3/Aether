@@ -112,6 +112,36 @@ pub struct CloudTransferProgress {
     pub current_file: Option<String>,
 }
 
+/// Explicit stage of a running or finished `cloud_sync_all` batch.
+///
+/// Serialized to the exact user-facing labels displayed by `BackupView` so the
+/// wire contract stays stable while Rust enforces an explicit state enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchStage {
+    #[serde(rename = "Fetching remote index...")]
+    FetchingRemoteIndex,
+    #[serde(rename = "Scanning games...")]
+    ScanningGames,
+    #[serde(rename = "Syncing game...")]
+    SyncingGame,
+    #[serde(rename = "Cancelled")]
+    Cancelled,
+    #[serde(rename = "Completed")]
+    Completed,
+}
+
+impl BatchStage {
+    pub const fn as_log_str(self) -> &'static str {
+        match self {
+            Self::FetchingRemoteIndex => "fetching_remote_index",
+            Self::ScanningGames => "scanning_games",
+            Self::SyncingGame => "syncing_game",
+            Self::Cancelled => "cancelled",
+            Self::Completed => "completed",
+        }
+    }
+}
+
 /// Live batch progress emitted during `cloud_sync_all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +150,7 @@ pub struct CloudSyncBatchProgress {
     pub completed: usize,
     pub total: usize,
     pub current_app_id: Option<u32>,
-    pub current_stage: String,
+    pub current_stage: BatchStage,
     pub synced: usize,
     pub conflicts: usize,
     pub failed: usize,
@@ -185,20 +215,13 @@ pub enum SmartSyncDecision {
     Conflict,
 }
 
-/// Explicit per-app sync state machine phase.
+/// Terminal outcome phase of a per-app cloud sync attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppSyncPhase {
-    Idle,
-    CheckingGuards,
     BlockedGameRunning,
     BlockedSteamRunning,
-    SafetySnapshot,
-    PreparingLocal,
-    CheckingConflict,
     Conflict,
-    Transferring,
-    ApplyingLocal,
     Synced,
     Failed,
 }
@@ -226,5 +249,29 @@ mod tests {
         assert_eq!(parsed.machine_name, None);
         assert_eq!(parsed.file_count, None);
         assert_eq!(parsed.total_bytes, None);
+    }
+
+    #[test]
+    fn batch_stage_serializes_to_expected_ui_labels() {
+        assert_eq!(
+            serde_json::to_string(&BatchStage::FetchingRemoteIndex).unwrap(),
+            r#""Fetching remote index...""#
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchStage::ScanningGames).unwrap(),
+            r#""Scanning games...""#
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchStage::SyncingGame).unwrap(),
+            r#""Syncing game...""#
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchStage::Cancelled).unwrap(),
+            r#""Cancelled""#
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchStage::Completed).unwrap(),
+            r#""Completed""#
+        );
     }
 }

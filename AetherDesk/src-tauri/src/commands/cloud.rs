@@ -48,9 +48,9 @@ use crate::cloud::state::{
     current_machine_name, load_or_init_state, save_state, AppCloudState, CloudConflictInfo,
 };
 use crate::cloud::types::{
-    AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncBatchProgress, CloudSyncDirection,
-    CloudTransferProgress, LocalMachineContext, RemoteAppStatus, SaveMachineMeta, SavePathSource,
-    SmartSyncDecision,
+    AppSyncPhase, BatchStage, CloudConflictResolution, CloudError, CloudSyncBatchProgress,
+    CloudSyncDirection, CloudTransferProgress, LocalMachineContext, RemoteAppStatus,
+    SaveMachineMeta, SavePathSource, SmartSyncDecision,
 };
 use crate::commands::command_steam_path;
 use crate::core::paths::LocalAppPaths;
@@ -198,7 +198,65 @@ fn emit_progress(app: &tauri::AppHandle, progress: CloudTransferProgress) {
     let _ = app.emit(CLOUD_TRANSFER_PROGRESS_EVENT, progress);
 }
 
+/// Acquires the per-game cloud sync locks in the canonical order
+/// (`CLOUD_CONFIG_LOCK` -> `PLAYTIME_GLOBAL_LOCK` -> `game_mutations`) and
+/// resets the cooperative cancel flag. Releases all locks in reverse order on
+/// drop.
+struct CloudSyncLockGuard {
+    app_id: u32,
+    op: &'static str,
+    _game_guard: crate::core::game_mutations::MutationGuard,
+    _pt_guard: tokio::sync::MutexGuard<'static, ()>,
+    _cfg_guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for CloudSyncLockGuard {
+    fn drop(&mut self) {
+        crate::desk_log_info!(
+            "cloud",
+            "sm=cloud_sync event=locks_released op={} app_id={}",
+            self.op,
+            self.app_id
+        );
+    }
+}
+
+async fn acquire_cloud_sync_locks(
+    steam_root: &Path,
+    app_id: u32,
+    op: &'static str,
+) -> Result<CloudSyncLockGuard, String> {
+    let cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
+    let pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
+    let game_guard = crate::core::game_mutations::acquire(steam_root, app_id, op)
+        .await
+        .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
+    reset_sync_cancel();
+    crate::desk_log_info!(
+        "cloud",
+        "sm=cloud_sync event=locks_acquired op={} app_id={}",
+        op,
+        app_id
+    );
+    Ok(CloudSyncLockGuard {
+        app_id,
+        op,
+        _game_guard: game_guard,
+        _pt_guard: pt_guard,
+        _cfg_guard: cfg_guard,
+    })
+}
+
 fn emit_batch_progress(app: &tauri::AppHandle, progress: CloudSyncBatchProgress) {
+    crate::desk_log_info!(
+        "cloud",
+        "sm=cloud_batch event=stage stage={} active={} completed={}/{} app_id={:?}",
+        progress.current_stage.as_log_str(),
+        progress.active,
+        progress.completed,
+        progress.total,
+        progress.current_app_id
+    );
     if let Ok(mut guard) = ACTIVE_BATCH_PROGRESS.lock() {
         *guard = if progress.active {
             Some(progress.clone())
@@ -527,12 +585,7 @@ async fn cloud_backup_game_with_options(
     let steam_root = PathBuf::from(command_steam_path(&app)?);
     let settings = SettingsManager::new(&app).load();
 
-    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
-    let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
-    let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_backup")
-        .await
-        .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
-    reset_sync_cancel();
+    let _locks = acquire_cloud_sync_locks(&steam_root, app_id, "cloud_backup").await?;
 
     let app_handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -600,12 +653,7 @@ pub async fn cloud_restore_game(
         .map_err(|(_, err)| err.to_string())?;
     }
 
-    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
-    let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
-    let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_restore")
-        .await
-        .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
-    reset_sync_cancel();
+    let _locks = acquire_cloud_sync_locks(&steam_root, app_id, "cloud_restore").await?;
 
     let app_handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -758,12 +806,7 @@ pub async fn cloud_smart_sync_game(
     )
     .map_err(|(_, err)| err.to_string())?;
 
-    let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
-    let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
-    let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_smart_sync")
-        .await
-        .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
-    reset_sync_cancel();
+    let _locks = acquire_cloud_sync_locks(&steam_root, app_id, "cloud_smart_sync").await?;
 
     let app_handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -899,6 +942,25 @@ fn run_smart_sync_game_inner(
 ) -> Result<SyncRunResult, CloudError> {
     let has_cloud = !settings.cloud_provider.trim().is_empty();
     let scope = scope_from_settings(settings, scope_override);
+    // Re-check running-game guard after all locks are held to close the
+    // TOCTOU window where the user launches the game while waiting on locks.
+    let game_running = crate::core::steam_process::is_game_running(steam_root, app_id);
+    if let Err((phase, err)) = evaluate_sync_guards(
+        app_id,
+        CloudSyncDirection::Backup,
+        scope,
+        false,
+        game_running,
+        is_steam_running(),
+    ) {
+        crate::desk_log_warn!(
+            "cloud",
+            "sm=cloud_sync event=recheck_blocked app_id={} phase={:?}",
+            app_id,
+            phase
+        );
+        return Err(err);
+    }
     let data_root = LocalAppPaths::data_root();
     let has_local_lua = has_local_lua_for_app(steam_root, &data_root, app_id);
     if !has_cloud {
@@ -1220,9 +1282,9 @@ fn run_sync_all_blocking(
             total: app_ids.len(),
             current_app_id: None,
             current_stage: if has_cloud {
-                "Fetching remote index...".to_string()
+                BatchStage::FetchingRemoteIndex
             } else {
-                "Scanning games...".to_string()
+                BatchStage::ScanningGames
             },
             synced: 0,
             conflicts: 0,
@@ -1286,7 +1348,7 @@ fn run_sync_all_blocking(
                 completed: idx,
                 total,
                 current_app_id: Some(app_id),
-                current_stage: "Syncing game...".to_string(),
+                current_stage: BatchStage::SyncingGame,
                 synced: synced_count,
                 conflicts: conflict_count,
                 failed: failed_count,
@@ -1424,9 +1486,9 @@ fn run_sync_all_blocking(
             total,
             current_app_id: None,
             current_stage: if cancelled {
-                "Cancelled".to_string()
+                BatchStage::Cancelled
             } else {
-                "Completed".to_string()
+                BatchStage::Completed
             },
             synced: synced_count,
             conflicts: conflict_count,
