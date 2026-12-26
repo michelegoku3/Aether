@@ -262,6 +262,22 @@ pub fn start_steam(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn close_steam(app: tauri::AppHandle) -> Result<String, String> {
+    ensure_no_active_update("close_steam")?;
+    let steam_path = command_steam_path(&app)?;
+    let steam_dir = PathBuf::from(&steam_path);
+
+    tokio::task::spawn_blocking(move || {
+        crate::core::steam_process::close_steam(&steam_dir)?;
+        crate::core::steam_monitor::mark(false);
+        crate::desk_log_info!("lifecycle", "close_steam: Steam closed");
+        Ok("Settings saved and Steam closed.".to_string())
+    })
+    .await
+    .map_err(|e| format!("close_steam task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
     ensure_no_active_update("restart_steam")?;
     crate::core::logger::reset_session_dedup();

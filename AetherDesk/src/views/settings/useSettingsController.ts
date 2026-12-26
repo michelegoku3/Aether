@@ -39,8 +39,7 @@ export function useSettingsController(params: Params) {
   const [settingsCorrupt, setSettingsCorrupt] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const [steamRestartPromptOpen, setSteamRestartPromptOpen] = useState(false);
-  const [steamRestartBusy, setSteamRestartBusy] = useState(false);
+  const [steamClosePromptOpen, setSteamClosePromptOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const saveInFlightRef = useRef(false);
   const [manifestRestoreOnStartup, setManifestRestoreOnStartup] = useState(true);
@@ -197,7 +196,7 @@ export function useSettingsController(params: Params) {
   }, [reloadSteamAccounts]);
 
   const executeSave = useCallback(
-    async (allowSteamRestart: boolean): Promise<boolean> => {
+    async (allowSteamClose: boolean): Promise<boolean> => {
       if (saveInFlightRef.current) return false;
       saveInFlightRef.current = true;
       setIsSaving(true);
@@ -252,11 +251,11 @@ export function useSettingsController(params: Params) {
           (JSON.stringify(settings.library_banner_appids ?? []) !==
             JSON.stringify(model.rawSettings.library_banner_appids ?? []) ||
             (settings.library_banner_steamid ?? '') !== (model.rawSettings.library_banner_steamid ?? '')));
-      if (!allowSteamRestart && (storeAddButtonChanged || libraryBannerChanged)) {
+      if (!allowSteamClose && (storeAddButtonChanged || libraryBannerChanged)) {
         try {
           const running = await invoke<boolean>('probe_steam_running');
           if (running) {
-            setSteamRestartPromptOpen(true);
+            setSteamClosePromptOpen(true);
             return finishSave(false);
           }
         } catch {
@@ -319,15 +318,17 @@ export function useSettingsController(params: Params) {
             // Already closed or window gone: nothing to do.
           }
         }
-        if (allowSteamRestart) {
+        if (allowSteamClose) {
           try {
-            const message = await invoke<string>('restart_steam');
+            const message = await invoke<string>('close_steam');
             showStatus(
-              apiKeyWarning || devtoolsNote ? `${apiKeyWarning}${devtoolsNote}` : message || 'Steam restarted.',
+              apiKeyWarning || devtoolsNote
+                ? `${apiKeyWarning}${devtoolsNote}`
+                : message || 'Settings saved and Steam closed.',
               apiKeyWarning || devtoolsNote ? 'error' : 'success'
             );
           } catch (err) {
-            showStatus(`Settings saved, but failed to restart Steam: ${toErrorMessage(err)}`, 'error');
+            showStatus(`Settings saved, but failed to close Steam: ${toErrorMessage(err)}`, 'error');
           }
         } else {
           showStatus(
@@ -457,17 +458,12 @@ export function useSettingsController(params: Params) {
     }
   }, [reset]);
 
-  const cancelSteamRestart = useCallback(() => {
-    if (!steamRestartBusy) setSteamRestartPromptOpen(false);
-  }, [steamRestartBusy]);
-  const confirmSteamRestart = useCallback(async () => {
-    setSteamRestartBusy(true);
-    try {
-      await executeSave(true);
-    } finally {
-      setSteamRestartBusy(false);
-      setSteamRestartPromptOpen(false);
-    }
+  const cancelSteamClose = useCallback(() => {
+    setSteamClosePromptOpen(false);
+  }, []);
+  const confirmSteamClose = useCallback(async () => {
+    setSteamClosePromptOpen(false);
+    await executeSave(true);
   }, [executeSave]);
 
   return {
@@ -500,10 +496,9 @@ export function useSettingsController(params: Params) {
     requestReset,
     cancelReset,
     confirmReset,
-    steamRestartPromptOpen,
-    steamRestartBusy,
-    cancelSteamRestart,
-    confirmSteamRestart,
+    steamClosePromptOpen,
+    cancelSteamClose,
+    confirmSteamClose,
     browseSteam: steamPath.browse,
     detectSteam: steamPath.detect,
     changeDownloadUpdates,

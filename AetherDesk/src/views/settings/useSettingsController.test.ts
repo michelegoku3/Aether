@@ -913,11 +913,11 @@ describe('useSettingsController', () => {
     expect(result.current.isSaving).toBe(false);
   });
 
-  it('gates Save behind the Steam restart prompt when Steam Store Add button is enabled while Steam is running', async () => {
+  it('gates Save behind the Steam close prompt when Steam Store Add button is enabled while Steam is running', async () => {
     mockInvokeCommands({
       ...commandDefaults({ ...settings, steam_store_add_button: true }),
       probe_steam_running: true,
-      restart_steam: 'Steam restarted.',
+      close_steam: 'Settings saved and Steam closed.',
     });
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));
@@ -930,16 +930,16 @@ describe('useSettingsController', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
     expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(result.current.steamClosePromptOpen).toBe(true);
     expect(latestToast().text).not.toBe('Settings saved successfully!');
 
     await act(async () => {
-      await result.current.confirmSteamRestart();
+      await result.current.confirmSteamClose();
     });
     expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(invokeMock).toHaveBeenCalledWith('restart_steam');
-    expect(result.current.steamRestartPromptOpen).toBe(false);
-    expect(latestToast().text).toBe('Steam restarted.');
+    expect(invokeMock).toHaveBeenCalledWith('close_steam');
+    expect(result.current.steamClosePromptOpen).toBe(false);
+    expect(latestToast().text).toBe('Settings saved and Steam closed.');
   });
 
   it('saves immediately without prompting when Steam is closed', async () => {
@@ -958,10 +958,10 @@ describe('useSettingsController', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('probe_steam_running');
     expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(result.current.steamClosePromptOpen).toBe(false);
   });
 
-  it('gates Save behind the Steam restart prompt when the library banner is enabled while Steam is running', async () => {
+  it('gates Save behind the Steam close prompt when the library banner is enabled while Steam is running', async () => {
     mockInvokeCommands({
       ...commandDefaults({
         ...settings,
@@ -985,10 +985,10 @@ describe('useSettingsController', () => {
     });
 
     expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(result.current.steamClosePromptOpen).toBe(true);
   });
 
-  it('skips probing Steam when no restart-requiring setting changed', async () => {
+  it('skips probing Steam when no Steam-closing setting changed', async () => {
     mockInvokeCommands({
       ...commandDefaults({ ...settings, custom_game_name: 'Changed' }),
       probe_steam_running: true,
@@ -1003,10 +1003,10 @@ describe('useSettingsController', () => {
     });
 
     expect(invokeMock).not.toHaveBeenCalledWith('probe_steam_running');
-    expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(result.current.steamClosePromptOpen).toBe(false);
   });
 
-  it('aborts Save when the Steam restart prompt is cancelled and prompts again on the next Save', async () => {
+  it('aborts Save when the Steam close prompt is cancelled and prompts again on the next Save', async () => {
     const enabled = {
       ...settings,
       library_banner_enabled: true,
@@ -1016,7 +1016,7 @@ describe('useSettingsController', () => {
     mockInvokeCommands({
       ...commandDefaults(enabled),
       probe_steam_running: true,
-      restart_steam: 'Steam restarted.',
+      close_steam: 'Settings saved and Steam closed.',
     });
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));
@@ -1030,31 +1030,31 @@ describe('useSettingsController', () => {
     await act(async () => {
       expect(await result.current.save()).toBe(false);
     });
-    expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(result.current.steamClosePromptOpen).toBe(true);
     expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
 
     // Cancel leaves settings unsaved (no saved toast) and re-prompts on the next Save.
-    act(() => result.current.cancelSteamRestart());
-    expect(result.current.steamRestartPromptOpen).toBe(false);
+    act(() => result.current.cancelSteamClose());
+    expect(result.current.steamClosePromptOpen).toBe(false);
     expect(params.guardRef.current?.isDirty()).toBe(true);
     expect(latestToast().text).not.toBe('Settings saved successfully!');
 
     await act(async () => {
       expect(await result.current.save()).toBe(false);
     });
-    expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(result.current.steamClosePromptOpen).toBe(true);
 
-    // Confirming persists the settings and restarts Steam.
+    // Confirming persists the settings and closes Steam.
     await act(async () => {
-      await result.current.confirmSteamRestart();
+      await result.current.confirmSteamClose();
     });
     expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(invokeMock).toHaveBeenCalledWith('restart_steam');
-    expect(result.current.steamRestartPromptOpen).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith('close_steam');
+    expect(result.current.steamClosePromptOpen).toBe(false);
     expect(params.guardRef.current?.isDirty()).toBe(false);
   });
 
-  it('gates Save behind the Steam restart prompt when disabling a restart-requiring setting while Steam is running', async () => {
+  it('gates Save behind the Steam close prompt when disabling a Steam-closing setting while Steam is running', async () => {
     const initialEnabled = {
       ...settings,
       library_banner_enabled: true,
@@ -1076,6 +1076,6 @@ describe('useSettingsController', () => {
     });
 
     expect(invokeMock).not.toHaveBeenCalledWith('save_settings', expect.anything());
-    expect(result.current.steamRestartPromptOpen).toBe(true);
+    expect(result.current.steamClosePromptOpen).toBe(true);
   });
 });

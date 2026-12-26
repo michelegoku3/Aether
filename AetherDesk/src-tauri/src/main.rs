@@ -318,6 +318,7 @@ fn main() {
             commands::library::set_lua_game_updates_enabled,
             commands::library::remove_lua_game_from_library,
             commands::library::apply_specific_version_edits,
+            commands::steam::close_steam,
             commands::steam::restart_steam,
             commands::steam::repair_appinfo_cache,
             commands::steam::reset_game_update_state,

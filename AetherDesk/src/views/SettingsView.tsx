@@ -1,6 +1,6 @@
 import { memo, type FormEvent } from 'react';
 import { ResetSettingsConfirmModal } from '../modals/ResetSettingsConfirmModal';
-import { SteamRestartPromptModal } from '../modals/SteamRestartPromptModal';
+import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { SettingsAetherSection } from './settings/SettingsAetherSection';
 import { SettingsSteamSection } from './settings/SettingsSteamSection';
 import { SettingsProvidersSection } from './settings/SettingsProvidersSection';
@@ -192,12 +192,8 @@ export const SettingsView = memo(function SettingsView(props: SettingsViewProps)
           onCancel={c.cancelReset}
         />
       )}
-      {c.steamRestartPromptOpen && (
-        <SteamRestartPromptModal
-          busy={c.steamRestartBusy}
-          onConfirm={() => void c.confirmSteamRestart()}
-          onCancel={c.cancelSteamRestart}
-        />
+      {c.steamClosePromptOpen && (
+        <SteamCloseConfirmModal onConfirm={() => void c.confirmSteamClose()} onCancel={c.cancelSteamClose} />
       )}
       <LuaToolsLoginModal
         open={lua.modalOpen}

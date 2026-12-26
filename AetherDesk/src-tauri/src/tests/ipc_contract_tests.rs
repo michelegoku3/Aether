@@ -883,6 +883,7 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("uninstall_aether_dll", &["allowSteamKill"]),
         ("reset_aether_steam_path", &["allowSteamKill"]),
         ("probe_steam_running", &[]),
+        ("close_steam", &[]),
         ("probe_aether_steam_residuals", &[]),
         ("get_installed_dll_version", &[]),
         ("check_aether_dll_update", &[]),
