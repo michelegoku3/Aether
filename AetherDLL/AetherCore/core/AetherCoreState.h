@@ -107,6 +107,13 @@ struct AetherCoreState {
         // Package 0 makes Steam report owned afterwards; this flag keeps the
         // spoof from being reclassified as a genuine license.
         std::unordered_set<steam::AppId> spoofedAppIds;
+        // Library roots currently stripped from Package 0 to reveal whether a
+        // package0Masked answer hid a real Valve license.
+        std::unordered_set<steam::AppId> unmaskPendingAppIds;
+        // Library roots that were stripped from Package 0, rebuilt, and still
+        // answered unowned (re-classified as Spoof). Guards against repeating
+        // speculative unmasking in a ping-pong loop.
+        std::unordered_set<steam::AppId> unmaskProbedAppIds;
         // Real family lender per app, captured before package 0 makes the app
         // look owned. Kept in package 0 for play, attributed to this account
         // for the banner.

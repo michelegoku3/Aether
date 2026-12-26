@@ -449,6 +449,109 @@ void OwnershipDecisionTest() {
               RetireProbeOutcome::KeepSteamFamily);
     }
 
+    {
+        // Non-root DLCs reporting package0Masked (pkg=0, free=0, exist>1) must
+        // stay Spoof rather than triggering package-0 unmask pruning: stripping
+        // unowned DLCs causes a prune storm followed by an on-demand re-add
+        // storm once Steam answers exist=0. Real non-zero or family DLC
+        // licenses still pass through.
+        OwnershipFacts dlc = facts(true, 3, AppReleaseState::Released);
+        dlc.package0Masked = true;
+        dlc.isLibraryRoot = false;
+        const auto d = DecideOwnership(dlc);
+        CHECK(d.action == OwnershipAction::Spoof);
+        CHECK(!d.needsPackage0Unmask);
+
+        dlc.spoofed = true;
+        const auto dSpoofed = DecideOwnership(dlc);
+        CHECK(dSpoofed.action == OwnershipAction::Spoof);
+        CHECK(!dSpoofed.needsPackage0Unmask);
+
+        OwnershipFacts ownedDlc = facts(true, 1, AppReleaseState::Released);
+        ownedDlc.isLibraryRoot = false;
+        ownedDlc.directSteamLicense = true;
+        const auto dOwned = DecideOwnership(ownedDlc);
+        CHECK(dOwned.action == OwnershipAction::PassThrough);
+        CHECK(dOwned.steamOwned);
+
+        OwnershipFacts familyDlc = facts(true, 2, AppReleaseState::Released);
+        familyDlc.isLibraryRoot = false;
+        familyDlc.familyShared = true;
+        const auto dFamily = DecideOwnership(familyDlc);
+        CHECK(dFamily.action == OwnershipAction::PassThrough);
+        CHECK(dFamily.steamFamilyShared);
+    }
+    {
+        // Once a library root has already been unmasked, rebuilt, and confirmed
+        // unowned (`unmaskProbed == true`), a subsequent `package0Masked`
+        // response after re-adding it to Package 0 must stay Spoof instead of
+        // ping-ponging. Explicit direct or family Steam licenses still reclaim.
+        OwnershipFacts f = facts(true, 2, AppReleaseState::Released);
+        f.isLibraryRoot = true;
+        f.spoofed = true;
+        f.package0Masked = true;
+        f.unmaskProbed = true;
+        const auto d = DecideOwnership(f);
+        CHECK(d.action == OwnershipAction::Spoof);
+        CHECK(!d.needsPackage0Unmask);
+
+        OwnershipFacts direct = facts(true, 1, AppReleaseState::Released);
+        direct.isLibraryRoot = true;
+        direct.spoofed = true;
+        direct.unmaskProbed = true;
+        direct.directSteamLicense = true;
+        const auto dDirect = DecideOwnership(direct);
+        CHECK(dDirect.action == OwnershipAction::PassThrough);
+        CHECK(dDirect.steamOwned);
+
+        OwnershipFacts family = facts(true, 2, AppReleaseState::Released);
+        family.isLibraryRoot = true;
+        family.spoofed = true;
+        family.unmaskProbed = true;
+        family.familyShared = true;
+        const auto dFamily = DecideOwnership(family);
+        CHECK(dFamily.action == OwnershipAction::PassThrough);
+        CHECK(dFamily.steamFamilyShared);
+    }
+    {
+        // LuaData distinguishes library roots from DLC depots and tracks the
+        // one-shot unmask lifecycle: MarkUnmaskPending clears premature spoof
+        // so Package 0 pruning can proceed, MarkSpoofed marks unmaskProbed, and
+        // UnloadFile resets both.
+        const char* path = "C:/fixtures/2399830_unmask.lua";
+        ac::luadata::BeginFile(path);
+        ac::luadata::RecordDepot(2399830, "");
+        ac::luadata::RecordDepot(2399831, "");
+        ac::luadata::RecordLibraryApp(2399830);
+        ac::luadata::EndFile();
+
+        CHECK(ac::luadata::IsLibraryApp(2399830));
+        CHECK(!ac::luadata::IsLibraryApp(2399831));
+
+        ac::luadata::MarkSpoofed(2399830);
+        CHECK(ac::luadata::IsSpoofed(2399830));
+        CHECK(!ac::luadata::IsUnmaskPending(2399830));
+        CHECK(!ac::luadata::IsUnmaskProbed(2399830));
+
+        CHECK(ac::luadata::MarkUnmaskPending(2399830));
+        CHECK(!ac::luadata::MarkUnmaskPending(2399830));
+        CHECK(!ac::luadata::IsSpoofed(2399830));
+        CHECK(ac::luadata::IsUnmaskPending(2399830));
+        CHECK(!ac::luadata::IsUnmaskProbed(2399830));
+
+        // Confirmed unowned after rebuild -> re-spoof records unmaskProbed.
+        ac::luadata::MarkSpoofed(2399830);
+        CHECK(ac::luadata::IsSpoofed(2399830));
+        CHECK(!ac::luadata::IsUnmaskPending(2399830));
+        CHECK(ac::luadata::IsUnmaskProbed(2399830));
+
+        ac::luadata::UnloadFile(path);
+        ac::luadata::ClearPendingChanges();
+        CHECK(!ac::luadata::IsLibraryApp(2399830));
+        CHECK(!ac::luadata::IsUnmaskPending(2399830));
+        CHECK(!ac::luadata::IsUnmaskProbed(2399830));
+    }
+
     SeedIncludesUnclassifiedLuaApp();
     PreSeededLuaAppStaysSpoofed();
     PreSeededOwnedAppIsMarkedOwned();

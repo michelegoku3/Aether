@@ -58,6 +58,12 @@ struct OwnershipFacts {
     // `kPackageIdInvalid`). Proves genuine ownership even when Package 0 was
     // stripped or not yet rebuilt into `appToLicenses`.
     bool directSteamLicense = false;
+    // True when the app is a numeric .lua library root rather than a companion
+    // DLC/depot id. Only library roots undergo speculative Package-0 unmasking.
+    bool isLibraryRoot = true;
+    // True when a library root already completed one Package-0 unmask probe and
+    // turned out unowned. Prevents repeating speculative unmasking in a loop.
+    bool unmaskProbed = false;
 };
 
 enum class OwnershipAction {
@@ -130,7 +136,10 @@ inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
     // packageId == 0 with freeLicense == true (`freePackage0Only`) or
     // `exist == 0` with `kPackageIdInvalid`, and ambiguous multi-package counts
     // without `directSteamLicense`/`package0Masked` preserve sticky spoofing.
-    const bool maskedRealLicense = facts.package0Masked && facts.steamResult && facts.existInPackageNums > 1 &&
+    // Speculative Package-0 unmasking applies only to library roots that have
+    // not already completed an unmask probe.
+    const bool maskedRealLicense = facts.isLibraryRoot && !facts.unmaskProbed && facts.package0Masked &&
+                                   facts.steamResult && facts.existInPackageNums > 1 &&
                                    facts.releaseState == steam::AppReleaseState::Released;
     if (facts.spoofed && facts.familyLenderAccountId == 0) {
         if (maskedRealLicense) {

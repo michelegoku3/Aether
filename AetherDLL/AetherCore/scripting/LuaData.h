@@ -44,6 +44,9 @@ bool HasDepot(steam::AppId appId);
 // True when appId is configured at all (ignores the owned flag).
 bool IsConfigured(steam::AppId appId);
 
+// True when appId is a numeric .lua filename root (not a companion DLC/depot).
+bool IsLibraryApp(steam::AppId appId);
+
 // True when CheckAppOwnership has observed a genuine non-family-shared license for appId.
 bool IsOwned(steam::AppId appId);
 
@@ -58,6 +61,14 @@ bool IsRealFamilyShare(steam::AppId appId);
 
 // True when Steam did not provide appId and Aether already answered as owned.
 bool IsSpoofed(steam::AppId appId);
+
+// True while a library root is stripped from Package 0 awaiting Steam's
+// unmasked ownership answer.
+bool IsUnmaskPending(steam::AppId appId);
+
+// True when a library root already completed one Package-0 unmask probe and
+// turned out unowned (re-classified as spoofed).
+bool IsUnmaskProbed(steam::AppId appId);
 
 // Real family lender captured on the first family answer, or 0.
 std::uint32_t FamilyLender(steam::AppId appId);
@@ -167,6 +178,11 @@ bool ClearMapFamilyShare(steam::AppId appId);
 
 // Flags appId as spoofed: Steam did not provide it and Aether owns the answer.
 void MarkSpoofed(steam::AppId appId);
+
+// Transitions a library root into unmask-pending state and clears any premature
+// spoof flag so Package-0 pruning can proceed. Returns true on the first
+// transition into unmask-pending.
+bool MarkUnmaskPending(steam::AppId appId);
 
 // Parse-session bracket. Depots recorded between Begin/End are attributed to
 // 'path' for ref-counting. Parsing is single-threaded (init thread, then the
