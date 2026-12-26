@@ -20,6 +20,8 @@ namespace ac::kv1 {
 
 // Streaming visitor; depths count the entry's own level (top level = 0,
 // entries inside the first dict = 1, ...). Default callbacks do nothing.
+inline constexpr int kMaxDepth = 64;
+
 struct Visitor {
     virtual ~Visitor() = default;
     virtual void OnDictBegin(const std::string& name, int depth) {
@@ -41,8 +43,9 @@ struct Visitor {
 };
 
 // Walks the buffer once. Returns false when the stream is malformed
-// (truncated name/value, unknown type) — parsing stops at that point and the
-// callbacks keep everything collected so far.
+// (truncated name/value, unknown type, unclosed dict, or nesting past
+// kMaxDepth) — parsing stops at that point and the callbacks keep everything
+// collected so far.
 bool WalkBinary(const std::uint8_t* data, std::size_t size, Visitor& visitor);
 
 // Flat string pairs at any depth (the historical rich-presence use case).

@@ -24,6 +24,8 @@ bool ReadCString(const std::uint8_t* data, std::size_t size, std::size_t& pos, s
 }
 
 bool WalkEntries(const std::uint8_t* data, std::size_t size, std::size_t& pos, int depth, Visitor& visitor) {
+    if (depth > kMaxDepth)
+        return false;
     while (pos < size) {
         const std::uint8_t type = data[pos++];
         if (type == kTypeEnd) {
@@ -32,6 +34,8 @@ bool WalkEntries(const std::uint8_t* data, std::size_t size, std::size_t& pos, i
         std::string name;
         if (type == kTypeDict) {
             if (!ReadCString(data, size, pos, name))
+                return false;
+            if (depth >= kMaxDepth)
                 return false;
             visitor.OnDictBegin(name, depth);
             if (!WalkEntries(data, size, pos, depth + 1, visitor))
@@ -57,7 +61,7 @@ bool WalkEntries(const std::uint8_t* data, std::size_t size, std::size_t& pos, i
             return false; // unknown type: stop, keep what was collected
         }
     }
-    return true;
+    return depth == 0;
 }
 
 } // namespace

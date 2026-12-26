@@ -142,6 +142,41 @@ void KeyValuesTest() {
     const std::uint8_t trunc[] = {0x01, 'k', 0, 'v'};
 
     CHECK(!kv1::WalkBinary(trunc, sizeof(trunc), empty));
+
+    // Unclosed dict (including short zero-filled buffers) -> false.
+    const std::uint8_t shortZeros[] = {0x00, 0x00, 0x00, 0x00};
+    CHECK(!kv1::WalkBinary(shortZeros, sizeof(shortZeros), empty));
+
+    // Deeply nested dicts: depth 64 is accepted, depth 65 is rejected.
+    {
+        std::vector<std::uint8_t> nested;
+        for (int i = 0; i < 64; ++i) {
+            nested.push_back(0x00);
+            nested.push_back('d');
+            nested.push_back(0x00);
+        }
+        for (int i = 0; i < 64; ++i)
+            nested.push_back(0x08);
+        nested.push_back(0x08);
+        CHECK(kv1::WalkBinary(nested.data(), nested.size(), empty));
+    }
+    {
+        std::vector<std::uint8_t> tooDeep;
+        for (int i = 0; i < 65; ++i) {
+            tooDeep.push_back(0x00);
+            tooDeep.push_back('d');
+            tooDeep.push_back(0x00);
+        }
+        for (int i = 0; i < 65; ++i)
+            tooDeep.push_back(0x08);
+        tooDeep.push_back(0x08);
+        CHECK(!kv1::WalkBinary(tooDeep.data(), tooDeep.size(), empty));
+    }
+
+    // Large zero-filled buffer (NTFS crash-corrupted .bin) must fail cleanly
+    // without overflowing the stack.
+    const std::vector<std::uint8_t> crashZeros(65536, 0x00);
+    CHECK(!kv1::WalkBinary(crashZeros.data(), crashZeros.size(), empty));
 }
 
 void VdfTextTest() {
