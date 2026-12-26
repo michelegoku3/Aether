@@ -286,7 +286,11 @@ void SyncDatesFromStatsBin(steam::AppId appId, std::uint32_t accountId, const st
     // Rows collected before a truncation stay usable: a partial file can still
     // carry dates for the unlocks it holds.
     achieve::UserState state;
-    achieve::ParseUserState(buf.data(), buf.size(), state);
+    if (!achieve::ParseUserState(buf.data(), buf.size(), state)) {
+        AC_LOG_DEBUG(kModule,
+                     "Backup: date sync parsed %s with truncation/errors (%zu byte(s), %zu unlock(s) recovered).",
+                     binPath.c_str(), buf.size(), state.unlocked.size());
+    }
     if (state.unlocked.empty())
         return;
 

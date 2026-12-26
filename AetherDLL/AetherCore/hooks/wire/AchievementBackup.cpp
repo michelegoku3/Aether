@@ -200,6 +200,8 @@ void ProcessStartupScan() {
             const auto appId = static_cast<steam::AppId>(app);
             const auto accountId = static_cast<std::uint32_t>(account);
             g_touched[appId].insert(accountId);
+            AC_LOG_DEBUG(kModule, "Backup: startup scan inspecting %s (app=%u, account=%u).", name.c_str(), appId,
+                         accountId);
             statscache::BackupStatsBins(appId, accountId, /*force=*/true);
             ++copied;
         } while (FindNextFileA(find, &fd));
