@@ -213,8 +213,7 @@ struct MirrorCircuit {
         if (phase == Phase::Open) {
             if (now < cooldownUntil) {
                 if (remainingSecOut) {
-                    *remainingSecOut =
-                        std::chrono::duration_cast<std::chrono::seconds>(cooldownUntil - now).count();
+                    *remainingSecOut = std::chrono::duration_cast<std::chrono::seconds>(cooldownUntil - now).count();
                 }
                 return true;
             }
@@ -225,9 +224,7 @@ struct MirrorCircuit {
         return false;
     }
 
-    void RecordSuccess() {
-        consecutiveFailures = 0;
-    }
+    void RecordSuccess() { consecutiveFailures = 0; }
 
     bool RecordTransientFailure(std::chrono::steady_clock::time_point now) {
         consecutiveFailures += 1;
