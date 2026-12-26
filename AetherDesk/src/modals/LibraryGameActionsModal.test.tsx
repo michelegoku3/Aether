@@ -457,7 +457,10 @@ describe('Repair popup flow', () => {
     await user.click(wrenchButton());
 
     expect(screen.getByRole('button', { name: /Fix Stuck Update/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Clear Download Staging/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Clear Staging/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Repair Manifests/i })).not.toHaveAttribute('title');
+    expect(screen.getByRole('button', { name: /Fix Stuck Update/i })).not.toHaveAttribute('title');
+    expect(screen.getByRole('button', { name: /Clear Staging/i })).not.toHaveAttribute('title');
   });
 
   it('confirms before restarting Steam for Fix Stuck Update and invokes reset_game_update_state', async () => {
@@ -484,7 +487,7 @@ describe('Repair popup flow', () => {
     );
   });
 
-  it('confirms before restarting Steam for Clear Download Staging and invokes clear_game_download_staging', async () => {
+  it('confirms before restarting Steam for Clear Staging and invokes clear_game_download_staging', async () => {
     mockInvokeCommands({
       clear_game_download_staging: {
         appId: 100,
@@ -498,7 +501,7 @@ describe('Repair popup flow', () => {
     const user = userEvent.setup();
 
     await user.click(wrenchButton());
-    await user.click(screen.getByRole('button', { name: /Clear Download Staging/i }));
+    await user.click(screen.getByRole('button', { name: /Clear Staging/i }));
 
     expect(invokeMock).not.toHaveBeenCalledWith('clear_game_download_staging', expect.anything());
     await user.click(screen.getByRole('button', { name: 'Continue' }));

@@ -702,9 +702,7 @@ export const LibraryGameActionsModal = ({
       {pendingOfflineRepair && (
         <CleanupModal
           mode="confirm"
-          title={
-            pendingOfflineRepair === 'reset-update' ? 'Reset stuck update state?' : 'Clear download staging files?'
-          }
+          title={pendingOfflineRepair === 'reset-update' ? 'Reset stuck update state?' : 'Clear staging files?'}
           text={
             pendingOfflineRepair === 'reset-update'
               ? `Steam will be closed, ${game.name}'s appmanifest update flags (TargetBuildID and StateFlags) will be reset, and Steam will restart so the UPDATE button appears.`
