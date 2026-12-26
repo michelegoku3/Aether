@@ -31,12 +31,6 @@ http_allowlist = []
 # substituted at runtime. Leave empty to use the built-in mirror chain.
 pattern_mirror = ""
 
-[manifest_fetch]
-# DEPRECATED — ignored by the DLL (logged once at load). The legacy
-# request-code wire-bridge was removed; manifests come from the local
-# index and authenticated Hubcap generation only.
-urls = []
-
 [manifest_cache]
 # Restore *.manifest backups into Steam\depotcache on every Steam start.
 # ON by default: uninstalling a game deletes its manifests from depotcache,

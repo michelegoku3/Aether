@@ -384,6 +384,9 @@ pub fn ensure_aethercore_bridge(app: &tauri::AppHandle) {
     // default ON): insert only when missing, never overriding an explicit
     // user choice.
     crate::core::manifest_restore_config::ensure_defaults(&toml_path);
+    // Drop the unused [manifest_fetch] table so the DLL does not log a
+    // deprecation error on every Steam start.
+    let _ = crate::core::config_document::remove_section(&toml_path, "manifest_fetch");
     if let Ok(root) = crate::steam::resolve::resolve_steam_path(&steam_path) {
         let legacy_toml = root.join("aethercore").join("aethercore.toml");
         if !legacy_toml.exists() {
@@ -391,6 +394,7 @@ pub fn ensure_aethercore_bridge(app: &tauri::AppHandle) {
         }
         crate::core::presence_config::ensure_defaults(&legacy_toml);
         crate::core::manifest_restore_config::ensure_defaults(&legacy_toml);
+        let _ = crate::core::config_document::remove_section(&legacy_toml, "manifest_fetch");
     }
 }
 
