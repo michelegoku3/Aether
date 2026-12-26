@@ -1,6 +1,6 @@
 export type DlcKind = 'entitlement' | 'depot';
 
-export type DlcLocalStatus = 'installed' | 'added' | 'disabled' | 'needsManifest' | 'missing';
+export type DlcLocalStatus = 'installed' | 'added' | 'disabled' | 'needsManifest' | 'missing' | 'unreleased';
 
 export type DlcApplyMode = 'entitlement' | 'luaToolsSingle' | 'bundleExtract';
 

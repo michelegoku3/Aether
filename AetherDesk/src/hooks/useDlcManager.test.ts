@@ -98,4 +98,23 @@ describe('dlcManagerReducer', () => {
     expect(clean.toastKind).toBe('success');
     expect(clean.nextSelectedIds).toEqual([]);
   });
+
+  it('prevents selecting unreleased DLCs and excludes them from locked/unlocked filters', () => {
+    const entries = [
+      makeEntry({ appId: 2001, name: 'Released DLC', status: 'missing' }),
+      makeEntry({ appId: 1340390, name: 'project_caligula - test DLC', status: 'unreleased' }),
+    ];
+
+    let state: DlcManagerState = { phase: 'loading', appId: 529340, requestSeq: 1 };
+    state = dlcManagerReducer(state, { type: 'LOAD_SUCCESS', requestSeq: 1, catalog: makeCatalog(entries) });
+    state = dlcManagerReducer(state, { type: 'TOGGLE_SELECT', dlcId: 1340390 });
+    expect(state.phase === 'ready' && state.selectedIds).toEqual([]);
+
+    state = dlcManagerReducer(state, { type: 'SELECT_MANY', dlcIds: [2001, 1340390] });
+    expect(state.phase === 'ready' && state.selectedIds).toEqual([2001]);
+
+    expect(filterDlcEntries(entries, '', 'all').map((e) => e.appId)).toEqual([2001, 1340390]);
+    expect(filterDlcEntries(entries, '', 'locked').map((e) => e.appId)).toEqual([2001]);
+    expect(filterDlcEntries(entries, '', 'unlocked').map((e) => e.appId)).toEqual([]);
+  });
 });

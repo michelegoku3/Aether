@@ -61,6 +61,10 @@ export type DlcManagerEvent =
   | { type: 'SET_BUSY'; busy: DlcBusyAction }
   | { type: 'RECORD_PROBE'; dlcId: number; info: LuaToolsDlcInfo };
 
+export function isDlcSelectable(entry: DlcCatalogEntry): boolean {
+  return entry.status !== 'unreleased';
+}
+
 export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent): DlcManagerState {
   switch (event.type) {
     case 'LOAD_START':
@@ -78,7 +82,7 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
       const prevSearch = state.phase === 'ready' ? state.search : '';
       const prevFilter = state.phase === 'ready' ? state.filter : 'all';
       const prevProbes = state.phase === 'ready' && state.appId === event.catalog.baseAppId ? state.probedLuaTools : {};
-      const validIds = new Set(event.catalog.dlcs.map((d) => d.appId));
+      const validIds = new Set(event.catalog.dlcs.filter(isDlcSelectable).map((d) => d.appId));
       const keptSelection =
         state.phase === 'ready' && state.appId === event.catalog.baseAppId
           ? state.selectedIds.filter((id) => validIds.has(id))
@@ -114,14 +118,21 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
       return state.phase === 'ready' ? { ...state, filter: event.filter } : state;
     case 'TOGGLE_SELECT': {
       if (state.phase !== 'ready') return state;
+      const target = state.catalog.dlcs.find((d) => d.appId === event.dlcId);
+      if (target && !isDlcSelectable(target)) {
+        return state;
+      }
       const exists = state.selectedIds.includes(event.dlcId);
       const selectedIds = exists
         ? state.selectedIds.filter((id) => id !== event.dlcId)
         : [...state.selectedIds, event.dlcId];
       return { ...state, selectedIds };
     }
-    case 'SELECT_MANY':
-      return state.phase === 'ready' ? { ...state, selectedIds: Array.from(new Set(event.dlcIds)) } : state;
+    case 'SELECT_MANY': {
+      if (state.phase !== 'ready') return state;
+      const selectableIds = new Set(state.catalog.dlcs.filter(isDlcSelectable).map((d) => d.appId));
+      return { ...state, selectedIds: Array.from(new Set(event.dlcIds.filter((id) => selectableIds.has(id)))) };
+    }
     case 'CLEAR_SELECTION':
       return state.phase === 'ready' ? { ...state, selectedIds: [] } : state;
     case 'SET_BUSY':
@@ -158,7 +169,7 @@ export function filterDlcEntries(entries: DlcCatalogEntry[], search: string, fil
     if (filter === 'unlocked' && !isUnlocked) {
       return false;
     }
-    if (filter === 'locked' && isUnlocked) {
+    if (filter === 'locked' && (isUnlocked || entry.status === 'unreleased')) {
       return false;
     }
     if (!q) return true;

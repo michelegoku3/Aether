@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ModalShell } from '../ui/ModalShell';
 import { RefreshIcon } from '../ui/icons';
 import { toast } from '../ui/toastStore';
-import { useDlcManager, type DlcFilter } from '../hooks/useDlcManager';
+import { isDlcSelectable, useDlcManager, type DlcFilter } from '../hooks/useDlcManager';
 import { getSettings } from '../hooks/useSettings';
 import type { DlcBundleSource, DlcCatalogEntry, DlcLocalStatus, DlcUnlockerKind } from '../types/dlc';
 
@@ -42,6 +42,8 @@ function statusLabel(status: DlcLocalStatus): string {
     case 'needsManifest':
     case 'missing':
       return 'Locked';
+    case 'unreleased':
+      return 'No Release';
   }
 }
 
@@ -76,9 +78,9 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
 
   const summary = useMemo(() => {
     if (state.phase !== 'ready') return { active: 0, total: 0 };
-    const dlcs = state.catalog.dlcs;
-    const active = dlcs.filter((d) => d.status === 'installed' || d.status === 'added').length;
-    return { active, total: dlcs.length };
+    const releasable = state.catalog.dlcs.filter(isDlcSelectable);
+    const active = releasable.filter((d) => d.status === 'installed' || d.status === 'added').length;
+    return { active, total: releasable.length };
   }, [state]);
 
   const selectedGroups = useMemo(() => {
@@ -111,10 +113,12 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
     selectedGroups.entitlementIds.length > 0 ||
     selectedGroups.depotIds.length > 0;
 
+  const selectableVisibleDlcs = useMemo(() => filteredDlcs.filter(isDlcSelectable), [filteredDlcs]);
+
   const allVisibleSelected =
     state.phase === 'ready' &&
-    filteredDlcs.length > 0 &&
-    filteredDlcs.every((d) => state.selectedIds.includes(d.appId));
+    selectableVisibleDlcs.length > 0 &&
+    selectableVisibleDlcs.every((d) => state.selectedIds.includes(d.appId));
 
   const luaToolsProbeSummary = useMemo(() => {
     if (state.phase !== 'ready' || selectedGroups.depotIds.length === 0) return null;
@@ -156,7 +160,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
       toast.error('Tools require the selected game to be installed locally.');
       return;
     }
-    const allIds = state.catalog.dlcs.map((d) => d.appId);
+    const allIds = state.catalog.dlcs.filter(isDlcSelectable).map((d) => d.appId);
     await installUnlocker(unlockerKind, allIds, true).catch(() => {});
   };
 
@@ -266,12 +270,12 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                   <button
                     type="button"
                     className={`dlc-toolbar-btn ${allVisibleSelected ? 'dlc-toolbar-btn--active' : ''}`}
-                    disabled={filteredDlcs.length === 0}
+                    disabled={selectableVisibleDlcs.length === 0}
                     onClick={() => {
                       if (allVisibleSelected) {
                         dispatch({ type: 'CLEAR_SELECTION' });
                       } else {
-                        dispatch({ type: 'SELECT_MANY', dlcIds: filteredDlcs.map((d) => d.appId) });
+                        dispatch({ type: 'SELECT_MANY', dlcIds: selectableVisibleDlcs.map((d) => d.appId) });
                       }
                     }}
                   >
@@ -304,12 +308,17 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                 ) : (
                   <div className="dlc-list">
                     {filteredDlcs.map((dlc) => {
-                      const checked = state.selectedIds.includes(dlc.appId);
+                      const unselectable = !isDlcSelectable(dlc);
+                      const checked = !unselectable && state.selectedIds.includes(dlc.appId);
                       return (
                         <div
                           key={dlc.appId}
-                          className={`dlc-row ${checked ? 'dlc-row--selected' : ''}`}
-                          onClick={() => dispatch({ type: 'TOGGLE_SELECT', dlcId: dlc.appId })}
+                          className={`dlc-row ${checked ? 'dlc-row--selected' : ''} ${unselectable ? 'dlc-row--unreleased' : ''}`}
+                          onClick={() => {
+                            if (!unselectable) {
+                              dispatch({ type: 'TOGGLE_SELECT', dlcId: dlc.appId });
+                            }
+                          }}
                         >
                           {dlc.imageUrl && !failedImages[dlc.appId] ? (
                             <img
@@ -340,9 +349,14 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                             type="checkbox"
                             className="dlc-row-check"
                             checked={checked}
+                            disabled={unselectable}
                             aria-label={`Select ${dlc.name}`}
                             onClick={(e) => e.stopPropagation()}
-                            onChange={() => dispatch({ type: 'TOGGLE_SELECT', dlcId: dlc.appId })}
+                            onChange={() => {
+                              if (!unselectable) {
+                                dispatch({ type: 'TOGGLE_SELECT', dlcId: dlc.appId });
+                              }
+                            }}
                           />
                         </div>
                       );
