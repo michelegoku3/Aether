@@ -27,4 +27,5 @@ pub mod workshop_failures;
 
 pub mod config_document;
 pub mod game_mutations;
+pub mod op_gate;
 pub mod state_io;

@@ -1,9 +1,15 @@
+import { createElement, type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
-import { useCloudSaves } from './useCloudSaves';
+import { CloudSavesProvider, useCloudSaves } from './useCloudSaves';
 import * as cloudApi from '../util/cloudApi';
-import { CLOUD_TRANSFER_PROGRESS_EVENT, type CloudTransferProgress, type RemoteAppStatus } from '../types/cloud';
+import {
+  CLOUD_TRANSFER_PROGRESS_EVENT,
+  type CloudTransferProgress,
+  type RemoteAppStatus,
+  type SyncRunResult,
+} from '../types/cloud';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(),
@@ -217,5 +223,105 @@ describe('useCloudSaves', () => {
     expect(result.current.checkingCloud).toBe(false);
     expect(result.current.remoteStatusByApp[620]?.status).toBe('upToDate');
     expect(result.current.remoteStatusByApp[620]?.remoteUpdatedAt).toBe(1_700_000_100);
+  });
+
+  it('rejects re-entrant cloud operations without clobbering activeAppId or busy', async () => {
+    let resolveRestore!: (value: SyncRunResult) => void;
+    vi.spyOn(cloudApi, 'cloudRestoreGame').mockImplementationOnce(
+      () =>
+        new Promise<SyncRunResult>((resolve) => {
+          resolveRestore = resolve;
+        })
+    );
+    const backupSpy = vi.spyOn(cloudApi, 'cloudBackupGame').mockResolvedValue({
+      appId: 730,
+      phase: 'synced',
+      direction: 'backup',
+      conflict: null,
+      syncedAt: 1_700_000_200,
+      message: 'ok',
+    });
+
+    const { result } = renderHook(() => useCloudSaves());
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    let restorePromise!: Promise<unknown>;
+    let rejectedBackup!: unknown;
+    await act(async () => {
+      restorePromise = result.current.restoreGame(620);
+      rejectedBackup = await result.current.backupGame(730);
+    });
+
+    expect(rejectedBackup).toBeNull();
+    expect(backupSpy).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(true);
+    expect(result.current.activeAppId).toBe(620);
+
+    await act(async () => {
+      resolveRestore({
+        appId: 620,
+        phase: 'synced',
+        direction: 'restore',
+        conflict: null,
+        syncedAt: 1_700_000_300,
+        message: 'ok',
+      });
+      await restorePromise;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.activeAppId).toBeNull();
+  });
+
+  it('preserves live sync state across consumer unmount/remount under CloudSavesProvider', async () => {
+    let resolveBackup!: (value: SyncRunResult) => void;
+    vi.spyOn(cloudApi, 'cloudBackupGame').mockImplementationOnce(
+      () =>
+        new Promise<SyncRunResult>((resolve) => {
+          resolveBackup = resolve;
+        })
+    );
+
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(CloudSavesProvider, null, children);
+
+    const { result, rerender } = renderHook(
+      ({ mounted }: { mounted: boolean }) => {
+        const ctx = useCloudSaves();
+        return mounted ? ctx : null;
+      },
+      { wrapper, initialProps: { mounted: true } }
+    );
+
+    await waitFor(() => expect(result.current?.status?.setupState).toBe('ready'));
+
+    let backupPromise!: Promise<unknown>;
+    act(() => {
+      backupPromise = result.current!.backupGame(620);
+    });
+    expect(result.current?.busy).toBe(true);
+    expect(result.current?.activeAppId).toBe(620);
+
+    // Simulate switching tabs away from BackupView and back.
+    rerender({ mounted: false });
+    rerender({ mounted: true });
+
+    expect(result.current?.busy).toBe(true);
+    expect(result.current?.activeAppId).toBe(620);
+
+    await act(async () => {
+      resolveBackup({
+        appId: 620,
+        phase: 'synced',
+        direction: 'backup',
+        savesSynced: true,
+        conflict: null,
+        syncedAt: 1_700_000_400,
+        message: 'ok',
+      });
+      await backupPromise;
+    });
+
+    expect(result.current?.busy).toBe(false);
+    expect(result.current?.remoteStatusByApp[620]?.status).toBe('upToDate');
   });
 });

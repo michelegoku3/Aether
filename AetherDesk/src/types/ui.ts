@@ -18,3 +18,10 @@ export interface DllStatusInfo {
 
 /** Update/sync flow currently executing inside the Aether tab. */
 export type ActiveUpdateKind = 'desk-update' | 'desk-restore' | 'dll-update' | 'steam-update' | 'steam-downgrade';
+
+/** IPC payload for `log_frontend_event` (`commands/logs.rs`). */
+export type FrontendLogArgs = {
+  level: 'debug' | 'info' | 'warn' | 'error';
+  module: string;
+  message: string;
+};

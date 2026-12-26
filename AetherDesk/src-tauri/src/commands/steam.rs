@@ -1,4 +1,5 @@
 use super::{command_steam_path, configured_steam_path};
+use crate::core::op_gate::{self, GlobalOp, GlobalOpGuard};
 use crate::core::settings::load_settings;
 use crate::steam::resolve::{normalize_steam_path, resolve_steam_path};
 use crate::steam::update_guard::SteamUpdateGuard;
@@ -6,32 +7,15 @@ use crate::updater::dll::DllInstaller;
 use crate::util::dialog::file_path_to_string;
 use crate::util::validation::validate_steam_path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tauri_plugin_dialog::DialogExt;
 
-static OFFLINE_REPAIR_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-struct OfflineRepairGuard;
+struct OfflineRepairGuard(#[allow(dead_code)] GlobalOpGuard<'static>);
 
 impl OfflineRepairGuard {
     fn acquire() -> Result<Self, String> {
-        if OFFLINE_REPAIR_IN_PROGRESS
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(
-                "Another Steam repair is already in progress. Wait for it to finish.".to_string(),
-            );
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for OfflineRepairGuard {
-    fn drop(&mut self) {
-        OFFLINE_REPAIR_IN_PROGRESS.store(false, Ordering::Release);
+        op_gate::try_acquire(GlobalOp::OfflineRepair, "offline_repair").map(Self)
     }
 }
 
@@ -208,31 +192,10 @@ pub async fn clear_game_download_staging(
     })
 }
 
-/// Returns `Err` when a Steam client sync, AetherDesk update, or AetherDLL
-/// operation is currently running so concurrent commands cannot corrupt files.
+/// Returns `Err` when a Steam client sync, AetherDesk update, AetherDLL
+/// operation, or offline Steam repair is currently running.
 pub(crate) fn ensure_no_active_update(op_name: &str) -> Result<(), String> {
-    let active = if crate::steam::downgrade::is_in_progress() {
-        Some("a Steam client update/downgrade")
-    } else if crate::updater::desk::is_update_in_flight() {
-        Some("an AetherDesk update")
-    } else if crate::commands::aether_dll::is_dll_op_in_flight() {
-        Some("an AetherDLL operation")
-    } else {
-        None
-    };
-
-    if let Some(label) = active {
-        crate::desk_log_warn!(
-            "lifecycle",
-            "Refusing {} while {} is in progress",
-            op_name,
-            label
-        );
-        return Err(format!(
-            "Cannot run {op_name} while {label} is in progress. Wait for it to finish first."
-        ));
-    }
-    Ok(())
+    op_gate::ensure_idle(op_name)
 }
 
 #[tauri::command]
@@ -520,23 +483,13 @@ pub async fn downgrade_steam_client(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
-    if crate::updater::desk::is_update_in_flight() {
+    if let Some(active) = op_gate::active() {
         crate::desk_log_warn!(
             "steam_sync",
-            "Refusing downgrade_steam_client while an AetherDesk update is in progress"
+            "sm=op_gate event=rejected_busy active={} caller=downgrade_steam_client",
+            active.as_str()
         );
-        return Err(
-            "An AetherDesk update is in progress. Wait for it to finish first.".to_string(),
-        );
-    }
-    if crate::commands::aether_dll::is_dll_op_in_flight() {
-        crate::desk_log_warn!(
-            "steam_sync",
-            "Refusing downgrade_steam_client while an AetherDLL operation is in progress"
-        );
-        return Err(
-            "An AetherDLL operation is in progress. Wait for it to finish first.".to_string(),
-        );
+        return Err(active.conflict_message().to_string());
     }
     let steam_path = command_steam_path(&app)?;
     let app_handle = app.clone();

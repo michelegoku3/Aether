@@ -67,4 +67,47 @@ describe('useAppearanceRuntime', () => {
 
     await waitFor(() => expect(document.getElementById('aether-custom-css')).toHaveTextContent('.test'));
   });
+
+  it('ignores a slow settings refresh that resolves after a newer snapshot', async () => {
+    let resolveSlowSettings!: (value: unknown) => void;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'get_settings') {
+        return new Promise((resolve) => {
+          resolveSlowSettings = resolve;
+        });
+      }
+      if (cmd === 'get_custom_css') return Promise.resolve('');
+      if (cmd === 'get_personal_wallpaper_data_uri') return Promise.resolve('');
+      return Promise.resolve(undefined);
+    });
+
+    const onSettingsApplied = vi.fn();
+    const { result } = renderHook(() => useAppearanceRuntime({ onSettingsApplied }));
+
+    let slowRefresh!: Promise<void>;
+    act(() => {
+      slowRefresh = result.current.refresh();
+    });
+
+    await act(async () => {
+      await result.current.refresh({
+        ...settings,
+        use_alternative_game_cards: true,
+        alternative_cards_opacity: 77,
+      });
+    });
+    expect(result.current.alternativeCardsOpacity).toBe(77);
+
+    await act(async () => {
+      resolveSlowSettings({
+        ...settings,
+        use_alternative_game_cards: false,
+        alternative_cards_opacity: 15,
+      });
+      await slowRefresh;
+    });
+
+    expect(result.current.useAlternativeGameCards).toBe(true);
+    expect(result.current.alternativeCardsOpacity).toBe(77);
+  });
 });

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
@@ -48,6 +49,14 @@ impl Default for RemoteCloudIndex {
     }
 }
 
+/// Allocates a per-call temporary filename inside `staging_dir` so concurrent
+/// index fetches or uploads within the same process never collide on one path.
+fn unique_index_temp_path(staging_dir: &Path, prefix: &str) -> PathBuf {
+    static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    staging_dir.join(format!("{prefix}_{}_{seq}.json", std::process::id()))
+}
+
 /// Fetches `<remote_base>/index.json` in a single `rclone copyto` call.
 ///
 /// Fails closed on network errors, unreadable payloads, corrupt JSON, or
@@ -60,7 +69,7 @@ pub fn fetch_remote_index<R: ProcessRunner>(
 ) -> Result<RemoteCloudIndex, CloudError> {
     fs::create_dir_all(staging_dir)
         .map_err(|e| CloudError::Io(format!("create {}: {e}", staging_dir.display())))?;
-    let temp_path = staging_dir.join(format!("remote_index_{}.json", std::process::id()));
+    let temp_path = unique_index_temp_path(staging_dir, "remote_index");
     let _ = fs::remove_file(&temp_path);
     let remote_spec = format!("{remote_base}/{REMOTE_INDEX_NAME}");
     let copied = rclone.copy_file_optional(&remote_spec, &temp_path.to_string_lossy())?;
@@ -119,7 +128,7 @@ pub fn upload_remote_index<R: ProcessRunner>(
 ) -> Result<(), CloudError> {
     fs::create_dir_all(staging_dir)
         .map_err(|e| CloudError::Io(format!("create {}: {e}", staging_dir.display())))?;
-    let temp_path = staging_dir.join(format!("upload_index_{}.json", std::process::id()));
+    let temp_path = unique_index_temp_path(staging_dir, "upload_index");
     let bytes = serde_json::to_vec_pretty(index)
         .map_err(|e| CloudError::InvalidData(format!("serialize remote index: {e}")))?;
     write_atomic(&temp_path, &bytes)
@@ -974,5 +983,114 @@ mod tests {
         assert!(matches!(err, CloudError::ProcessFailed { .. }));
         // In-memory index must roll back to the previous committed entry.
         assert_eq!(shared.apps.get(&620), Some(&old_meta));
+    }
+
+    #[test]
+    fn concurrent_fetch_and_upload_use_distinct_temp_paths() {
+        use crate::cloud::runner::ProcessOutput;
+        use std::sync::{Arc, Barrier, Mutex};
+
+        struct BarrierFetchRunner {
+            barrier: Arc<Barrier>,
+            paths: Arc<Mutex<Vec<String>>>,
+        }
+        impl ProcessRunner for BarrierFetchRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                if let Some(pos) = args.iter().position(|a| a == "copyto") {
+                    if let Some(dst) = args.get(pos + 2) {
+                        fs::write(dst, br#"{"version":1,"apps":{}}"#).unwrap();
+                        self.paths.lock().unwrap().push(dst.clone());
+                    }
+                }
+                // Hold both callers until both have written their temp file so a
+                // shared filename deterministically collides on read/remove.
+                self.barrier.wait();
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let cfg = tmp.path().join("rclone.conf");
+        let staging = tmp.path().join("staging");
+        let barrier = Arc::new(Barrier::new(2));
+        let fetch_paths = Arc::new(Mutex::new(Vec::new()));
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let cfg = cfg.clone();
+                let staging = staging.clone();
+                let barrier = Arc::clone(&barrier);
+                let paths = Arc::clone(&fetch_paths);
+                std::thread::spawn(move || {
+                    let adapter = RcloneAdapter::new(
+                        PathBuf::from("rclone.exe"),
+                        cfg,
+                        BarrierFetchRunner { barrier, paths },
+                    );
+                    fetch_remote_index(&adapter, "remote:AetherCloud", &staging)
+                })
+            })
+            .collect();
+
+        for h in handles {
+            let index = h.join().unwrap().expect("concurrent fetch must succeed");
+            assert_eq!(index.version, 1);
+        }
+        let recorded = fetch_paths.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_ne!(
+            recorded[0], recorded[1],
+            "concurrent fetches must not share a temp path"
+        );
+
+        // Upload must also allocate distinct temp paths per call.
+        struct RecordingUploadRunner {
+            paths: Arc<Mutex<Vec<String>>>,
+        }
+        impl ProcessRunner for RecordingUploadRunner {
+            fn run(
+                &self,
+                _program: &Path,
+                args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<ProcessOutput, String> {
+                if let Some(pos) = args.iter().position(|a| a == "copyto") {
+                    if let Some(src) = args.get(pos + 1) {
+                        self.paths.lock().unwrap().push(src.clone());
+                    }
+                }
+                Ok(ProcessOutput {
+                    status_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let upload_paths = Arc::new(Mutex::new(Vec::new()));
+        let upload_adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            cfg,
+            RecordingUploadRunner {
+                paths: Arc::clone(&upload_paths),
+            },
+        );
+        let index = RemoteCloudIndex::default();
+        upload_remote_index(&upload_adapter, "remote:AetherCloud", &staging, &index).unwrap();
+        upload_remote_index(&upload_adapter, "remote:AetherCloud", &staging, &index).unwrap();
+        let recorded_uploads = upload_paths.lock().unwrap();
+        assert_eq!(recorded_uploads.len(), 2);
+        assert_ne!(
+            recorded_uploads[0], recorded_uploads[1],
+            "consecutive/concurrent uploads must not share a temp path"
+        );
     }
 }

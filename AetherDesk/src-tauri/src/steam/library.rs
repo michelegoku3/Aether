@@ -97,35 +97,58 @@ const STATE_FLAG_UPDATE_PAUSED: u64 = 0x200;
 const STATE_FLAG_UNINSTALLING: u64 = 0x800;
 const STATE_FLAG_UPDATE_STOPPING: u64 = 0x80_0000;
 
-/// Steam's install state for one `appmanifest`, as `(installed, installing)`.
+/// Mutually exclusive install state derived from Steam's `appmanifest_*.acf`
+/// `StateFlags`.
 ///
-/// Both false is a real third state: the manifest exists (Steam knows the
-/// folder) but the content is neither complete nor being written — a cancelled
-/// or paused first download. Treating it as installed would enable Apply Crack
-/// on missing files; treating it as installing left the "Installing" badge on
-/// forever after the user cancelled/uninstalled the download.
-///
-/// A missing or unexpected value (absent key, `0`) keeps the game as installed:
-/// that is the pre-existing behaviour and it can never hide a playable game,
-/// while the reversed guess would mark every Aether-pinned version as missing.
-fn steam_install_state(state_flags: Option<u64>) -> (bool, bool) {
-    match state_flags {
-        None | Some(0) => (true, false),
-        Some(flags) => {
-            if flags & (STATE_FLAG_UNINSTALLED | STATE_FLAG_UNINSTALLING) != 0 {
-                (false, false)
-            } else if flags & STATE_FLAG_FULLY_INSTALLED != 0 {
-                (true, false)
-            } else if flags & STATE_FLAG_UPDATE_REQUIRED != 0 {
-                let writing = flags & (STATE_FLAG_UPDATE_PAUSED | STATE_FLAG_UPDATE_STOPPING) == 0;
-                (false, writing)
-            } else {
-                // Fully Installed clear but nothing says Steam is writing:
-                // keep the pre-existing "manifest present = installed" rule.
-                (true, false)
+/// Keeping this as an enum makes the impossible `(installed=true,
+/// installing=true)` combination unrepresentable while preserving the wire
+/// fields `installed` and `installing` for existing IPC consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamInstallState {
+    NotInstalled,
+    Installing,
+    Installed,
+}
+
+impl SteamInstallState {
+    /// Derives the install state from Steam's `StateFlags`.
+    ///
+    /// A missing or zero value keeps the game as `Installed` so pinned games
+    /// with minimal manifests are never hidden.
+    pub fn from_state_flags(state_flags: Option<u64>) -> Self {
+        match state_flags {
+            None | Some(0) => Self::Installed,
+            Some(flags) => {
+                if flags & (STATE_FLAG_UNINSTALLED | STATE_FLAG_UNINSTALLING) != 0 {
+                    Self::NotInstalled
+                } else if flags & STATE_FLAG_FULLY_INSTALLED != 0 {
+                    Self::Installed
+                } else if flags & STATE_FLAG_UPDATE_REQUIRED != 0 {
+                    let writing =
+                        flags & (STATE_FLAG_UPDATE_PAUSED | STATE_FLAG_UPDATE_STOPPING) == 0;
+                    if writing {
+                        Self::Installing
+                    } else {
+                        Self::NotInstalled
+                    }
+                } else {
+                    Self::Installed
+                }
             }
         }
     }
+
+    pub const fn as_flags(self) -> (bool, bool) {
+        match self {
+            Self::NotInstalled => (false, false),
+            Self::Installing => (false, true),
+            Self::Installed => (true, false),
+        }
+    }
+}
+
+fn steam_install_state(state_flags: Option<u64>) -> (bool, bool) {
+    SteamInstallState::from_state_flags(state_flags).as_flags()
 }
 
 #[derive(Debug, Clone)]
@@ -612,5 +635,56 @@ impl SteamLibraryScanner {
         re.captures(content)
             .and_then(|captures| captures.get(1))
             .map(|value| value.as_str().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_install_state_never_emits_both_installed_and_installing() {
+        let cases = [
+            (None, SteamInstallState::Installed, (true, false)),
+            (Some(0), SteamInstallState::Installed, (true, false)),
+            (
+                Some(STATE_FLAG_FULLY_INSTALLED),
+                SteamInstallState::Installed,
+                (true, false),
+            ),
+            (
+                Some(STATE_FLAG_UPDATE_REQUIRED),
+                SteamInstallState::Installing,
+                (false, true),
+            ),
+            (
+                Some(STATE_FLAG_UPDATE_REQUIRED | STATE_FLAG_UPDATE_PAUSED),
+                SteamInstallState::NotInstalled,
+                (false, false),
+            ),
+            (
+                Some(STATE_FLAG_UPDATE_REQUIRED | STATE_FLAG_UPDATE_STOPPING),
+                SteamInstallState::NotInstalled,
+                (false, false),
+            ),
+            (
+                Some(STATE_FLAG_UNINSTALLED | STATE_FLAG_FULLY_INSTALLED),
+                SteamInstallState::NotInstalled,
+                (false, false),
+            ),
+            (
+                Some(STATE_FLAG_UNINSTALLING | STATE_FLAG_UPDATE_REQUIRED),
+                SteamInstallState::NotInstalled,
+                (false, false),
+            ),
+        ];
+
+        for (flags, expected_state, expected_pair) in cases {
+            let state = SteamInstallState::from_state_flags(flags);
+            assert_eq!(state, expected_state, "flags={flags:?}");
+            let (installed, installing) = state.as_flags();
+            assert!(!(installed && installing));
+            assert_eq!((installed, installing), expected_pair);
+        }
     }
 }

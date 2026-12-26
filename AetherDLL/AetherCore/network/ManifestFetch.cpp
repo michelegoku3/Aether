@@ -202,9 +202,59 @@ constexpr int kMirrorTransientFailureThreshold = 3;
 constexpr auto kMirrorTransientCooldown = std::chrono::seconds(60);
 constexpr auto kMirrorBlockedCooldown = std::chrono::seconds(120);
 
+struct MirrorCircuit {
+    enum class Phase { Closed, Open };
+
+    Phase phase = Phase::Closed;
+    int consecutiveFailures = 0;
+    std::chrono::steady_clock::time_point cooldownUntil{};
+
+    bool IsOpen(std::chrono::steady_clock::time_point now, std::int64_t* remainingSecOut = nullptr) {
+        if (phase == Phase::Open) {
+            if (now < cooldownUntil) {
+                if (remainingSecOut) {
+                    *remainingSecOut = std::chrono::duration_cast<std::chrono::seconds>(cooldownUntil - now).count();
+                }
+                return true;
+            }
+            phase = Phase::Closed;
+            cooldownUntil = {};
+            AC_LOG_INFO(kModule, "sm=luatools_mirror event=closed from=open to=closed");
+        }
+        return false;
+    }
+
+    void RecordSuccess() { consecutiveFailures = 0; }
+
+    bool RecordTransientFailure(std::chrono::steady_clock::time_point now) {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= kMirrorTransientFailureThreshold) {
+            phase = Phase::Open;
+            cooldownUntil = now + kMirrorTransientCooldown;
+            consecutiveFailures = 0;
+            AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=closed to=open reason=transient cooldown_s=60");
+            return true;
+        }
+        return false;
+    }
+
+    void RecordBlocked(std::chrono::steady_clock::time_point now) {
+        const char* prev = (phase == Phase::Open) ? "open" : "closed";
+        phase = Phase::Open;
+        cooldownUntil = now + kMirrorBlockedCooldown;
+        consecutiveFailures = 0;
+        AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=%s to=open reason=blocked cooldown_s=120", prev);
+    }
+
+    void Reset() {
+        phase = Phase::Closed;
+        consecutiveFailures = 0;
+        cooldownUntil = {};
+    }
+};
+
 std::mutex s_mirrorMutex;
-int s_mirrorConsecutiveFailures = 0;
-std::chrono::steady_clock::time_point s_mirrorCooldownUntil{};
+MirrorCircuit s_mirrorCircuit;
 
 http::Response DefaultFetchFromLuaToolsPublicMirror(std::uint32_t depotId, std::uint64_t gid) {
     const std::string url =
@@ -268,9 +318,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     const auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        if (now < s_mirrorCooldownUntil) {
-            const auto remainingSec =
-                std::chrono::duration_cast<std::chrono::seconds>(s_mirrorCooldownUntil - now).count();
+        std::int64_t remainingSec = 0;
+        if (s_mirrorCircuit.IsOpen(now, &remainingSec)) {
             AC_LOG_DEBUG(kModule,
                          "LuaTools public mirror in cooldown (%lld s remaining); skipping for depot=%u gid=%llu.",
                          static_cast<long long>(remainingSec), depotId, static_cast<unsigned long long>(gid));
@@ -288,12 +337,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
         bool openedCooldown = false;
         {
             std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorConsecutiveFailures += 1;
-            if (s_mirrorConsecutiveFailures >= kMirrorTransientFailureThreshold) {
-                s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorTransientCooldown;
-                s_mirrorConsecutiveFailures = 0;
-                openedCooldown = true;
-            }
+            openedCooldown = s_mirrorCircuit.RecordTransientFailure(std::chrono::steady_clock::now());
         }
         AC_LOG_WARN(kModule, "LuaTools public mirror network error for depot=%u gid=%llu elapsed_ms=%lld%s.", depotId,
                     static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs),
@@ -304,7 +348,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     if (response.status == 404) {
         {
             std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorConsecutiveFailures = 0;
+            s_mirrorCircuit.RecordSuccess();
         }
         AC_LOG_INFO(kModule,
                     "LuaTools public mirror miss (HTTP 404) for depot=%u gid=%llu elapsed_ms=%lld; "
@@ -316,8 +360,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     if (response.status == 403 || response.status == 429) {
         {
             std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorBlockedCooldown;
-            s_mirrorConsecutiveFailures = 0;
+            s_mirrorCircuit.RecordBlocked(std::chrono::steady_clock::now());
         }
         AC_LOG_WARN(kModule,
                     "LuaTools public mirror returned HTTP=%d for depot=%u gid=%llu elapsed_ms=%lld; "
@@ -329,7 +372,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     if (response.status == 200 && !response.body.empty()) {
         {
             std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorConsecutiveFailures = 0;
+            s_mirrorCircuit.RecordSuccess();
         }
         const bool installed = ValidateAndInstallManifestBytes(response.body, gid, depotId, "luatools_public_mirror");
         if (installed) {
@@ -343,12 +386,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     bool openedCooldown = false;
     {
         std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        s_mirrorConsecutiveFailures += 1;
-        if (s_mirrorConsecutiveFailures >= kMirrorTransientFailureThreshold) {
-            s_mirrorCooldownUntil = std::chrono::steady_clock::now() + kMirrorTransientCooldown;
-            s_mirrorConsecutiveFailures = 0;
-            openedCooldown = true;
-        }
+        openedCooldown = s_mirrorCircuit.RecordTransientFailure(std::chrono::steady_clock::now());
     }
     AC_LOG_WARN(kModule, "LuaTools public mirror returned HTTP=%d (len=%zu) for depot=%u gid=%llu elapsed_ms=%lld%s.",
                 response.status, response.body.size(), depotId, static_cast<unsigned long long>(gid),
@@ -662,7 +700,7 @@ bool IsRemoteFallbackAvailable() {
     bool mirrorReady = false;
     {
         std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        mirrorReady = std::chrono::steady_clock::now() >= s_mirrorCooldownUntil;
+        mirrorReady = !s_mirrorCircuit.IsOpen(std::chrono::steady_clock::now());
     }
     if (mirrorReady)
         return true;
@@ -677,8 +715,7 @@ void ResetForTest() {
     s_publicMirrorFetcher.store(&DefaultFetchFromLuaToolsPublicMirror);
     {
         std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        s_mirrorConsecutiveFailures = 0;
-        s_mirrorCooldownUntil = {};
+        s_mirrorCircuit.Reset();
     }
     {
         std::lock_guard<std::mutex> lock(s_localManifestMutex);

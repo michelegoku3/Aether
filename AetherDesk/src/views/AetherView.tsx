@@ -9,6 +9,16 @@ import { ActiveUpdateKind, DllStatusInfo } from '../types/ui';
 import type { SteamKillConsentArgs, SteamUpdateAdvisory } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
 import { toast } from '../ui/toastStore';
+import {
+  INITIAL_AETHER_VIEW_STATE,
+  aetherViewReducer,
+  getActiveUpdate,
+  isAetherViewLocked,
+  logAetherViewTransition,
+  type AetherViewEvent,
+  type AetherViewState,
+  type SteamGatedAction,
+} from './aetherViewMachine';
 
 interface AetherViewProps {
   isUpdateAvailable: boolean;
@@ -30,22 +40,6 @@ interface AetherViewProps {
 }
 
 type StatusTone = 'info' | 'success' | 'error';
-
-type UninstallStep = { kind: 'confirm' } | { kind: 'resetSteam'; deleteUserData: boolean };
-
-/**
- * A Steam-side operation waiting for the "close Steam?" decision. The same
- * operation is re-run with `allowSteamKill` once the user accepts, so the kill
- * and the write happen inside one backend command.
- */
-type SteamGatedAction =
-  | { kind: 'installDll' }
-  | { kind: 'uninstallDll' }
-  | { kind: 'resetPath' }
-  | { kind: 'blockSteamUpdates' }
-  | { kind: 'unblockSteamUpdates' }
-  | { kind: 'syncSteam'; mode: 'update' | 'downgrade' }
-  | { kind: 'uninstallDesk'; deleteUserData: boolean };
 
 /**
  * AETHER panel: AetherDesk and AetherDLL lifecycle (install/update/
@@ -69,53 +63,48 @@ export const AetherView = memo(function AetherView({
   onUiLockChange,
   onActiveUpdateChange,
 }: AetherViewProps) {
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [activeUpdate, setActiveUpdateState] = useState<ActiveUpdateKind | null>(null);
-  const [uninstallStep, setUninstallStep] = useState<UninstallStep | null>(null);
+  const [state, setState] = useState<AetherViewState>(INITIAL_AETHER_VIEW_STATE);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
-  /** True from the UPDATE click until the command returns: the progress
-   *  listener only lives for the duration of one update. */
-  const [isDeskUpdating, setIsDeskUpdating] = useState(false);
-  const deskUpdateProgress = useDeskUpdateProgress(isDeskUpdating);
-  const [steamSyncMode, setSteamSyncMode] = useState<'update' | 'downgrade' | null>(null);
-  const steamDowngradeProgress = useSteamDowngradeProgress(steamSyncMode !== null);
-  /** Reset Path gate: the irreversible-confirm popup. Only mounted while
-   *  open so its 10-second countdown restarts on every open. */
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
-  /** Set when Steam is open and the pending operation needs a decision. */
-  const [steamGate, setSteamGate] = useState<SteamGatedAction | null>(null);
-  /** Synchronous guard, read before the probe resolves: React state alone
-   *  cannot stop a second click from starting a second destructive run. */
-  const busyRef = useRef(false);
+
+  // Mirrors the state synchronously so rapid clicks within the same React tick
+  // see the updated phase and parent lock callbacks fire immediately.
+  const stateRef = useRef<AetherViewState>(state);
+  stateRef.current = state;
   const onUiLockChangeRef = useRef(onUiLockChange);
   const onActiveUpdateChangeRef = useRef(onActiveUpdateChange);
   onUiLockChangeRef.current = onUiLockChange;
   onActiveUpdateChangeRef.current = onActiveUpdateChange;
 
-  const setActiveUpdate = useCallback((kind: ActiveUpdateKind | null) => {
-    setActiveUpdateState(kind);
-    onActiveUpdateChangeRef.current?.(kind);
+  const transition = useCallback((event: AetherViewEvent): AetherViewState => {
+    const prev = stateRef.current;
+    const next = aetherViewReducer(prev, event);
+    logAetherViewTransition(prev, event, next);
+    if (next !== prev) {
+      stateRef.current = next;
+      const prevLocked = isAetherViewLocked(prev);
+      const nextLocked = isAetherViewLocked(next);
+      if (prevLocked !== nextLocked) {
+        onUiLockChangeRef.current?.(nextLocked);
+      }
+      const prevUpdate = getActiveUpdate(prev);
+      const nextUpdate = getActiveUpdate(next);
+      if (prevUpdate !== nextUpdate) {
+        onActiveUpdateChangeRef.current?.(nextUpdate);
+      }
+      setState(next);
+    }
+    return next;
   }, []);
+
+  const isProcessing = isAetherViewLocked(state);
+  const activeUpdate = getActiveUpdate(state);
+  const isDeskUpdating = state.phase === 'runningDeskUpdate' && state.showProgress;
+  const steamSyncMode = state.phase === 'runningSteamSync' ? state.mode : null;
+  const deskUpdateProgress = useDeskUpdateProgress(isDeskUpdating);
+  const steamDowngradeProgress = useSteamDowngradeProgress(steamSyncMode !== null);
 
   const notifyBusy = useCallback(() => {
     toast.info('Wait for the current operation to finish.');
-  }, []);
-
-  /**
-   * Locks the panel and sidebar for the whole decision and run. The ref is the
-   * real guard (read before async probes answer, when state has not rendered
-   * yet); `isProcessing` drives disabled buttons.
-   */
-  const holdBusy = useCallback(() => {
-    busyRef.current = true;
-    setIsProcessing(true);
-    onUiLockChangeRef.current?.(true);
-  }, []);
-
-  const releaseBusy = useCallback(() => {
-    busyRef.current = false;
-    setIsProcessing(false);
-    onUiLockChangeRef.current?.(false);
   }, []);
 
   // Safety net: never leave the app-wide lock stuck if AetherView unmounts.
@@ -154,13 +143,12 @@ export const AetherView = memo(function AetherView({
   }, [isUpdateAvailable, isDeskUpdateAvailable, isDeskUpdateTest]);
 
   const handleInstallDeskUpdate = async () => {
-    if (busyRef.current) {
+    if (isAetherViewLocked(stateRef.current)) {
       notifyBusy();
       return;
     }
-    holdBusy();
-    setIsDeskUpdating(true);
-    setActiveUpdate('desk-update');
+    const next = transition({ type: 'START_DESK_UPDATE', kind: 'desk-update' });
+    if (next.phase !== 'runningDeskUpdate') return;
 
     try {
       const result: string = await invoke('install_aether_desk_update');
@@ -168,14 +156,12 @@ export const AetherView = memo(function AetherView({
     } catch (err: unknown) {
       // Drop the live line before the status refresh: a stale "Downloading..."
       // would otherwise sit over the failure alert while the DLL check runs.
-      setIsDeskUpdating(false);
+      transition({ type: 'HIDE_DESK_PROGRESS' });
       showStatus(`AetherDesk update failed: ${toErrorMessage(err)}`, 'error');
       await onDllStatusChange();
       onUpdateComplete();
     } finally {
-      setIsDeskUpdating(false);
-      setActiveUpdate(null);
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
@@ -264,38 +250,42 @@ export const AetherView = memo(function AetherView({
   // Cancel / Esc / overlay at any step aborts without touching disk.
 
   const handleUninstallDesk = () => {
-    if (busyRef.current) {
+    if (isAetherViewLocked(stateRef.current)) {
       notifyBusy();
       return;
     }
-    setUninstallStep({ kind: 'confirm' });
+    transition({ type: 'OPEN_UNINSTALL_CONFIRM' });
   };
 
   // Test updates mode: the Uninstall button becomes Restore. Restore downloads
   // and reinstalls the latest stable AetherDesk build (the non-test version),
   // then restarts the app to apply it.
   const handleRestoreStable = async () => {
-    if (busyRef.current) {
+    if (isAetherViewLocked(stateRef.current)) {
       notifyBusy();
       return;
     }
-    holdBusy();
-    setIsDeskUpdating(true);
-    setActiveUpdate('desk-restore');
+    const next = transition({ type: 'START_DESK_UPDATE', kind: 'desk-restore' });
+    if (next.phase !== 'runningDeskUpdate') return;
+
     try {
       const result: string = await invoke('restore_stable_desk');
       showStatus(result, 'success');
     } catch (err: unknown) {
       showStatus(`Restore failed: ${toErrorMessage(err)}`, 'error');
     } finally {
-      setIsDeskUpdating(false);
-      setActiveUpdate(null);
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
   const handleUninstallConfirm = async (deleteUserData: boolean) => {
-    holdBusy();
+    if (isAetherViewLocked(stateRef.current)) {
+      notifyBusy();
+      return;
+    }
+    const probing = transition({ type: 'UNINSTALL_PROBE_START' });
+    if (probing.phase !== 'uninstallConfirm' || !probing.probing) return;
+
     try {
       // The probe is read-only and degrades to 0 when Steam is unconfigured
       // or unreachable: no need to read settings first to decide whether to
@@ -303,43 +293,45 @@ export const AetherView = memo(function AetherView({
       const residualCount = await invoke<number>('probe_aether_steam_residuals');
 
       if (residualCount > 0) {
-        setUninstallStep({ kind: 'resetSteam', deleteUserData });
-        releaseBusy();
+        transition({ type: 'UNINSTALL_RESIDUALS_FOUND', deleteUserData });
         return;
       }
 
-      setUninstallStep(null);
+      transition({ type: 'UNINSTALL_START_FINISH' });
       await finishUninstall(deleteUserData);
     } catch (err: unknown) {
       showStatus(`AetherDesk uninstall failed: ${toErrorMessage(err)}`, 'error');
-      releaseBusy();
-      setUninstallStep(null);
+      transition({ type: 'FINISH' });
     }
   };
 
   const handleUninstallResetYes = async () => {
-    if (!uninstallStep || uninstallStep.kind !== 'resetSteam') return;
-    const { deleteUserData } = uninstallStep;
-    setUninstallStep(null);
-    await requestSteamGatedAction({ kind: 'uninstallDesk', deleteUserData });
+    const current = stateRef.current;
+    if (current.phase !== 'uninstallResetSteam') return;
+    await requestSteamGatedAction({ kind: 'uninstallDesk', deleteUserData: current.deleteUserData });
   };
 
   const handleUninstallResetNo = async () => {
-    if (!uninstallStep || uninstallStep.kind !== 'resetSteam') return;
-    const { deleteUserData } = uninstallStep;
-    holdBusy();
+    const current = stateRef.current;
+    if (current.phase !== 'uninstallResetSteam') return;
+    if (isAetherViewLocked(current)) {
+      notifyBusy();
+      return;
+    }
+    const { deleteUserData } = current;
+    const next = transition({ type: 'UNINSTALL_START_FINISH' });
+    if (next.phase !== 'runningAction') return;
+
     try {
-      setUninstallStep(null);
       await finishUninstall(deleteUserData);
     } catch (err: unknown) {
       showStatus(`AetherDesk uninstall failed: ${toErrorMessage(err)}`, 'error');
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
   const cancelUninstall = () => {
-    if (isProcessing) return;
-    setUninstallStep(null);
+    transition({ type: 'CANCEL_UNINSTALL' });
   };
 
   // ----- DLL / Steam actions -----------------------------------------------
@@ -353,22 +345,17 @@ export const AetherView = memo(function AetherView({
 
   const installDll = async (allowSteamKill: boolean) => {
     const args: SteamKillConsentArgs = { allowSteamKill };
-    setActiveUpdate('dll-update');
-
     try {
       const result = await invoke<string>('install_aether_dll', args);
       showStatus(result, 'success');
       await refreshAfterDllChange();
     } catch (err: unknown) {
       showStatus(`AetherDLL installation failed: ${toErrorMessage(err)}`, 'error');
-    } finally {
-      setActiveUpdate(null);
     }
   };
 
   const uninstallDll = async (allowSteamKill: boolean) => {
     const args: SteamKillConsentArgs = { allowSteamKill };
-
     try {
       const result = await invoke<string>('uninstall_aether_dll', args);
       showStatus(result, 'success');
@@ -410,8 +397,6 @@ export const AetherView = memo(function AetherView({
 
   const syncSteamClient = async (mode: 'update' | 'downgrade', allowSteamKill: boolean) => {
     const args: SteamKillConsentArgs = { allowSteamKill };
-    setSteamSyncMode(mode);
-    setActiveUpdate(mode === 'update' ? 'steam-update' : 'steam-downgrade');
     try {
       const msg = await invoke<string>('downgrade_steam_client', args);
       showStatus(msg, 'success');
@@ -419,14 +404,13 @@ export const AetherView = memo(function AetherView({
       const label = mode === 'update' ? 'Steam update' : 'Steam downgrade';
       showStatus(`${label} failed: ${toErrorMessage(err)}`, 'error');
     } finally {
-      setSteamSyncMode(null);
-      setActiveUpdate(null);
       await onDllStatusChange().catch(() => {});
       await onRefreshSteamAdvisory?.(true).catch(() => {});
     }
   };
 
   const runSteamGatedAction = async (action: SteamGatedAction, allowSteamKill: boolean) => {
+    transition({ type: 'RUN_STEAM_ACTION' });
     switch (action.kind) {
       case 'installDll':
         return installDll(allowSteamKill);
@@ -446,11 +430,12 @@ export const AetherView = memo(function AetherView({
   };
 
   const requestSteamGatedAction = async (action: SteamGatedAction) => {
-    if (busyRef.current) {
+    if (isAetherViewLocked(stateRef.current)) {
       notifyBusy();
       return;
     }
-    holdBusy();
+    const probing = transition({ type: 'PROBE_STEAM_START', action });
+    if (probing.phase !== 'probingSteam') return;
 
     let steamRunning = false;
     try {
@@ -462,44 +447,44 @@ export const AetherView = memo(function AetherView({
     }
     if (steamRunning) {
       // Stay locked while the user decides; YES/NO/X release the guard.
-      setSteamGate(action);
+      transition({ type: 'STEAM_GATE_OPEN' });
       return;
     }
     try {
       await runSteamGatedAction(action, false);
     } finally {
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
   const handleSteamGateConfirm = async () => {
-    if (!steamGate) return;
-    const action = steamGate;
-    setSteamGate(null);
+    const current = stateRef.current;
+    if (current.phase !== 'steamGate') return;
+    const action = current.action;
     try {
       await runSteamGatedAction(action, true);
     } finally {
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
   /** X / Escape / overlay: dismiss and abort, nothing runs. */
   const handleSteamGateCancel = () => {
-    setSteamGate(null);
-    releaseBusy();
+    transition({ type: 'CANCEL_STEAM_GATE' });
   };
 
   /** NO on the uninstall path: skip the Steam clean, still remove AetherDesk. */
   const handleSteamGateSkipClean = async () => {
-    if (!steamGate || steamGate.kind !== 'uninstallDesk') return;
-    const { deleteUserData } = steamGate;
-    setSteamGate(null);
+    const current = stateRef.current;
+    if (current.phase !== 'steamGate' || current.action.kind !== 'uninstallDesk') return;
+    const { deleteUserData } = current.action;
+    transition({ type: 'UNINSTALL_START_FINISH' });
     try {
       await finishUninstall(deleteUserData);
     } catch (err: unknown) {
       showStatus(`AetherDesk uninstall failed: ${toErrorMessage(err)}`, 'error');
     } finally {
-      releaseBusy();
+      transition({ type: 'FINISH' });
     }
   };
 
@@ -513,7 +498,6 @@ export const AetherView = memo(function AetherView({
   };
 
   const handleResetPath = async () => {
-    setShowResetConfirm(false);
     await requestSteamGatedAction({ kind: 'resetPath' });
   };
 
@@ -681,11 +665,11 @@ export const AetherView = memo(function AetherView({
 
           <button
             onClick={() => {
-              if (busyRef.current) {
+              if (isAetherViewLocked(stateRef.current)) {
                 notifyBusy();
                 return;
               }
-              setShowResetConfirm(true);
+              transition({ type: 'OPEN_RESET_CONFIRM' });
             }}
             className="panel-btn"
           >
@@ -694,18 +678,15 @@ export const AetherView = memo(function AetherView({
         </div>
       </div>
 
-      {showResetConfirm && (
+      {state.phase === 'resetPathConfirm' && (
         <ResetSteamConfirmModal
           isProcessing={isProcessing}
           onConfirm={() => void handleResetPath()}
-          onCancel={() => {
-            if (isProcessing) return;
-            setShowResetConfirm(false);
-          }}
+          onCancel={() => transition({ type: 'CANCEL_RESET_CONFIRM' })}
         />
       )}
 
-      {uninstallStep?.kind === 'confirm' && (
+      {state.phase === 'uninstallConfirm' && (
         <UninstallDeskConfirmModal
           isProcessing={isProcessing}
           onConfirm={handleUninstallConfirm}
@@ -713,7 +694,7 @@ export const AetherView = memo(function AetherView({
         />
       )}
 
-      {uninstallStep?.kind === 'resetSteam' && (
+      {state.phase === 'uninstallResetSteam' && (
         <ResetSteamConfirmModal
           isProcessing={isProcessing}
           onConfirm={handleUninstallResetYes}
@@ -722,11 +703,11 @@ export const AetherView = memo(function AetherView({
         />
       )}
 
-      {steamGate && (
+      {state.phase === 'steamGate' && (
         <SteamCloseConfirmModal
           onConfirm={() => void handleSteamGateConfirm()}
           onCancel={handleSteamGateCancel}
-          onReject={steamGate.kind === 'uninstallDesk' ? () => void handleSteamGateSkipClean() : undefined}
+          onReject={state.action.kind === 'uninstallDesk' ? () => void handleSteamGateSkipClean() : undefined}
         />
       )}
     </div>

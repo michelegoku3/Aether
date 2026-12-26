@@ -201,7 +201,8 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
                 mrccache::CompleteOutcome outcome = mrccache::CompleteOutcome::Invalid;
                 {
                     std::lock_guard<std::mutex> lock(s_mutex);
-                    outcome = s_cache.CompleteSuccess(job.gid, *mrc, mrccache::MrcCache::Clock::now());
+                    outcome = s_cache.CompleteSuccess(job.gid, *mrc, mrccache::MrcCache::Clock::now(),
+                                                      IsFallbackAvailableLocked());
                     if (outcome == mrccache::CompleteOutcome::RejectedDuplicate)
                         s_escalating.insert(job.gid);
                 }
@@ -248,17 +249,21 @@ void MrcWorkerLoop(std::atomic<bool>& stop) {
         } catch (const std::exception& e) {
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
+                s_cache.CompleteFailure(job.gid, mrccache::MrcCache::Clock::now());
                 s_escalating.erase(job.gid);
             }
             s_doneCv.notify_all();
-            AC_LOG_ERROR(kModule, "MRC worker failed: %s", e.what());
+            AC_LOG_ERROR(kModule, "sm=mrc_fetch event=worker_exception from=fetching to=failed gid=%llu err=%s",
+                         static_cast<unsigned long long>(job.gid), e.what());
         } catch (...) {
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
+                s_cache.CompleteFailure(job.gid, mrccache::MrcCache::Clock::now());
                 s_escalating.erase(job.gid);
             }
             s_doneCv.notify_all();
-            AC_LOG_ERROR(kModule, "MRC worker failed with unknown exception.");
+            AC_LOG_ERROR(kModule, "sm=mrc_fetch event=worker_exception from=fetching to=failed gid=%llu err=unknown",
+                         static_cast<unsigned long long>(job.gid));
         }
     }
     {
