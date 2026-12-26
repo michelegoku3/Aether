@@ -24,6 +24,147 @@ const DEBOUNCE_WINDOW: Duration = Duration::from_millis(500);
 const WORKER_TICK: Duration = Duration::from_millis(100);
 const REBIND_DELAY: Duration = Duration::from_secs(2);
 
+/// Explicit dirty/settle state machine for filesystem notifications.
+///
+/// Separating `Debouncing` from `SettleRetry` keeps debounce windows and settle
+/// retry deadlines distinct instead of overloading a single timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirtyState {
+    Clean,
+    Debouncing { since: Instant },
+    SettleRetry { retry_at: Instant },
+}
+
+impl DirtyState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Debouncing { .. } => "debouncing",
+            Self::SettleRetry { .. } => "settle_retry",
+        }
+    }
+
+    fn mark_dirty(&mut self, now: Instant, reason: &'static str) {
+        let prev = self.as_str();
+        *self = Self::Debouncing { since: now };
+        if prev != "debouncing" {
+            crate::desk_log_info!(
+                "library-watch",
+                "sm=library_watch event=mark_dirty from={} to=debouncing reason={}",
+                prev,
+                reason
+            );
+        }
+    }
+
+    fn schedule_settle_retry(&mut self, now: Instant) {
+        let prev = self.as_str();
+        *self = Self::SettleRetry {
+            retry_at: now + SETTLE_RETRY_DELAY,
+        };
+        crate::desk_log_warn!(
+            "library-watch",
+            "sm=library_watch event=settle_retry from={} to=settle_retry delay_ms={}",
+            prev,
+            SETTLE_RETRY_DELAY.as_millis()
+        );
+    }
+
+    fn clear(&mut self) {
+        *self = Self::Clean;
+    }
+
+    fn take_if_ready(&mut self, now: Instant) -> bool {
+        let ready = match *self {
+            Self::Clean => false,
+            Self::Debouncing { since } => now.saturating_duration_since(since) >= DEBOUNCE_WINDOW,
+            Self::SettleRetry { retry_at } => now >= retry_at,
+        };
+        if ready {
+            *self = Self::Clean;
+        }
+        ready
+    }
+}
+
+/// Explicit binding lifecycle for the native filesystem watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindState {
+    Unconfigured,
+    Bound,
+    RebindScheduled { retry_at: Instant },
+}
+
+impl BindState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::Bound => "bound",
+            Self::RebindScheduled { .. } => "rebind_scheduled",
+        }
+    }
+
+    fn set_unconfigured(&mut self) {
+        let prev = self.as_str();
+        *self = Self::Unconfigured;
+        if prev != "unconfigured" {
+            crate::desk_log_info!(
+                "library-watch",
+                "sm=library_watch event=unconfigured from={} to=unconfigured",
+                prev
+            );
+        }
+    }
+
+    fn set_bound(&mut self, has_unbound: bool, now: Instant) {
+        let prev = self.as_str();
+        if has_unbound {
+            *self = Self::RebindScheduled {
+                retry_at: now + REBIND_DELAY,
+            };
+            crate::desk_log_info!(
+                "library-watch",
+                "sm=library_watch event=partial_bind from={} to=rebind_scheduled delay_ms={}",
+                prev,
+                REBIND_DELAY.as_millis()
+            );
+        } else {
+            *self = Self::Bound;
+            if prev != "bound" {
+                crate::desk_log_info!(
+                    "library-watch",
+                    "sm=library_watch event=bound from={} to=bound",
+                    prev
+                );
+            }
+        }
+    }
+
+    fn schedule_rebind(&mut self, now: Instant, delay: Duration, reason: &'static str) {
+        let prev = self.as_str();
+        *self = Self::RebindScheduled {
+            retry_at: now + delay,
+        };
+        crate::desk_log_info!(
+            "library-watch",
+            "sm=library_watch event=schedule_rebind from={} to=rebind_scheduled delay_ms={} reason={}",
+            prev,
+            delay.as_millis(),
+            reason
+        );
+    }
+
+    fn take_if_due(&mut self, now: Instant) -> bool {
+        match *self {
+            Self::RebindScheduled { retry_at } if now >= retry_at => {
+                *self = Self::Unconfigured;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 // The worker runs on a dedicated thread (`std::thread` requires `'static`): the
 // by-value params ARE the ownership transfer into the thread; a reference would
 // not compile at spawn. Clippy cannot see the consumption because `Receiver::recv`
@@ -39,21 +180,21 @@ pub(super) fn run_watch_worker(
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut binding: Option<WatchBinding> = None;
     let mut snapshot = LibrarySnapshot::default();
-    let mut dirty_since: Option<Instant> = None;
-    let mut rebind_after: Option<Instant> = None;
+    let mut dirty_state = DirtyState::Clean;
+    let mut bind_state = BindState::Unconfigured;
 
     loop {
         match command_rx.recv_timeout(WORKER_TICK) {
             Ok(WatchCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                crate::desk_log_info!("library-watch", "Library watcher stopped");
+                crate::desk_log_info!("library-watch", "sm=library_watch event=shutdown");
                 break;
             }
             Ok(WatchCommand::Reconfigure(next_path)) => {
                 desired_steam_path = next_path;
                 watcher = None;
                 binding = None;
-                dirty_since = None;
-                rebind_after = None;
+                dirty_state.clear();
+                bind_state.set_unconfigured();
                 snapshot = match desired_steam_path.as_deref() {
                     Some(steam_path) => match capture_snapshot(steam_path) {
                         Ok(snapshot) => snapshot,
@@ -78,7 +219,7 @@ pub(super) fn run_watch_worker(
                                 next_binding,
                                 &mut watcher,
                                 &mut binding,
-                                &mut rebind_after,
+                                &mut bind_state,
                             );
                         }
                         Err(error) => {
@@ -87,7 +228,11 @@ pub(super) fn run_watch_worker(
                                 "Library watcher is temporarily unavailable: {}. Retrying later.",
                                 error
                             );
-                            rebind_after = Some(Instant::now() + REBIND_DELAY);
+                            bind_state.schedule_rebind(
+                                Instant::now(),
+                                REBIND_DELAY,
+                                "initial_bind_failed",
+                            );
                         }
                     },
                     None => {
@@ -120,7 +265,7 @@ pub(super) fn run_watch_worker(
                             origin.as_log_label(),
                             error
                         );
-                        dirty_since = Some(Instant::now());
+                        dirty_state.mark_dirty(Instant::now(), "internal_snapshot_err");
                         should_emit = true;
                     }
                     None => should_emit = true,
@@ -136,7 +281,11 @@ pub(super) fn run_watch_worker(
                 {
                     watcher = None;
                     binding = None;
-                    rebind_after = Some(Instant::now());
+                    bind_state.schedule_rebind(
+                        Instant::now(),
+                        Duration::ZERO,
+                        "watch_list_changed_internal",
+                    );
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -149,7 +298,7 @@ pub(super) fn run_watch_worker(
                     // File filtering happens against a stable post-debounce
                     // snapshot. This also handles editors that rename a random
                     // temporary file over <appid>.lua.
-                    dirty_since = Some(Instant::now());
+                    dirty_state.mark_dirty(Instant::now(), "fs_event");
                 }
                 Ok(Err(error)) => {
                     crate::desk_log_warn!(
@@ -158,7 +307,7 @@ pub(super) fn run_watch_worker(
                         error
                     );
                     watcher_reported_error = true;
-                    dirty_since = Some(Instant::now());
+                    dirty_state.mark_dirty(Instant::now(), "fs_error");
                 }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
@@ -167,13 +316,12 @@ pub(super) fn run_watch_worker(
         if watcher_reported_error {
             watcher = None;
             binding = None;
-            rebind_after = desired_steam_path
-                .as_ref()
-                .map(|_| Instant::now() + REBIND_DELAY);
+            if desired_steam_path.is_some() {
+                bind_state.schedule_rebind(Instant::now(), REBIND_DELAY, "watcher_error");
+            }
         }
 
-        if rebind_after.is_some_and(|deadline| Instant::now() >= deadline) {
-            rebind_after = None;
+        if bind_state.take_if_due(Instant::now()) {
             if let Some(steam_path) = desired_steam_path.as_deref() {
                 match bind_library_watcher(steam_path, fs_tx.clone()) {
                     Ok((next_watcher, next_binding)) => {
@@ -183,7 +331,7 @@ pub(super) fn run_watch_worker(
                             next_binding,
                             &mut watcher,
                             &mut binding,
-                            &mut rebind_after,
+                            &mut bind_state,
                         );
                     }
                     Err(error) => {
@@ -192,19 +340,15 @@ pub(super) fn run_watch_worker(
                             "Library watcher rebind failed: {}. Retrying later.",
                             error
                         );
-                        rebind_after = Some(Instant::now() + REBIND_DELAY);
+                        bind_state.schedule_rebind(Instant::now(), REBIND_DELAY, "rebind_failed");
                     }
                 }
             }
         }
 
-        let Some(first_signal) = dirty_since else {
-            continue;
-        };
-        if first_signal.elapsed() < DEBOUNCE_WINDOW {
+        if !dirty_state.take_if_ready(Instant::now()) {
             continue;
         }
-        dirty_since = None;
 
         let Some(steam_path) = desired_steam_path.as_deref() else {
             continue;
@@ -227,7 +371,11 @@ pub(super) fn run_watch_worker(
                 if watch_list_changed(steam_path, binding.as_ref()) {
                     watcher = None;
                     binding = None;
-                    rebind_after = Some(Instant::now());
+                    bind_state.schedule_rebind(
+                        Instant::now(),
+                        Duration::ZERO,
+                        "watch_list_changed_settle",
+                    );
                 }
             }
             Err(error) => {
@@ -240,7 +388,7 @@ pub(super) fn run_watch_worker(
                 // A later event normally follows an editor save. The bounded
                 // retry guarantees that a single atomic replacement also gets
                 // one more chance without entering an infinite busy loop.
-                dirty_since = Some(Instant::now() + SETTLE_RETRY_DELAY);
+                dirty_state.schedule_settle_retry(Instant::now());
             }
         }
     }
@@ -302,7 +450,7 @@ fn adopt_binding(
     binding: WatchBinding,
     watcher_slot: &mut Option<RecommendedWatcher>,
     binding_slot: &mut Option<WatchBinding>,
-    rebind_after: &mut Option<Instant>,
+    bind_state: &mut BindState,
 ) {
     crate::desk_log_info!(
         "library-watch",
@@ -324,9 +472,7 @@ fn adopt_binding(
             )
         }
     );
-    if !binding.unbound.is_empty() {
-        *rebind_after = Some(Instant::now() + REBIND_DELAY);
-    }
+    bind_state.set_bound(!binding.unbound.is_empty(), Instant::now());
     *watcher_slot = Some(watcher);
     *binding_slot = Some(binding);
 }
@@ -477,5 +623,49 @@ mod tests {
 
         assert_eq!(bound.watched, vec![lua_dir(root.path())]);
         assert_eq!(bound.unbound, vec![missing]);
+    }
+
+    #[test]
+    fn dirty_state_distinguishes_debounce_and_settle_retry_deadlines() {
+        use super::{DirtyState, DEBOUNCE_WINDOW, SETTLE_RETRY_DELAY};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let mut state = DirtyState::Clean;
+        assert!(!state.take_if_ready(t0));
+
+        state.mark_dirty(t0, "test");
+        assert!(!state.take_if_ready(t0 + DEBOUNCE_WINDOW - Duration::from_millis(1)));
+        assert!(state.take_if_ready(t0 + DEBOUNCE_WINDOW));
+        assert_eq!(state, DirtyState::Clean);
+
+        // SettleRetry fires exactly at SETTLE_RETRY_DELAY without adding an
+        // extra DEBOUNCE_WINDOW on top.
+        state.schedule_settle_retry(t0);
+        assert!(!state.take_if_ready(t0 + SETTLE_RETRY_DELAY - Duration::from_millis(1)));
+        assert!(state.take_if_ready(t0 + SETTLE_RETRY_DELAY));
+        assert_eq!(state, DirtyState::Clean);
+    }
+
+    #[test]
+    fn bind_state_schedules_and_fires_rebind_on_partial_or_error() {
+        use super::{BindState, REBIND_DELAY};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let mut bind = BindState::Unconfigured;
+        assert!(!bind.take_if_due(t0));
+
+        bind.set_bound(false, t0);
+        assert_eq!(bind, BindState::Bound);
+        assert!(!bind.take_if_due(t0 + REBIND_DELAY));
+
+        bind.set_bound(true, t0);
+        assert!(!bind.take_if_due(t0 + REBIND_DELAY - Duration::from_millis(1)));
+        assert!(bind.take_if_due(t0 + REBIND_DELAY));
+        assert_eq!(bind, BindState::Unconfigured);
+
+        bind.schedule_rebind(t0, Duration::ZERO, "immediate");
+        assert!(bind.take_if_due(t0));
     }
 }
