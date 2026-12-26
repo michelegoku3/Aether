@@ -889,6 +889,177 @@ impl LuaToolsClient {
         ManifestPackageExtractor::from_provider_bytes(dlc_id, bytes.as_ref())
     }
 
+    /// `GET /api/denuvo/fixes?appid={app_id}` (public, no auth required).
+    ///
+    /// Returns `Ok(None)` when LuaTools has no fixes listed for `app_id` (HTTP 404).
+    pub async fn fetch_denuvo_fixes(
+        &self,
+        app_id: u32,
+    ) -> Result<Option<LuaToolsFixesResponse>, String> {
+        self.fetch_denuvo_fixes_from(API_BASE_URL, app_id).await
+    }
+
+    pub(crate) async fn fetch_denuvo_fixes_from(
+        &self,
+        base_url: &str,
+        app_id: u32,
+    ) -> Result<Option<LuaToolsFixesResponse>, String> {
+        crate::desk_log_debug!(
+            "luatools_fixes",
+            "Fetching LuaTools fixes for {}",
+            crate::core::logger::format_appid(app_id)
+        );
+        let response = self
+            .client
+            .get(format!("{base_url}/api/denuvo/fixes"))
+            .query(&[("appid", app_id.to_string())])
+            .timeout(Duration::from_secs(SOURCE_CHECK_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("LuaTools fixes request failed: {e}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            crate::desk_log_info!(
+                "luatools_fixes",
+                "No LuaTools fixes listed for {} (HTTP 404)",
+                crate::core::logger::format_appid(app_id)
+            );
+            return Ok(None);
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|e| format!("Could not read LuaTools fixes response: {e}"))?;
+        if !status.is_success() {
+            let detail = describe_api_error(status, &body);
+            crate::desk_log_warn!(
+                "luatools_fixes",
+                "LuaTools fixes request failed for {}: HTTP {} ({})",
+                crate::core::logger::format_appid(app_id),
+                status,
+                detail
+            );
+            return Err(format!("LuaTools fixes returned HTTP {status}: {detail}"));
+        }
+        let parsed = parse_denuvo_fixes_json(&body)?;
+        crate::desk_log_info!(
+            "luatools_fixes",
+            "Loaded {} LuaTools fix(es) for {}",
+            parsed.fixes.len(),
+            crate::core::logger::format_appid(app_id)
+        );
+        Ok(Some(parsed))
+    }
+
+    /// `GET /api/denuvo/download?fix={fix_id}&slot={slot}` (auth required,
+    /// counts toward the 25/day limit).
+    ///
+    /// Step 1 requests a short-lived signed R2 URL with the Bearer token.
+    /// Step 2 downloads the raw bytes from the signed URL without an
+    /// `Authorization` header (R2 rejects extra auth headers on presigned URLs).
+    pub async fn download_denuvo_slot(&self, fix_id: &str, slot: &str) -> Result<Vec<u8>, String> {
+        let access_token = self.auth.valid_access_token().await?;
+        self.download_denuvo_slot_from(API_BASE_URL, fix_id, slot, &access_token)
+            .await
+    }
+
+    pub(crate) async fn download_denuvo_slot_from(
+        &self,
+        base_url: &str,
+        fix_id: &str,
+        slot: &str,
+        access_token: &str,
+    ) -> Result<Vec<u8>, String> {
+        if slot != "fix" && slot != "manifest" {
+            return Err(format!("Unsupported LuaTools fix slot: '{slot}'"));
+        }
+        let fix_id = fix_id.trim();
+        if fix_id.is_empty() {
+            return Err("LuaTools fix id is empty.".to_string());
+        }
+
+        crate::desk_log_info!(
+            "luatools_fixes",
+            "Requesting signed download URL for fix_id='{}' slot='{}'",
+            fix_id,
+            slot
+        );
+        let response = self
+            .client
+            .get(format!("{base_url}/api/denuvo/download"))
+            .bearer_auth(access_token)
+            .query(&[("fix", fix_id), ("slot", slot)])
+            .timeout(Duration::from_secs(SOURCE_CHECK_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("LuaTools fix download request failed: {e}"))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| format!("Could not read LuaTools fix download response: {e}"))?;
+        if !status.is_success() {
+            let detail = describe_api_error(status, &body);
+            crate::desk_log_warn!(
+                "luatools_fixes",
+                "Signed URL request failed for fix_id='{}' slot='{}': HTTP {} ({})",
+                fix_id,
+                slot,
+                status,
+                detail
+            );
+            return Err(format!(
+                "LuaTools fix download returned HTTP {status}: {detail}"
+            ));
+        }
+
+        let signed: LuaToolsDownloadUrlResponse = serde_json::from_str(&body)
+            .map_err(|e| format!("Could not parse LuaTools fix download URL: {e}"))?;
+        let download_url = signed.url.trim();
+        if download_url.is_empty() {
+            return Err("LuaTools returned an empty download link.".to_string());
+        }
+
+        crate::desk_log_debug!(
+            "luatools_fixes",
+            "Fetching payload from signed URL for fix_id='{}' slot='{}'",
+            fix_id,
+            slot
+        );
+        let file_response = self
+            .client
+            .get(download_url)
+            .timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECONDS))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download LuaTools fix payload: {e}"))?;
+        let file_status = file_response.status();
+        if !file_status.is_success() {
+            crate::desk_log_warn!(
+                "luatools_fixes",
+                "Signed payload download failed for fix_id='{}' slot='{}': HTTP {}",
+                fix_id,
+                slot,
+                file_status
+            );
+            return Err(format!(
+                "LuaTools fix payload download returned HTTP {file_status}"
+            ));
+        }
+        let bytes = file_response
+            .bytes()
+            .await
+            .map_err(|e| format!("Could not read LuaTools fix payload: {e}"))?;
+        crate::desk_log_info!(
+            "luatools_fixes",
+            "Downloaded LuaTools fix_id='{}' slot='{}' ({} bytes)",
+            fix_id,
+            slot,
+            bytes.len()
+        );
+        Ok(bytes.to_vec())
+    }
+
     /// Fetches today's UTC download count (`user_downloads` via PostgREST
     /// `HEAD` with `Prefer: count=exact`) and supporter status in parallel.
     pub async fn fetch_usage(&self) -> Result<LuaToolsUsage, String> {
@@ -1155,6 +1326,65 @@ pub(crate) fn parse_dlc_info_json(body: &str) -> Result<LuaToolsDlcInfo, String>
     Ok(info)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsFixTag {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsFix {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<LuaToolsFixTag>,
+    #[serde(default)]
+    pub has_manifest: bool,
+    #[serde(default)]
+    pub has_fix: bool,
+    #[serde(default)]
+    pub manifest_filename: Option<String>,
+    #[serde(default)]
+    pub fix_filename: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LuaToolsFixesResponse {
+    #[serde(default)]
+    pub appid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, alias = "header_image")]
+    pub header_image: Option<String>,
+    #[serde(default)]
+    pub fixes: Vec<LuaToolsFix>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LuaToolsDownloadUrlResponse {
+    #[serde(default)]
+    url: String,
+}
+
+pub(crate) fn parse_denuvo_fixes_json(body: &str) -> Result<LuaToolsFixesResponse, String> {
+    serde_json::from_str(body).map_err(|e| format!("Failed to parse LuaTools fixes JSON: {e}"))
+}
+
 #[cfg(test)]
 mod usage_tests {
     use super::*;
@@ -1354,6 +1584,175 @@ mod usage_tests {
         let r3 = prober.check_bulk(&url, vec![5586510]).await;
         assert_eq!(r3.get(&5586510), Some(&true));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn parse_denuvo_fixes_response_parses_all_fields_and_defaults() {
+        let raw = r##"{
+            "appid": "2358720",
+            "name": "Black Myth: Wukong",
+            "header_image": "https://cdn.example/header.jpg",
+            "fixes": [
+                {
+                    "id": "fix-1",
+                    "title": "Denuvo Bypass v1.2",
+                    "description": "Includes manifest and crack files",
+                    "tags": [
+                        { "id": "t1", "name": "Denuvo", "slug": "denuvo", "color": "#ff5500" }
+                    ],
+                    "hasManifest": true,
+                    "hasFix": true,
+                    "manifestFilename": "2358720_manifest.zip",
+                    "fixFilename": "2358720_fix.zip",
+                    "createdAt": "2026-08-10T12:00:00Z"
+                },
+                {
+                    "id": "fix-2",
+                    "title": "Minimal Fix"
+                }
+            ]
+        }"##;
+
+        let parsed = parse_denuvo_fixes_json(raw).expect("valid denuvo fixes payload");
+        assert_eq!(parsed.appid, "2358720");
+        assert_eq!(parsed.name, "Black Myth: Wukong");
+        assert_eq!(
+            parsed.header_image.as_deref(),
+            Some("https://cdn.example/header.jpg")
+        );
+        assert_eq!(parsed.fixes.len(), 2);
+        assert_eq!(parsed.fixes[0].id, "fix-1");
+        assert!(parsed.fixes[0].has_manifest);
+        assert!(parsed.fixes[0].has_fix);
+        assert_eq!(parsed.fixes[0].tags.len(), 1);
+        assert_eq!(parsed.fixes[0].tags[0].color.as_deref(), Some("#ff5500"));
+        assert_eq!(
+            parsed.fixes[0].fix_filename.as_deref(),
+            Some("2358720_fix.zip")
+        );
+        assert!(!parsed.fixes[1].has_manifest);
+        assert!(!parsed.fixes[1].has_fix);
+        assert!(parsed.fixes[1].tags.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_denuvo_fixes_from_handles_200_and_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("appid=1001") {
+                    let body = r#"{"appid":"1001","name":"Test Game","fixes":[{"id":"f1","title":"Fix 1","hasFix":true,"hasManifest":false}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    let body = r#"{"error":"not found"}"#;
+                    format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = LuaToolsClient::new();
+        let base = format!("http://{addr}");
+
+        let found = client
+            .fetch_denuvo_fixes_from(&base, 1001)
+            .await
+            .expect("200 should succeed")
+            .expect("200 should yield Some");
+        assert_eq!(found.fixes.len(), 1);
+        assert_eq!(found.fixes[0].id, "f1");
+
+        let missing = client
+            .fetch_denuvo_fixes_from(&base, 9999)
+            .await
+            .expect("404 should succeed with None");
+        assert!(missing.is_none());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn download_denuvo_slot_from_fetches_signed_url_without_auth_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let r2_saw_auth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let api_saw_auth = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r2_flag = Arc::clone(&r2_saw_auth);
+        let api_flag = Arc::clone(&api_saw_auth);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let has_auth = req.to_ascii_lowercase().contains("authorization:");
+                let resp = if req.starts_with("GET /api/denuvo/download") {
+                    api_flag.store(has_auth, std::sync::atomic::Ordering::SeqCst);
+                    let body = format!(r#"{{"url":"http://{addr}/r2/signed-fix.zip"}}"#);
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else if req.starts_with("GET /r2/signed-fix.zip") {
+                    r2_flag.store(has_auth, std::sync::atomic::Ordering::SeqCst);
+                    let body = b"PK\x03\x04dummy-fix";
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                    continue;
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = LuaToolsClient::new();
+        let base = format!("http://{addr}");
+
+        let invalid = client
+            .download_denuvo_slot_from(&base, "fix-1", "invalid", "tok-123")
+            .await;
+        assert!(invalid.is_err(), "unknown slot must be rejected");
+
+        let bytes = client
+            .download_denuvo_slot_from(&base, "fix-1", "fix", "tok-123")
+            .await
+            .expect("signed R2 download should succeed");
+        assert_eq!(bytes, b"PK\x03\x04dummy-fix");
+        assert!(
+            api_saw_auth.load(std::sync::atomic::Ordering::SeqCst),
+            "API endpoint must receive Bearer auth"
+        );
+        assert!(
+            !r2_saw_auth.load(std::sync::atomic::Ordering::SeqCst),
+            "Signed R2 URL must NOT receive Authorization header"
+        );
+
         server.abort();
     }
 }
