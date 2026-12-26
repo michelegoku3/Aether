@@ -349,6 +349,17 @@ void MrcCachePrecheckRejection() {
     const auto nf2 = noFallback.CompleteRejected(kGid4, 9999ull, t0 + 3s, false);
     CHECK(!nf2.circuitJustOpened);
     CHECK(nf2.circuitRemaining.count() == 0);
+
+    // Same invariant when fallback is unavailable during served-retry and duplicate-rejected MRC paths.
+    MrcCache noFallbackServed;
+    CHECK(noFallbackServed.EvaluateSend(kGid1, t0, false).decision == SendDecision::StartFetch);
+    CHECK(noFallbackServed.CompleteSuccess(kGid1, 1111ull, t0 + 10ms, false) == CompleteOutcome::Ready);
+    CHECK(noFallbackServed.TryServe(kGid1, t0 + 20ms) == 1111ull);
+    const auto nfServed1 = noFallbackServed.EvaluateSend(kGid1, t0 + 1s, false);
+    CHECK(!nfServed1.circuitJustOpened);
+    CHECK(nfServed1.consecutiveRejections == 0);
+    CHECK(noFallbackServed.CompleteSuccess(kGid1, 1111ull, t0 + 70s, false) == CompleteOutcome::RejectedDuplicate);
+    CHECK(noFallbackServed.EvaluateSend(kGid2, t0 + 71s, false).decision == SendDecision::StartFetch);
 }
 
 void MrcCacheRetryEscalation() {
