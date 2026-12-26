@@ -337,13 +337,14 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false, bo
     if (hasPkg0 && (pkgSeeded || didMutate))
         g_state.package0Published.store(true, std::memory_order_release);
     if (applied) {
-        AC_LOG_INFO(kModule, "License refresh (%s, applied=1%s, tid=%lu).", reason ? reason : "unknown",
-                    clearedPending ? ", cleared_pending=1" : "", static_cast<unsigned long>(GetCurrentThreadId()));
+        AC_LOG_INFO(kModule, "License refresh (%s, applied=1, mark_changed=%d%s, tid=%lu).",
+                    reason ? reason : "unknown", markChanged ? 1 : 0, clearedPending ? ", cleared_pending=1" : "",
+                    static_cast<unsigned long>(GetCurrentThreadId()));
     } else {
         AC_LOG_WARN(kModule,
-                    "License refresh deferred in Steam (%s, applied=0, attempt=%u/%u, tid=%lu): waiting for "
-                    "AppInfo/package cache before UI recheck.",
-                    reason ? reason : "unknown", attempt, kMaxRebuildAttempts,
+                    "License refresh deferred in Steam (%s, applied=0, mark_changed=%d, attempt=%u/%u, tid=%lu): "
+                    "waiting for AppInfo/package cache before UI recheck.",
+                    reason ? reason : "unknown", markChanged ? 1 : 0, attempt, kMaxRebuildAttempts,
                     static_cast<unsigned long>(GetCurrentThreadId()));
     }
     diag::Record("license_refresh", reason ? reason : "unknown");
@@ -427,8 +428,16 @@ void RemoveAppsFromPackage0OnSteamThread(const std::vector<AppId>& requestedRemo
     RemoveAllFromPackage0(pkg, pkg->appIdVec, candidates, removedApps);
     RemoveAllFromPackage0(pkg, pkg->depotIdVec, candidates, removedDepots);
     if (removedApps == 0 && removedDepots == 0) {
-        AC_LOG_DEBUG(kModule, "Package 0 prune for [%s]: already absent from appIdVec/depotIdVec (rebuild_pending=%d).",
-                     candidateList.c_str(), g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0);
+        std::uint32_t retryCount = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
+            retryCount = g_state.licenseQueue.refreshRetryCount;
+        }
+        AC_LOG_DEBUG(kModule,
+                     "Package 0 prune for [%s]: already absent from appIdVec/depotIdVec (rebuild_pending=%d, "
+                     "retry=%u/%u).",
+                     candidateList.c_str(), g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0,
+                     retryCount, kMaxRebuildAttempts);
         return;
     }
 
@@ -869,8 +878,9 @@ void TryDrainOnSteamThread() {
     RemoveAppsFromPackage0OnSteamThread(batch.removeApps, didMutate, needRefresh);
 
     bool refreshed = true;
+    bool markChanged = false;
     if (needRefresh) {
-        const bool markChanged = policy::ShouldMarkLicenseAsChanged(didMutate, batch.refresh, batch.retryPoll);
+        markChanged = policy::ShouldMarkLicenseAsChanged(didMutate, batch.refresh, batch.retryPoll);
         refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate, markChanged);
     }
 
@@ -930,10 +940,13 @@ void TryDrainOnSteamThread() {
 
     AC_LOG_DEBUG(kModule,
                  "Drained license work on steamclient main thread %lu (acquire=%d, hotreload=%d, ondemand=%zu, "
-                 "prune=%zu, refresh=%d, retire=%zu, update_checks=%zu).",
+                 "prune=%zu, refresh=%d, retry_poll=%d, mark_changed=%d, did_mutate=%d, rebuild_pending=%d, "
+                 "retire=%zu, update_checks=%zu).",
                  static_cast<unsigned long>(GetCurrentThreadId()), batch.acquirePackage0 ? 1 : 0,
                  batch.hotReload ? 1 : 0, batch.apps.size(), batch.removeApps.size(), needRefresh ? 1 : 0,
-                 batch.retireApps.size(), batch.updateCheckApps.size());
+                 batch.retryPoll ? 1 : 0, markChanged ? 1 : 0, didMutate ? 1 : 0,
+                 g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0, batch.retireApps.size(),
+                 batch.updateCheckApps.size());
 
     if (didMutate || needRefresh || publishAttempted || !batch.retireApps.empty() || !batch.updateCheckApps.empty())
         status::Write();

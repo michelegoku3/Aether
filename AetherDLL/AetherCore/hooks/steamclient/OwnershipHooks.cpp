@@ -496,11 +496,13 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
     // spoof through the sticky flag. A recorded family lender is Valve's and
     // never reaches this point (its decision is PassThrough).
     if (!spoofed && familyLender == 0) {
+        const bool completedUnmaskProbe = luadata::IsUnmaskPending(app);
         AC_LOG_INFO(kModule,
                     "CheckAppOwnership: app %u classified as spoofed -> queued package 0 (pkg=%u, exist=%u, free=%d, "
-                    "borrowed=%d, familyShared=%d).",
+                    "borrowed=%d, familyShared=%d, is_root=%d, pkg0_masked=%d, unmask_probed=%d).",
                     app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->borrowed ? 1 : 0,
-                    out->familyShared ? 1 : 0);
+                    out->familyShared ? 1 : 0, isLibraryRoot ? 1 : 0, facts.package0Masked ? 1 : 0,
+                    completedUnmaskProbe ? 1 : 0);
         luadata::MarkSpoofed(app);
         LicenseManager::RequestAppInPackage0(app);
     }
