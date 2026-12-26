@@ -18,6 +18,7 @@
 #include "hooks/steamclient/LicenseHooks.h"
 #include "hooks/steamclient/OwnershipHooks.h"
 #include "hooks/steamui/AppOverviewHooks.h"
+#include "hooks/steamui/SteamUICloudHooks.h"
 #include "hooks/wire/PacketRouter.h"
 #include "inject/SteamclientAttach.h"
 #include "inject/SteamuiAttach.h"
@@ -206,6 +207,9 @@ void InstallSteamUiBatch() {
         AC_LOG_WARN_ONCE(kModule, "SteamUI app-overview hook unresolved; the batch stays retryable.");
         return;
     }
+    // Bulk cloud-status gates are optional: an older steamui pattern table
+    // without these entries still installs the overview and recheck hooks.
+    hooks::steamui::InstallCloudHooks();
     if (g_state.hookManager.InstallAll()) {
         s_uiBatchInstalled.store(true, std::memory_order_release);
         AC_LOG_INFO(kModule, "SteamUI hooks enabled.");
