@@ -320,6 +320,8 @@ fn main() {
             commands::library::apply_specific_version_edits,
             commands::steam::restart_steam,
             commands::steam::repair_appinfo_cache,
+            commands::steam::reset_game_update_state,
+            commands::steam::clear_game_download_staging,
             commands::steam::start_steam,
             commands::steam::is_dll_installed,
             commands::steam::is_steam_blocked,

@@ -3741,6 +3741,11 @@ body {
   flex-shrink: 0;
 }
 
+.repair-option__title {
+  flex: 0 0 168px;
+  flex-shrink: 0;
+}
+
 .online-choice-option__badge-col {
   flex: 0 0 62px;
   flex-shrink: 0;

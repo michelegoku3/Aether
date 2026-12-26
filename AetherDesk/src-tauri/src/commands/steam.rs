@@ -6,9 +6,262 @@ use crate::updater::dll::DllInstaller;
 use crate::util::dialog::file_path_to_string;
 use crate::util::validation::validate_steam_path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tauri_plugin_dialog::DialogExt;
+
+static OFFLINE_REPAIR_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+struct OfflineRepairGuard;
+
+impl OfflineRepairGuard {
+    fn acquire() -> Result<Self, String> {
+        if OFFLINE_REPAIR_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(
+                "Another Steam repair is already in progress. Wait for it to finish.".to_string(),
+            );
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for OfflineRepairGuard {
+    fn drop(&mut self) {
+        OFFLINE_REPAIR_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameUpdateStateRepairReport {
+    pub app_id: u32,
+    pub files_updated: usize,
+    pub steam_restarted: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDownloadStagingRepairReport {
+    pub app_id: u32,
+    pub dirs_removed: usize,
+    pub files_removed: usize,
+    pub steam_restarted: bool,
+    pub message: String,
+}
+
+/// Runs a filesystem repair that requires Steam to be quiescent: verifies no
+/// updater/concurrent repair is active, runs `preflight` before closing Steam,
+/// shuts Steam down cleanly, executes `repair_fn` on disk, and relaunches Steam
+/// if it was running.
+async fn run_offline_steam_repair<T, P, F>(
+    app: tauri::AppHandle,
+    action_name: &'static str,
+    preflight: P,
+    repair_fn: F,
+) -> Result<(T, bool), String>
+where
+    T: Send + 'static,
+    P: FnOnce(&str) -> Result<(), String> + Send + 'static,
+    F: FnOnce(&str) -> Result<T, String> + Send + 'static,
+{
+    ensure_no_active_update(action_name)?;
+    let steam_path = command_steam_path(&app)?;
+    let steam_dir = PathBuf::from(&steam_path);
+
+    tokio::task::spawn_blocking(move || {
+        use crate::core::steam_process::ShutdownOutcome;
+
+        let _guard = OfflineRepairGuard::acquire()?;
+        preflight(&steam_path)?;
+
+        crate::desk_log_info!(
+            "repair",
+            "{}: shutting down Steam before applying offline repair",
+            action_name
+        );
+        let outcome = crate::core::steam_process::shutdown_steam_for_restart(&steam_dir);
+        let was_running = outcome != ShutdownOutcome::NotRunning;
+        if was_running {
+            crate::core::steam_monitor::mark(false);
+        }
+        if !outcome.may_spawn() {
+            crate::desk_log_error!(
+                "repair",
+                "{}: Steam family still present after shutdown budget; aborting without modifying files",
+                action_name
+            );
+            if !crate::core::elevation::is_elevated() {
+                return Err(
+                    "Steam did not close in time. Close Steam manually, or restart AetherDesk as Administrator if Steam is running elevated."
+                        .to_string(),
+                );
+            }
+            return Err("Steam did not close in time. Close Steam and try again.".to_string());
+        }
+
+        let repair_result = repair_fn(&steam_path);
+
+        let mut steam_restarted = false;
+        if was_running {
+            match crate::core::steam_process::spawn_steam(&steam_dir) {
+                Ok(exe) => {
+                    crate::core::steam_monitor::mark(true);
+                    steam_restarted = true;
+                    crate::desk_log_info!(
+                        "repair",
+                        "{}: relaunched Steam ({})",
+                        action_name,
+                        exe.display()
+                    );
+                }
+                Err(e) => {
+                    crate::desk_log_warn!(
+                        "repair",
+                        "{}: failed to relaunch Steam after repair: {}",
+                        action_name,
+                        e
+                    );
+                }
+            }
+        } else {
+            crate::desk_log_info!(
+                "repair",
+                "{}: Steam was not running; leaving it closed after repair",
+                action_name
+            );
+        }
+
+        repair_result.map(|value| (value, steam_restarted))
+    })
+    .await
+    .map_err(|e| format!("{action_name} task failed: {e}"))?
+}
+
+/// Resets a game's `appmanifest_<appId>.acf` update state (`StateFlags = 6`,
+/// `TargetBuildID = 0`) while Steam is closed so Steam re-evaluates the app as
+/// update-required instead of staying stuck on PLAY.
+#[tauri::command]
+pub async fn reset_game_update_state(
+    app: tauri::AppHandle,
+    app_id: u32,
+) -> Result<GameUpdateStateRepairReport, String> {
+    use crate::steam::acf::SteamAcfEditor;
+
+    let (resets, steam_restarted) = run_offline_steam_repair(
+        app,
+        "reset_game_update_state",
+        move |steam_path| {
+            let paths = SteamAcfEditor::find_app_acf_paths(steam_path, app_id);
+            if paths.is_empty() {
+                return Err(format!(
+                    "App {app_id} is not installed in Steam (no appmanifest_{app_id}.acf found)."
+                ));
+            }
+            Ok(())
+        },
+        move |steam_path| {
+            let paths = SteamAcfEditor::find_app_acf_paths(steam_path, app_id);
+            if paths.is_empty() {
+                return Err(format!(
+                    "App {app_id} manifest disappeared after Steam closed."
+                ));
+            }
+            let mut results = Vec::new();
+            for acf_path in paths {
+                let library = acf_path
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .ok_or_else(|| format!("Invalid appmanifest path: {}", acf_path.display()))?;
+                let reset = SteamAcfEditor::for_app(library, app_id)
+                    .reset_stuck_update_state(app_id)?;
+                crate::desk_log_info!(
+                    "repair",
+                    "reset_game_update_state: app={} path='{}' StateFlags {:?}->6 TargetBuildID {:?}->0 changed={}",
+                    app_id,
+                    reset.acf_path.display(),
+                    reset.previous_state_flags,
+                    reset.previous_target_build_id,
+                    reset.changed
+                );
+                results.push(reset);
+            }
+            Ok(results)
+        },
+    )
+    .await?;
+
+    let files_updated = resets.iter().filter(|r| r.changed).count();
+    let suffix = if steam_restarted {
+        " Steam is restarting."
+    } else {
+        " Start Steam to see the update."
+    };
+    let message = if files_updated > 0 {
+        format!("Reset Steam update state for app {app_id}.{suffix}")
+    } else {
+        format!("Steam update state for app {app_id} was already flagged for update.{suffix}")
+    };
+
+    Ok(GameUpdateStateRepairReport {
+        app_id,
+        files_updated,
+        steam_restarted,
+        message,
+    })
+}
+
+/// Removes stale Steam download/staging folders and patch files for `app_id`
+/// across all Steam libraries while Steam is closed.
+#[tauri::command]
+pub async fn clear_game_download_staging(
+    app: tauri::AppHandle,
+    app_id: u32,
+) -> Result<GameDownloadStagingRepairReport, String> {
+    let (stats, steam_restarted) = run_offline_steam_repair(
+        app,
+        "clear_game_download_staging",
+        move |_| Ok(()),
+        move |steam_path| {
+            let stats = crate::steam::acf::clear_download_staging_for_app(steam_path, app_id)?;
+            crate::desk_log_info!(
+                "repair",
+                "clear_game_download_staging: app={} dirs_removed={} files_removed={}",
+                app_id,
+                stats.dirs_removed,
+                stats.files_removed
+            );
+            Ok(stats)
+        },
+    )
+    .await?;
+
+    let suffix = if steam_restarted {
+        " Steam is restarting."
+    } else {
+        ""
+    };
+    let message = if stats.dirs_removed == 0 && stats.files_removed == 0 {
+        format!("No stuck download staging files were found for app {app_id}.{suffix}")
+    } else {
+        format!(
+            "Cleared {} staging folder(s) and {} patch file(s) for app {app_id}.{suffix}",
+            stats.dirs_removed, stats.files_removed
+        )
+    };
+
+    Ok(GameDownloadStagingRepairReport {
+        app_id,
+        dirs_removed: stats.dirs_removed,
+        files_removed: stats.files_removed,
+        steam_restarted,
+        message,
+    })
+}
 
 /// Returns `Err` when a Steam client sync, AetherDesk update, or AetherDLL
 /// operation is currently running so concurrent commands cannot corrupt files.

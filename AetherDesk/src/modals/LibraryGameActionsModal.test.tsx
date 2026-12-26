@@ -389,14 +389,14 @@ describe('Achievements manager entrypoint', () => {
   });
 });
 
-describe('Repair manifests flow', () => {
-  const repairButton = () => screen.getByRole('button', { name: 'Repair manifests' });
+describe('Repair popup flow', () => {
+  const wrenchButton = () => screen.getByRole('button', { name: 'Repair game' });
 
   beforeEach(() => {
     queryGameStateMock.mockResolvedValue(false);
   });
 
-  it('reports local backup restores instead of saying nothing was repaired', async () => {
+  it('opens the repair popup and reports local backup restores on Repair Manifests', async () => {
     mockInvokeCommands({
       sync_hubcap_game_manifest: {
         appId: 100,
@@ -412,7 +412,8 @@ describe('Repair manifests flow', () => {
     const onStatus = renderModal(game(100), [game(100)]);
     const user = userEvent.setup();
 
-    await user.click(repairButton());
+    await user.click(wrenchButton());
+    await user.click(screen.getByRole('button', { name: /Repair Manifests/i }));
 
     await waitFor(() =>
       expect(onStatus).toHaveBeenCalledWith(
@@ -438,11 +439,74 @@ describe('Repair manifests flow', () => {
     const onStatus = renderModal(game(100), [game(100)]);
     const user = userEvent.setup();
 
-    await user.click(repairButton());
+    await user.click(wrenchButton());
+    await user.click(screen.getByRole('button', { name: /Repair Manifests/i }));
 
     await waitFor(() =>
       expect(onStatus).toHaveBeenCalledWith(
         'All 2 pinned manifest(s) are already in depotcache; nothing to repair.',
+        'success'
+      )
+    );
+  });
+
+  it('disables Fix Stuck Update when the game is not installed in Steam', async () => {
+    renderModal(game(100), [game(100)]);
+    const user = userEvent.setup();
+
+    await user.click(wrenchButton());
+
+    expect(screen.getByRole('button', { name: /Fix Stuck Update/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Clear Download Staging/i })).toBeEnabled();
+  });
+
+  it('confirms before restarting Steam for Fix Stuck Update and invokes reset_game_update_state', async () => {
+    mockInvokeCommands({
+      reset_game_update_state: {
+        appId: 100,
+        filesUpdated: 1,
+        steamRestarted: true,
+        message: 'Reset Steam update state for app 100. Steam is restarting.',
+      },
+    });
+    const onStatus = renderModal(game(100, { installed: true }), [game(100, { installed: true })]);
+    const user = userEvent.setup();
+
+    await user.click(wrenchButton());
+    await user.click(screen.getByRole('button', { name: /Fix Stuck Update/i }));
+
+    expect(invokeMock).not.toHaveBeenCalledWith('reset_game_update_state', expect.anything());
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('reset_game_update_state', { appId: 100 }));
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith('Reset Steam update state for app 100. Steam is restarting.', 'success')
+    );
+  });
+
+  it('confirms before restarting Steam for Clear Download Staging and invokes clear_game_download_staging', async () => {
+    mockInvokeCommands({
+      clear_game_download_staging: {
+        appId: 100,
+        dirsRemoved: 2,
+        filesRemoved: 1,
+        steamRestarted: true,
+        message: 'Cleared 2 staging folder(s) and 1 patch file(s) for app 100. Steam is restarting.',
+      },
+    });
+    const onStatus = renderModal(game(100, { installed: true }), [game(100, { installed: true })]);
+    const user = userEvent.setup();
+
+    await user.click(wrenchButton());
+    await user.click(screen.getByRole('button', { name: /Clear Download Staging/i }));
+
+    expect(invokeMock).not.toHaveBeenCalledWith('clear_game_download_staging', expect.anything());
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('clear_game_download_staging', { appId: 100 }));
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'Cleared 2 staging folder(s) and 1 patch file(s) for app 100. Steam is restarting.',
         'success'
       )
     );

@@ -7,6 +7,7 @@ import { useModalDismiss } from '../hooks/useModalDismiss';
 import { AchievementsModal } from './AchievementsModal';
 import { OnlinePanel, type OnlineStatus } from './OnlinePanel';
 import { OnlineChoiceModal, type AppPresenceMode } from './OnlineChoiceModal';
+import { GameRepairModal } from './GameRepairModal';
 import { CleanupModal } from './CleanupModal';
 import { ExternalToolInstallModal } from './ExternalToolInstallModal';
 import { resolveEffectivePresenceMode } from './onlineChoiceState';
@@ -126,6 +127,23 @@ interface GameBundleExportReport {
   generationError?: string | null;
 }
 
+interface GameUpdateStateRepairReport {
+  appId: number;
+  filesUpdated: number;
+  steamRestarted: boolean;
+  message: string;
+}
+
+interface GameDownloadStagingRepairReport {
+  appId: number;
+  dirsRemoved: number;
+  filesRemoved: number;
+  steamRestarted: boolean;
+  message: string;
+}
+
+type OfflineRepairAction = 'reset-update' | 'clear-staging';
+
 /**
  * One-liner for the bundle export, with its severity.
  *
@@ -211,6 +229,8 @@ export const LibraryGameActionsModal = ({
   const [updatesEnabled, setUpdatesEnabled] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [showAchievements, setShowAchievements] = useState(false);
+  const [showRepairModal, setShowRepairModal] = useState(false);
+  const [pendingOfflineRepair, setPendingOfflineRepair] = useState<OfflineRepairAction | null>(null);
   const [showOnlineChoice, setShowOnlineChoice] = useState(false);
   const [showOnlinePanel, setShowOnlinePanel] = useState(false);
   const [onlineBusy, setOnlineBusy] = useState(false);
@@ -238,6 +258,8 @@ export const LibraryGameActionsModal = ({
     showOnlineChoice ||
     showOnlinePanel ||
     showAchievements ||
+    showRepairModal ||
+    pendingOfflineRepair !== null ||
     cleanConfirm !== null ||
     cleanWarning !== null ||
     showRemoveConfirm ||
@@ -285,6 +307,7 @@ export const LibraryGameActionsModal = ({
   };
 
   const handleRepairManifests = async () => {
+    setShowRepairModal(false);
     setIsBusy(true);
     try {
       // Local-first on the backend: backup/config hits are restored into
@@ -297,6 +320,33 @@ export const LibraryGameActionsModal = ({
       onStatus(summary.text, summary.type);
     } catch (err: unknown) {
       onStatus(`Failed to repair manifests: ${toErrorMessage(err)}`, 'error');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const performOfflineRepair = async (action: OfflineRepairAction) => {
+    setPendingOfflineRepair(null);
+    setShowRepairModal(false);
+    setIsBusy(true);
+    try {
+      if (action === 'reset-update') {
+        const report = await invoke<GameUpdateStateRepairReport>('reset_game_update_state', {
+          appId: Number(game.appId),
+        });
+        invalidateGameState(Number(game.appId));
+        onStatus(report.message, 'success');
+      } else {
+        const report = await invoke<GameDownloadStagingRepairReport>('clear_game_download_staging', {
+          appId: Number(game.appId),
+        });
+        invalidateGameState(Number(game.appId));
+        onStatus(report.message, 'success');
+      }
+      onRefresh();
+    } catch (err: unknown) {
+      const label = action === 'reset-update' ? 'reset update state' : 'clear download staging';
+      onStatus(`Failed to ${label}: ${toErrorMessage(err)}`, 'error');
     } finally {
       setIsBusy(false);
     }
@@ -591,14 +641,14 @@ export const LibraryGameActionsModal = ({
               </span>
               <span
                 className="game-action-icon-wrap"
-                title="Restore from backup or regenerate via Hubcap every manifest referenced by this game's Lua"
+                title="Repair manifests, stuck updates, or download staging for this game"
               >
                 <button
                   className="game-action-btn game-action-icon-btn"
-                  onClick={handleRepairManifests}
+                  onClick={() => setShowRepairModal(true)}
                   disabled={disabled}
-                  aria-label="Repair manifests"
-                  title="Repair manifests"
+                  aria-label="Repair game"
+                  title="Repair game"
                 >
                   <WrenchIcon size={18} />
                 </button>
@@ -637,6 +687,34 @@ export const LibraryGameActionsModal = ({
         />
       )}
       {showOnlinePanel && <OnlinePanel game={game} onClose={handleCloseUco2Panel} />}
+      {showRepairModal && (
+        <GameRepairModal
+          game={game}
+          installed={liveInstalled}
+          installing={liveInstalling}
+          busy={disabled || pendingOfflineRepair !== null}
+          onRepairManifests={() => void handleRepairManifests()}
+          onFixStuckUpdate={() => setPendingOfflineRepair('reset-update')}
+          onClearDownloadStaging={() => setPendingOfflineRepair('clear-staging')}
+          onClose={() => setShowRepairModal(false)}
+        />
+      )}
+      {pendingOfflineRepair && (
+        <CleanupModal
+          mode="confirm"
+          title={
+            pendingOfflineRepair === 'reset-update' ? 'Reset stuck update state?' : 'Clear download staging files?'
+          }
+          text={
+            pendingOfflineRepair === 'reset-update'
+              ? `Steam will be closed, ${game.name}'s appmanifest update flags (TargetBuildID and StateFlags) will be reset, and Steam will restart so the UPDATE button appears.`
+              : `Steam will be closed, leftover downloading/temp staging files for ${game.name} will be removed (installed game files stay untouched), and Steam will restart.`
+          }
+          busy={isBusy}
+          onConfirm={() => void performOfflineRepair(pendingOfflineRepair)}
+          onClose={() => setPendingOfflineRepair(null)}
+        />
+      )}
       {showAchievements && (
         <AchievementsModal
           appId={game.id}

@@ -857,6 +857,8 @@ fn documented_command_contracts_have_the_expected_keys() {
         ("set_lua_game_updates_enabled", &["appId", "enabled"]),
         ("remove_lua_game_from_library", &["appId"]),
         ("apply_specific_version_edits", &["appId", "edits"]),
+        ("reset_game_update_state", &["appId"]),
+        ("clear_game_download_staging", &["appId"]),
         ("trigger_hubcap_download", &["appId", "apiKey"]),
         ("trigger_depotbox_download", &["appId", "apiKey"]),
         ("prepare_specific_version_download", &["appId", "apiKey"]),
