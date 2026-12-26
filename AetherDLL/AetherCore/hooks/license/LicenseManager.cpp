@@ -327,7 +327,7 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false, bo
     std::uint32_t attempt = 0;
     {
         std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
-        g_state.licenseQueue.NoteRefreshResult(applied, nowMs, clearedPending);
+        g_state.licenseQueue.NoteRefreshResult(applied, nowMs, clearedPending, /*resetRetryBudget=*/markChanged);
         attempt = g_state.licenseQueue.refreshRetryCount;
         g_state.licenseRebuildPending.store(g_state.licenseQueue.rebuildPending, std::memory_order_release);
         g_state.nextLicenseRetryMs.store(applied ? 0 : (nowMs + kRebuildRetryIntervalMs), std::memory_order_release);

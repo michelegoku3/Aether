@@ -177,16 +177,14 @@ void UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied() {
     CHECK_EQ(q.refreshRetryCount, 0u);
     CHECK(!q.NoteExternalUpdatesApplied());
 
-    // New mutations reset retry budget so fresh hot-reloads always retry.
-    q.NoteRefreshResult(false, 10000, cleared);
-    q.NoteRefreshResult(false, 12000, cleared);
+    // A real dirtying refresh resets the retry budget to 1 on failure; a
+    // subsequent applied=true clears rebuildPending and reports cleared=true.
+    q.NoteRefreshResult(false, 10000, cleared, /*resetRetryBudget=*/true);
+    q.NoteRefreshResult(false, 12000, cleared, /*resetRetryBudget=*/false);
     CHECK_EQ(q.refreshRetryCount, 2u);
-    q.RequestHotReload();
-    CHECK_EQ(q.refreshRetryCount, 0u);
-    (void)q.TakeBatch();
-    q.NoteRefreshResult(true, 13000, cleared);
-    // Note: since rebuildPending was still true before reload applied,
-    // applied=true reports cleared=true.
+    q.NoteRefreshResult(false, 13000, cleared, /*resetRetryBudget=*/true);
+    CHECK_EQ(q.refreshRetryCount, 1u);
+    q.NoteRefreshResult(true, 14000, cleared, /*resetRetryBudget=*/false);
     CHECK(cleared);
     CHECK(!q.rebuildPending);
 }
@@ -328,6 +326,40 @@ void PendingRetryPollsWithoutReMarkingLicense() {
     CHECK(ShouldMarkLicenseAsChanged(false, coalesced.refresh, coalesced.retryPoll));
 }
 
+void NoOpQueueRequestsPreserveRetryBudget() {
+    LicenseDispatchQueue q;
+    bool cleared = false;
+
+    // Initial dirtying refresh defers (attempt 1/3), then poll retry fails (2/3).
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/1000, cleared, /*resetRetryBudget=*/true);
+    CHECK_EQ(q.refreshRetryCount, 1u);
+    CHECK(q.MaybeQueuePendingRetry(3000, 2000, 3));
+    (void)q.TakeBatch();
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/3000, cleared, /*resetRetryBudget=*/false);
+    CHECK_EQ(q.refreshRetryCount, 2u);
+
+    // Repeated enqueue of already-pruned / already-present / pin-only requests
+    // must NOT reset refreshRetryCount before BMainLoop knows whether Package 0
+    // actually mutated.
+    q.RequestRemoveApp(2399830);
+    CHECK_EQ(q.refreshRetryCount, 2u);
+    q.RequestApp(2399830);
+    CHECK_EQ(q.refreshRetryCount, 2u);
+    q.RequestHotReload();
+    CHECK_EQ(q.refreshRetryCount, 2u);
+    (void)q.TakeBatch();
+
+    // Third poll exhausts the 3-attempt budget cleanly instead of looping 1/3.
+    CHECK(q.MaybeQueuePendingRetry(5000, 2000, 3));
+    (void)q.TakeBatch();
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/5000, cleared, /*resetRetryBudget=*/false);
+    CHECK_EQ(q.refreshRetryCount, 3u);
+    CHECK(!q.MaybeQueuePendingRetry(7000, 2000, 3));
+    CHECK(q.NoteRetryBudgetExhausted(3));
+    CHECK(!q.rebuildPending);
+    CHECK_EQ(q.refreshRetryCount, 0u);
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -342,4 +374,5 @@ void LicenseDispatchTest() {
     DefersUpdateChecksWhileRebuildPendingUntilResolved();
     RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks();
     PendingRetryPollsWithoutReMarkingLicense();
+    NoOpQueueRequestsPreserveRetryBudget();
 }

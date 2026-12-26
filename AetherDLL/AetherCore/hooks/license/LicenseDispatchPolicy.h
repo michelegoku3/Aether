@@ -125,30 +125,27 @@ struct LicenseDispatchQueue {
     std::uint32_t refreshRetryCount = 0;
 
     void RequestAcquirePackage0() noexcept { acquirePackage0 = true; }
-    void RequestHotReload() noexcept {
-        hotReload = true;
-        refreshRetryCount = 0;
-    }
+    void RequestHotReload() noexcept { hotReload = true; }
     void RequestRefresh() noexcept { refresh = true; }
 
     void RequestApp(steam::AppId appId) {
         RemoveId(removeApps, appId);
         AppendUnique(apps, appId);
-        if (appId != 0)
-            refreshRetryCount = 0;
     }
     void RequestRemoveApp(steam::AppId appId) {
         RemoveId(apps, appId);
         AppendUnique(removeApps, appId);
-        if (appId != 0)
-            refreshRetryCount = 0;
     }
     void RequestRetireApp(steam::AppId appId) { AppendUnique(retireApps, appId); }
     void RequestUpdateCheck(steam::AppId appId) { AppendUnique(updateCheckApps, appId); }
 
     // Records whether ProcessPendingLicenseUpdates rebuilt Steam's license
     // cache (`applied`) or returned 0 while PICS/package state was still loading.
-    void NoteRefreshResult(bool applied, std::uint64_t nowMs, bool& outClearedPending) noexcept {
+    // `resetRetryBudget` starts a fresh retry budget (attempt 1) only when this
+    // refresh actually dirtied package 0; poll-only retries advance the counter
+    // so no-op queue requests cannot extend retries indefinitely.
+    void NoteRefreshResult(bool applied, std::uint64_t nowMs, bool& outClearedPending,
+                           bool resetRetryBudget = false) noexcept {
         if (applied) {
             outClearedPending = rebuildPending;
             rebuildPending = false;
@@ -159,7 +156,7 @@ struct LicenseDispatchQueue {
         outClearedPending = false;
         rebuildPending = true;
         lastRefreshMs = nowMs;
-        ++refreshRetryCount;
+        refreshRetryCount = resetRetryBudget ? 1u : (refreshRetryCount + 1u);
     }
 
     // Clears pending rebuild tracking when Steam's own run-frame call later
