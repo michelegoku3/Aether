@@ -2,11 +2,14 @@
 
 export type EngineKind = 'unity' | 'unreal' | 'generic';
 export type ArchKind = 'x64' | 'x86';
-export type PhotonFlavorKind = 'none' | 'realtime' | 'fusion';
+export type PhotonFlavorKind = 'none' | 'realtime' | 'fusion' | 'bolt';
 export type OnlineStateKind = 'not_configured' | 'enabled' | 'broken';
 
 export interface OnlineBackendReport {
   photon: PhotonFlavorKind;
+  photonRealtime?: boolean;
+  photonFusion?: boolean;
+  photonBolt?: boolean;
   photonVoice: boolean;
   eos: boolean;
   playfab: boolean;
@@ -26,6 +29,7 @@ export interface OnlineDetectionReport {
   unityDataDir: string | null;
   steamApiDir: string | null;
   steamApiPaths?: string[];
+  x86SteamApiPaths?: string[];
   iniDir: string;
   overlayProxyName?: string | null;
   backends: OnlineBackendReport;
@@ -51,6 +55,7 @@ export interface OnlineRecord {
   iniPath: string;
   steamApiPath: string;
   steamApiPaths?: string[];
+  x86SteamApiPaths?: string[];
   arch: ArchKind;
   backendsDeployed: string[];
   backupDir: string;
@@ -93,6 +98,7 @@ export interface OnlineEnableRequest {
   getStubbedLol: boolean;
   inventoryAutoGrant: boolean;
   realAppIdEnv: boolean;
+  realFriendGame: boolean;
   localSaves: boolean;
   client: string;
   unlockAllDlc: boolean;
@@ -146,11 +152,12 @@ export const emptyRequest = (ogAppId: number): OnlineEnableRequest => ({
   emulateTicket: false,
   warnOverlayDisabled: false,
   sdr: false,
-  loadOverlay: true,
+  loadOverlay: false,
   logOverlay: false,
   getStubbedLol: false,
   inventoryAutoGrant: false,
   realAppIdEnv: false,
+  realFriendGame: false,
   localSaves: true,
   client: '',
   unlockAllDlc: true,
@@ -195,6 +202,17 @@ export const emptyRequest = (ogAppId: number): OnlineEnableRequest => ({
   deployOverlayProxy: true,
 });
 
+/** Enforces the UCO2 flags managed by Aether (mirrors Rust `with_aether_managed_locks`). */
+export const applyAetherManagedLocks = (request: OnlineEnableRequest): OnlineEnableRequest => ({
+  ...request,
+  localSaves: true,
+  forceOwnership: true,
+  requireSteam: true,
+  loadOverlay: false,
+  getStubbedLol: false,
+  sdr: false,
+});
+
 export const engineLabel = (engine: EngineKind): string => {
   switch (engine) {
     case 'unity':
@@ -210,6 +228,8 @@ const photonFlavorLabel = (flavor: PhotonFlavorKind): string => {
   switch (flavor) {
     case 'fusion':
       return 'Fusion';
+    case 'bolt':
+      return 'Bolt';
     default:
       return 'Realtime';
   }

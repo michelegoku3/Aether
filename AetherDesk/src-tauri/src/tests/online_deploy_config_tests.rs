@@ -111,7 +111,7 @@ PassthroughTicket=false\r\n\
 EmulateTicket=false\r\n\
 WarnOverlayDisabled=false\r\n\
 SDR=false\r\n\
-LoadOverlay=true\r\n\
+LoadOverlay=false\r\n\
 LogOverlay=false\r\n\
 GetStubbedLol=false\r\n\
 InventoryAutoGrant=false\r\n\
@@ -1259,4 +1259,50 @@ fn deploy_replaces_extra_x86_steam_api_in_x64_game_and_disable_restores_it() {
         .expect("disable must succeed");
     assert_eq!(fs::read(&x64_path).unwrap(), b"orig-x64");
     assert_eq!(fs::read(&x86_path).unwrap(), b"orig-x86");
+}
+
+#[test]
+fn deploy_enforces_aether_managed_flags_over_caller_overrides() {
+    let game = tempfile::tempdir().unwrap();
+    write(game.path(), "MyGame.exe", b"MZ");
+    write(game.path(), "MyGame_Data/Managed/Assembly-CSharp.dll", b"a");
+    write(
+        game.path(),
+        "MyGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"orig-x64",
+    );
+
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_fixture(bundle_dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let backup_root = data.path().join("backup");
+    let state_path = data.path().join("state/uc_online2.json");
+
+    let mut req = base_request();
+    // Tamper with every Aether-managed flag.
+    req.local_saves = false;
+    req.force_ownership = false;
+    req.require_steam = false;
+    req.load_overlay = true;
+    req.get_stubbed_lol = true;
+    req.sdr = true;
+
+    OnlineEngine::enable(
+        1144200,
+        game.path(),
+        &bundle,
+        &req,
+        &backup_root,
+        &state_path,
+    )
+    .expect("enable must succeed");
+
+    let ini = fs::read_to_string(game.path().join("union-crax.ini")).unwrap();
+    assert!(ini.contains("LocalSaves=true\r\n"), "ini:\n{ini}");
+    assert!(ini.contains("ForceOwnership=true\r\n"), "ini:\n{ini}");
+    assert!(ini.contains("LoadOverlay=false\r\n"), "ini:\n{ini}");
+    assert!(ini.contains("GetStubbedLol=false\r\n"), "ini:\n{ini}");
+    assert!(ini.contains("SDR=false\r\n"), "ini:\n{ini}");
+    assert!(!ini.contains("SdrSafe=true"), "ini:\n{ini}");
+    assert!(!ini.contains("RequireSteam=false"), "ini:\n{ini}");
 }

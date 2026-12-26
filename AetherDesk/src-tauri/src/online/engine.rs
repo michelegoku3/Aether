@@ -252,8 +252,8 @@ fn build_notices(
     }
     if detection.steamstub_detected && !detection.steamless_applied {
         notices.push(
-            "SteamStub detected on the executable: enable GetStubbedLol (runtime hook) \
-             if Steamless cannot unpack it."
+            "SteamStub detected on the executable: unpack it with Aether's Steamless tool \
+             (GetStubbedLol is disabled under Aether to avoid runtime conflicts)."
                 .to_string(),
         );
     }

@@ -82,7 +82,18 @@ pub fn deploy(
 ) -> Result<OnlineRecord, String> {
     let backup_dir = backup_dir_for(backup_root, app_id);
 
-    // ---- Phase 0: pre-flight ----
+    // ---- Phase 0: pre-flight & Aether-managed policy ----
+    let (normalized_request, overridden_flags) = request.with_aether_managed_locks();
+    if !overridden_flags.is_empty() {
+        crate::desk_log_info!(
+            "online",
+            "sm=uco2_policy app={} overridden={:?}",
+            app_id,
+            overridden_flags
+        );
+    }
+    let request = &normalized_request;
+
     if request.deploy_photon
         && detection.backends.has_photon_bolt()
         && !request.photon.keep_game_app

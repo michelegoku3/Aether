@@ -34,6 +34,8 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
     value: OnlineEnableRequest['coherence'][K]
   ) => setRequest((prev) => ({ ...prev, coherence: { ...prev.coherence, [key]: value } }));
 
+  const hasBolt = plan.detection.backends.photon === 'bolt' || !!plan.detection.backends.photonBolt;
+
   const checkboxRow = (checked: boolean, disabled: boolean, onChange: (v: boolean) => void, description: string) => (
     <div className="op-checkbox-row">
       <span className="op-checkbox-desc">{description}</span>
@@ -45,6 +47,19 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           onChange={(e) => onChange(e.target.checked)}
           disabled={disabled}
         />
+        <span className="crack-checkbox-box"></span>
+      </label>
+    </div>
+  );
+
+  const lockedCheckboxRow = (checked: boolean, description: string, badge: string, reason: string) => (
+    <div className="op-checkbox-row op-checkbox-row--locked" title={reason}>
+      <span className="op-checkbox-desc">
+        {description}
+        <span className="op-lock-badge">{badge}</span>
+      </span>
+      <label className="crack-checkbox-label op-checkbox-label">
+        <input type="checkbox" className="crack-checkbox-input" checked={checked} onChange={() => {}} disabled />
         <span className="crack-checkbox-box"></span>
       </label>
     </div>
@@ -113,13 +128,21 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           {checkboxRow(request.deployPhoton, enabled, (v) => set('deployPhoton', v), 'Deploy Photon plugin')}
           {request.deployPhoton && (
             <div className="op-sub">
-              {checkboxRow(
-                request.photon.keepGameApp,
-                enabled,
-                (v) => setPhoton('keepGameApp', v),
-                'Keep game Photon app (anonymous auth, no GUIDs needed)'
-              )}
+              {hasBolt
+                ? lockedCheckboxRow(
+                    true,
+                    'Keep game Photon app (anonymous auth, no GUIDs needed)',
+                    'Required for Bolt',
+                    'Photon Bolt does not support AppId replacement; KeepGameApp is required.'
+                  )
+                : checkboxRow(
+                    request.photon.keepGameApp,
+                    enabled,
+                    (v) => setPhoton('keepGameApp', v),
+                    'Keep game Photon app (anonymous auth, no GUIDs needed)'
+                  )}
               {!request.photon.keepGameApp &&
+                !hasBolt &&
                 (plan.detection.backends.photon === 'fusion' ? (
                   <div className="op-row">
                     <span className="op-label">Fusion App GUID</span>
@@ -312,17 +335,17 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
       <div className="op-box">
         <div className="op-section-title">Settings</div>
         {checkboxRow(request.verboseLog, enabled, (v) => set('verboseLog', v), 'Verbose UCO2 logs')}
-        {checkboxRow(
-          request.localSaves,
-          enabled,
-          (v) => set('localSaves', v),
-          'Isolate cloud saves locally (LocalSaves)'
+        {lockedCheckboxRow(
+          true,
+          'Isolate cloud saves locally (LocalSaves)',
+          'Managed by Aether',
+          'Always enabled under Aether to prevent Spacewar (480) Steam Cloud collisions across games.'
         )}
-        {checkboxRow(
-          request.forceOwnership,
-          enabled,
-          (v) => set('forceOwnership', v),
-          'Force game ownership (ForceOwnership)'
+        {lockedCheckboxRow(
+          true,
+          'Force game ownership (ForceOwnership)',
+          'Managed by Aether',
+          'Always enabled as an in-process ownership safety net on the spoofed Spacewar AppId.'
         )}
         {checkboxRow(
           request.passthroughTicket,
@@ -337,18 +360,18 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           (v) => set('warnOverlayDisabled', v),
           'Warn when Steam overlay is disabled'
         )}
-        {checkboxRow(
-          request.loadOverlay,
-          enabled,
-          (v) => set('loadOverlay', v),
-          'Load Steam overlay renderer (LoadOverlay)'
+        {lockedCheckboxRow(
+          false,
+          'Load Steam overlay renderer (LoadOverlay)',
+          'Managed by Aether',
+          'Disabled under Aether: Steam natively injects the overlay aligned to Spacewar (480).'
         )}
         {checkboxRow(request.logOverlay, enabled, (v) => set('logOverlay', v), 'Write steam_overlay.log (LogOverlay)')}
-        {checkboxRow(
-          request.getStubbedLol,
-          enabled,
-          (v) => set('getStubbedLol', v),
-          'SteamStub runtime hook (GetStubbedLol)'
+        {lockedCheckboxRow(
+          false,
+          'SteamStub runtime hook (GetStubbedLol)',
+          'Use Steamless',
+          'Disabled under Aether: unpack SteamStub offline with Aether Steamless to avoid runtime hook conflicts.'
         )}
         {checkboxRow(
           request.inventoryAutoGrant,
@@ -362,6 +385,12 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           (v) => set('realAppIdEnv', v),
           'Expose real AppId env var (RealAppIdEnv)'
         )}
+        {checkboxRow(
+          request.realFriendGame,
+          enabled,
+          (v) => set('realFriendGame', v),
+          'Report friends on spoof AppId as playing this game (RealFriendGame)'
+        )}
         {checkboxRow(request.unlockAllDlc, enabled, (v) => set('unlockAllDlc', v), 'Unlock all DLC')}
         <div className="op-row">
           <span className="op-label">Manual DLC</span>
@@ -373,7 +402,12 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
             placeholder="appid=name (optional)"
           />
         </div>
-        {checkboxRow(request.sdr, enabled, (v) => set('sdr', v), 'Steam Datagram Relay (deprecated)')}
+        {lockedCheckboxRow(
+          false,
+          'Steam Datagram Relay (deprecated)',
+          'Deprecated',
+          'SDR is being phased out in UCOnline2 v1.20.24+.'
+        )}
         {plan.detection.arch === 'x64' &&
           (plan.detection.overlayProxyName ??
             (plan.detection.engine === 'unity'
@@ -391,11 +425,11 @@ export const OnlineConfigSection: React.FC<OnlineConfigSectionProps> = ({ plan, 
           )}
         {plan.detection.arch === 'x64' &&
           request.deployOverlayProxy &&
-          checkboxRow(
-            request.requireSteam,
-            enabled,
-            (v) => set('requireSteam', v),
-            'Require Steam running at launch (RequireSteam)'
+          lockedCheckboxRow(
+            true,
+            'Require Steam running at launch (RequireSteam)',
+            'Managed by Aether',
+            'Always enabled under Aether because games are launched through Steam.'
           )}
       </div>
     </>

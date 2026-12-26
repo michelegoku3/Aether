@@ -271,8 +271,9 @@ pub struct OnlineEnableRequest {
     pub warn_overlay_disabled: bool,
     /// [Settings] SDR: Steam Datagram Relay context (deprecated in UCO2).
     pub sdr: bool,
-    /// [Settings] LoadOverlay. Default true (UCO2 loads GameOverlayRenderer).
-    #[serde(default = "default_true")]
+    /// [Settings] LoadOverlay. Default false under Aether (Steam injects its
+    /// own overlay aligned to 480 via AetherDLL).
+    #[serde(default)]
     pub load_overlay: bool,
     /// [Settings] LogOverlay: writes steam_overlay.log next to the exe.
     #[serde(default)]
@@ -335,7 +336,7 @@ impl Default for OnlineEnableRequest {
             emulate_ticket: false,
             warn_overlay_disabled: false,
             sdr: false,
-            load_overlay: true,
+            load_overlay: false,
             log_overlay: false,
             get_stubbed_lol: false,
             inventory_auto_grant: false,
@@ -355,6 +356,42 @@ impl Default for OnlineEnableRequest {
             deploy_eos_custom: false,
             deploy_overlay_proxy: true,
         }
+    }
+}
+
+impl OnlineEnableRequest {
+    /// Enforces the UCOnline2 flags that Aether manages to prevent conflicts
+    /// with AetherDLL (Steam Cloud isolation, native 480 overlay injection,
+    /// Steamless offline unpacking, mandatory Steam launch, deprecated SDR).
+    /// Returns the normalized request and the list of fields that were overridden.
+    pub fn with_aether_managed_locks(&self) -> (Self, Vec<&'static str>) {
+        let mut normalized = self.clone();
+        let mut overridden = Vec::new();
+        if !normalized.local_saves {
+            normalized.local_saves = true;
+            overridden.push("localSaves=true");
+        }
+        if !normalized.force_ownership {
+            normalized.force_ownership = true;
+            overridden.push("forceOwnership=true");
+        }
+        if !normalized.require_steam {
+            normalized.require_steam = true;
+            overridden.push("requireSteam=true");
+        }
+        if normalized.load_overlay {
+            normalized.load_overlay = false;
+            overridden.push("loadOverlay=false");
+        }
+        if normalized.get_stubbed_lol {
+            normalized.get_stubbed_lol = false;
+            overridden.push("getStubbedLol=false");
+        }
+        if normalized.sdr {
+            normalized.sdr = false;
+            overridden.push("sdr=false");
+        }
+        (normalized, overridden)
     }
 }
 

@@ -282,4 +282,73 @@ describe('OnlinePanel v1.20.23 controls', () => {
     expect(screen.getByText('Force game ownership (ForceOwnership)')).toBeInTheDocument();
     expect(screen.getByText(/\+1 more copy/)).toBeInTheDocument();
   });
+
+  it('locks Aether-managed flags and exposes RealFriendGame and Photon Bolt controls', async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'plan_online':
+          return {
+            ...plan,
+            detection: {
+              ...plan.detection,
+              backends: {
+                photon: 'bolt' as const,
+                photonRealtime: true,
+                photonFusion: false,
+                photonBolt: true,
+                photonVoice: false,
+                eos: false,
+                playfab: false,
+                coherence: false,
+              },
+            },
+          };
+        case 'get_online_status':
+          return disabledStatus;
+        case 'get_online_preferences':
+          return null;
+        default:
+          throw new Error(`unexpected command ${cmd}`);
+      }
+    });
+
+    render(<OnlinePanel game={game} onClose={vi.fn()} />);
+
+    expect(await screen.findByText('Photon Bolt')).toBeInTheDocument();
+
+    const checkboxFor = (text: string) => {
+      const desc = screen.getByText(text);
+      const row = desc.closest('.op-checkbox-row');
+      return row?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    };
+
+    // Locked Aether-managed flags must be disabled with enforced values.
+    expect(checkboxFor('Isolate cloud saves locally (LocalSaves)')).toBeDisabled();
+    expect(checkboxFor('Isolate cloud saves locally (LocalSaves)')).toBeChecked();
+    expect(checkboxFor('Force game ownership (ForceOwnership)')).toBeDisabled();
+    expect(checkboxFor('Force game ownership (ForceOwnership)')).toBeChecked();
+    expect(checkboxFor('Load Steam overlay renderer (LoadOverlay)')).toBeDisabled();
+    expect(checkboxFor('Load Steam overlay renderer (LoadOverlay)')).not.toBeChecked();
+    expect(checkboxFor('SteamStub runtime hook (GetStubbedLol)')).toBeDisabled();
+    expect(checkboxFor('SteamStub runtime hook (GetStubbedLol)')).not.toBeChecked();
+    expect(checkboxFor('Steam Datagram Relay (deprecated)')).toBeDisabled();
+    expect(checkboxFor('Steam Datagram Relay (deprecated)')).not.toBeChecked();
+    expect(checkboxFor('Require Steam running at launch (RequireSteam)')).toBeDisabled();
+    expect(checkboxFor('Require Steam running at launch (RequireSteam)')).toBeChecked();
+
+    // RealFriendGame is user-configurable.
+    const realFriend = checkboxFor('Report friends on spoof AppId as playing this game (RealFriendGame)');
+    expect(realFriend).toBeEnabled();
+    expect(realFriend).not.toBeChecked();
+    await user.click(realFriend);
+    expect(realFriend).toBeChecked();
+
+    // Deploying Photon on a Bolt game locks KeepGameApp on.
+    const deployPhoton = checkboxFor('Deploy Photon plugin');
+    await user.click(deployPhoton);
+    const keepGameApp = checkboxFor('Keep game Photon app (anonymous auth, no GUIDs needed)');
+    expect(keepGameApp).toBeChecked();
+    expect(keepGameApp).toBeDisabled();
+  });
 });

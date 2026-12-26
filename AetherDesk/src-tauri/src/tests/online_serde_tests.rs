@@ -133,9 +133,10 @@ fn enable_request_deserializes_from_camel_case() {
     });
     let request: OnlineEnableRequest = serde_json::from_value(json).expect("must deserialize");
     assert!(
-        request.load_overlay,
-        "LoadOverlay defaults to true when absent"
+        !request.load_overlay,
+        "LoadOverlay defaults to false under Aether"
     );
+    assert!(!request.real_friend_game);
     assert!(!request.log_overlay);
     assert!(!request.get_stubbed_lol);
     assert!(request.client.is_empty());

@@ -72,6 +72,11 @@ export const OnlineDetectionSection: React.FC<OnlineDetectionSectionProps> = ({ 
                     plan.detection.steamApiPaths.length - 1 === 1 ? 'copy' : 'copies'
                   })`
                 : ''}
+              {plan.detection.x86SteamApiPaths && plan.detection.x86SteamApiPaths.length > 0
+                ? ` (+${plan.detection.x86SteamApiPaths.length} 32-bit ${
+                    plan.detection.x86SteamApiPaths.length === 1 ? 'copy' : 'copies'
+                  })`
+                : ''}
             </span>
           </div>
         )}

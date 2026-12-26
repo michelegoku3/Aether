@@ -5,7 +5,7 @@ import { openInFileManager } from '../util/paths';
 import { toErrorMessage } from '../util/errors';
 import { useModalDismiss, useOverlayDismiss } from '../hooks/useModalDismiss';
 import type { OnlineActionResult, OnlineEnableRequest, OnlinePlan, OnlineStatus } from '../types/online';
-import { emptyRequest } from '../types/online';
+import { applyAetherManagedLocks, emptyRequest } from '../types/online';
 import { OnlineDetectionSection } from './online/OnlineDetectionSection';
 import { OnlineConfigSection } from './online/OnlineConfigSection';
 import { CleanupModal } from './CleanupModal';
@@ -57,7 +57,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         setPlan(planResult);
         setRequest((previous) => {
           const base = emptyRequest(previous.ogAppId || appId || 0);
-          const next: OnlineEnableRequest = savedRequest
+          const merged: OnlineEnableRequest = savedRequest
             ? {
                 ...base,
                 ...savedRequest,
@@ -70,10 +70,12 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
                 ...previous,
                 ogAppId: previous.ogAppId || appId || 0,
               };
-          if (!savedRequest && planResult.detection.steamstubDetected && !planResult.detection.steamlessApplied) {
-            return { ...next, getStubbedLol: true };
+          const locked = applyAetherManagedLocks(merged);
+          const hasBolt = planResult.detection.backends.photon === 'bolt' || !!planResult.detection.backends.photonBolt;
+          if (hasBolt) {
+            return { ...locked, photon: { ...locked.photon, keepGameApp: true } };
           }
-          return next;
+          return locked;
         });
       } catch (err) {
         toast.error(`Plan unavailable: ${err}`);
