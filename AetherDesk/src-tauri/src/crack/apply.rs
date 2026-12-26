@@ -4,7 +4,8 @@
 
 use crate::core::backup::GameBackup;
 use crate::crack::locate;
-use std::collections::HashSet;
+use crate::online::foreign;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +13,138 @@ use super::hashing::{hash_file, optional_hash};
 use super::io::{atomic_copy, collect_files, remove_empty_parents};
 use super::paths::{check_backup_scope, game_relative_path, normalized_relative};
 use super::recovery::{
-    known_content, load_recovery, save_recovery, verify_original, RecoveryFile, RecoveryInventory,
+    has_poisoned_original, known_content, load_recovery, save_recovery, verify_original,
+    RecoveryFile, RecoveryInventory,
 };
+
+/// Well-known emulator/crack configuration files that clean Steam installs
+/// never ship. Combined with `online::foreign` markers so crack-only files are
+/// never backed up as originals even when already present on disk.
+const KNOWN_CRACK_ONLY_CONFIGS: &[&str] = &[
+    "steam_emu.ini",
+    "flt.ini",
+    "codex.ini",
+    "rune.ini",
+    "tenoke.ini",
+    "cream_api.ini",
+    "smartsteamemu.ini",
+    "ali213.ini",
+    "skidrow.ini",
+    "3dmgame.ini",
+];
+
+/// Precompute which game-relative paths in `relatives` are known crack-only
+/// files using a read-only snapshot of both `relatives` and the live game
+/// directory. Computing this up front avoids ordering bugs where deleting
+/// sibling OFME markers earlier in a loop would change how `winmm.dll` or
+/// `*.of` wrappers are classified.
+fn classify_crack_only_relatives<'a, I>(game_root: &Path, relatives: I) -> HashSet<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let items: Vec<&str> = relatives.into_iter().collect();
+    let mut dir_names: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    let mut batch_has_ofme = false;
+
+    for &rel in &items {
+        let target = game_root.join(rel);
+        let Some(parent) = target.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        let entry = dir_names.entry(parent.clone()).or_insert_with(|| {
+            let mut names = HashSet::new();
+            if let Ok(read_dir) = fs::read_dir(&parent) {
+                for dir_entry in read_dir.flatten() {
+                    if dir_entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                        if let Some(name) = dir_entry.file_name().to_str() {
+                            names.insert(name.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            names
+        });
+        if let Some(name) = target.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if foreign::is_foreign_crack_only_name(&lower) {
+                batch_has_ofme = true;
+            }
+            entry.insert(lower);
+        }
+    }
+
+    if !batch_has_ofme {
+        batch_has_ofme = dir_names
+            .values()
+            .any(|names| names.iter().any(|n| foreign::is_foreign_crack_only_name(n)));
+    }
+
+    let mut crack_only = HashSet::new();
+    for &rel in &items {
+        let target = game_root.join(rel);
+        let Some(lower) = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if foreign::is_foreign_crack_only_name(&lower)
+            || KNOWN_CRACK_ONLY_CONFIGS.iter().any(|n| *n == lower)
+        {
+            crack_only.insert(rel.to_string());
+            continue;
+        }
+        let parent_names = target.parent().and_then(|p| dir_names.get(p));
+        if foreign::is_winmm_proxy_name(&lower)
+            && parent_names
+                .is_some_and(|names| names.iter().any(|n| foreign::is_foreign_crack_only_name(n)))
+        {
+            crack_only.insert(rel.to_string());
+            continue;
+        }
+        if let Some(stem) = lower.strip_suffix(".of") {
+            if !stem.is_empty()
+                && (foreign::is_known_of_wrapper_stem_name(stem)
+                    || (batch_has_ofme
+                        && parent_names
+                            .is_some_and(|names| names.contains(&format!("{stem}.dll")))))
+            {
+                crack_only.insert(rel.to_string());
+            }
+        }
+    }
+    crack_only
+}
+
+fn remove_poisoned_original_backup(app_id: u32, backup: &GameBackup, relative: &str, reason: &str) {
+    let original = backup.original_dir().join(relative);
+    if !original.exists() {
+        return;
+    }
+    match fs::remove_file(&original) {
+        Ok(()) => {
+            remove_empty_parents(&original, &backup.original_dir());
+            crate::desk_log_warn!(
+                "crack",
+                "AppID {}: removed poisoned original backup {} ({})",
+                app_id,
+                original.display(),
+                reason
+            );
+        }
+        Err(err) => {
+            crate::desk_log_warn!(
+                "crack",
+                "AppID {}: failed to remove poisoned original backup {} ({}): {}",
+                app_id,
+                original.display(),
+                reason,
+                err
+            );
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct ApplyReport {
@@ -108,12 +239,30 @@ pub fn apply_staged_files(
         }
     }
 
+    let batch_relatives: Vec<String> = planned
+        .iter()
+        .map(|(_, _, rel)| rel.clone())
+        .chain(inventory.files.keys().cloned())
+        .collect();
+    let crack_only =
+        classify_crack_only_relatives(game_root, batch_relatives.iter().map(String::as_str));
+    if !crack_only.is_empty() {
+        crate::desk_log_info!(
+            "crack",
+            "AppID {}: pre-classified {} known crack-only path(s) before apply",
+            app_id,
+            crack_only.len()
+        );
+    }
+
     for (source, target, relative) in planned {
+        let is_crack_only = crack_only.contains(&relative);
         apply_one(
             app_id,
             source,
             &target,
             &relative,
+            is_crack_only,
             backup,
             &mut inventory,
             &mut report,
@@ -122,11 +271,13 @@ pub fn apply_staged_files(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_one(
     app_id: u32,
     source: &Path,
     target: &Path,
     relative: &str,
+    is_crack_only: bool,
     backup: &GameBackup,
     inventory: &mut RecoveryInventory,
     report: &mut ApplyReport,
@@ -136,15 +287,51 @@ fn apply_one(
     let current = optional_hash(target)?;
     let original = backup.original_dir().join(&relative);
     if !inventory.files.contains_key(&relative) {
-        let original_sha256 = match optional_hash(&original)? {
-            Some(hash) => Some(hash),
-            None => match &current {
-                Some(hash) => {
-                    atomic_copy(target, &original, hash, false)?;
-                    Some(hash.clone())
+        let (original_sha256, unbacked_original) = if is_crack_only {
+            remove_poisoned_original_backup(
+                app_id,
+                backup,
+                &relative,
+                "known crack-only file cannot be an original",
+            );
+            if current.is_some() {
+                crate::desk_log_info!(
+                    "crack",
+                    "AppID {}: pre-existing crack-only file {} will not be backed up as original",
+                    app_id,
+                    relative
+                );
+            }
+            (None, false)
+        } else {
+            match optional_hash(&original)? {
+                Some(hash) if hash == incoming => {
+                    remove_poisoned_original_backup(
+                        app_id,
+                        backup,
+                        &relative,
+                        "existing original backup matched incoming crack bytes",
+                    );
+                    (None, true)
                 }
-                None => None,
-            },
+                Some(hash) => (Some(hash), false),
+                None => match &current {
+                    Some(hash) if hash == &incoming => {
+                        crate::desk_log_warn!(
+                            "crack",
+                            "AppID {}: target {} already matches incoming crack bytes with no prior original backup; marking unbacked_original",
+                            app_id,
+                            relative
+                        );
+                        (None, true)
+                    }
+                    Some(hash) => {
+                        atomic_copy(target, &original, hash, false)?;
+                        (Some(hash.clone()), false)
+                    }
+                    None => (None, false),
+                },
+            }
         };
         inventory.files.insert(
             relative.clone(),
@@ -153,13 +340,38 @@ fn apply_one(
                 original_sha256,
                 applied_sha256: None,
                 pending_sha256: None,
+                unbacked_original,
             },
         );
+    } else if let Some(record) = inventory.files.get_mut(&relative) {
+        let poisoned = is_crack_only && record.had_original
+            || record.original_sha256.as_deref() == Some(incoming.as_str())
+            || has_poisoned_original(record);
+        if poisoned {
+            remove_poisoned_original_backup(
+                app_id,
+                backup,
+                &relative,
+                "healed poisoned original record during re-apply",
+            );
+            record.had_original = false;
+            record.original_sha256 = None;
+            record.unbacked_original = !is_crack_only;
+            crate::desk_log_warn!(
+                "crack",
+                "AppID {}: healed poisoned recovery entry for {} during re-apply (crack_only={}, unbacked_original={})",
+                app_id,
+                relative,
+                is_crack_only,
+                record.unbacked_original
+            );
+        }
     }
     let record = inventory.files.get_mut(&relative).expect("record inserted");
     verify_original(&original, record)?;
     if let Some(hash) = &current {
-        if !known_content(record, hash) {
+        let allowed = known_content(record, hash) || hash == &incoming || is_crack_only;
+        if !allowed {
             let file_name = target
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -809,6 +1021,7 @@ mod tests {
                 original_sha256: None,
                 applied_sha256: Some(hash_file(&sentinel).unwrap()),
                 pending_sha256: None,
+                unbacked_original: false,
             },
         );
         fs::write(
@@ -1285,5 +1498,133 @@ mod tests {
             .unwrap()
             .files
             .contains_key("steam_api64.dll"));
+    }
+
+    #[test]
+    fn apply_over_existing_ofme_crack_never_backs_up_crack_files_as_originals() {
+        let (_temp, backup, game, staging) = setup();
+        fs::create_dir_all(game.join("Game_Data/Plugins/x86_64")).unwrap();
+        // Pre-existing untracked OFME crack on disk (with runtime-edited OnlineFix.ini).
+        fs::write(
+            game.join("OnlineFix.ini"),
+            b"[Main]\nRealAppId=1478500\n[Hashes]\n1337=abc\n",
+        )
+        .unwrap();
+        fs::write(game.join("OnlineFix64.dll"), b"ofme-dll").unwrap();
+        fs::write(game.join("winmm.dll"), b"ofme-winmm").unwrap();
+        fs::write(
+            game.join("Game_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of"),
+            b"ofme-eos-wrapper",
+        )
+        .unwrap();
+        fs::write(
+            game.join("Game_Data/Plugins/x86_64/steam_api64.dll"),
+            b"ofme-steam-api",
+        )
+        .unwrap();
+
+        // Incoming crack archive has the same OFME files (fresh OnlineFix.ini template).
+        fs::create_dir_all(staging.join("Game_Data/Plugins/x86_64")).unwrap();
+        fs::write(
+            staging.join("OnlineFix.ini"),
+            b"[Main]\nRealAppId=1478500\n",
+        )
+        .unwrap();
+        fs::write(staging.join("OnlineFix64.dll"), b"ofme-dll").unwrap();
+        fs::write(staging.join("winmm.dll"), b"ofme-winmm").unwrap();
+        fs::write(
+            staging.join("Game_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of"),
+            b"ofme-eos-wrapper",
+        )
+        .unwrap();
+        fs::write(
+            staging.join("Game_Data/Plugins/x86_64/steam_api64.dll"),
+            b"ofme-steam-api",
+        )
+        .unwrap();
+
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        for rel in [
+            "OnlineFix.ini",
+            "OnlineFix64.dll",
+            "winmm.dll",
+            "Game_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+            "Game_Data/Plugins/x86_64/steam_api64.dll",
+        ] {
+            assert!(
+                !backup.original_dir().join(rel).exists(),
+                "crack file {rel} must not be copied into original backup"
+            );
+        }
+
+        let state = load_recovery(&backup, APP_ID).unwrap();
+        for crack_only in [
+            "OnlineFix.ini",
+            "OnlineFix64.dll",
+            "winmm.dll",
+            "Game_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.of",
+        ] {
+            let rec = &state.files[crack_only];
+            assert!(!rec.had_original, "{crack_only} must not have had_original");
+            assert!(rec.original_sha256.is_none());
+            assert!(!rec.unbacked_original);
+        }
+
+        let steam_api = &state.files["Game_Data/Plugins/x86_64/steam_api64.dll"];
+        assert!(!steam_api.had_original);
+        assert!(steam_api.original_sha256.is_none());
+        assert!(steam_api.unbacked_original);
+    }
+
+    #[test]
+    fn reapply_heals_previously_poisoned_original_record() {
+        let (_temp, backup, game, staging) = setup();
+        fs::write(game.join("OnlineFix.ini"), b"[Main]\nEdited=1\n").unwrap();
+        fs::write(game.join("steam_api64.dll"), b"cracked-steam").unwrap();
+        fs::write(staging.join("OnlineFix.ini"), b"[Main]\n").unwrap();
+        fs::write(staging.join("steam_api64.dll"), b"cracked-steam").unwrap();
+
+        let ini_hash = hash_file(&staging.join("OnlineFix.ini")).unwrap();
+        let dll_hash = hash_file(&staging.join("steam_api64.dll")).unwrap();
+        fs::write(backup.original_dir().join("OnlineFix.ini"), b"[Main]\n").unwrap();
+        fs::write(
+            backup.original_dir().join("steam_api64.dll"),
+            b"cracked-steam",
+        )
+        .unwrap();
+
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "OnlineFix.ini".to_string(),
+            RecoveryFile {
+                had_original: true,
+                original_sha256: Some(ini_hash.clone()),
+                applied_sha256: Some(ini_hash),
+                pending_sha256: None,
+                unbacked_original: false,
+            },
+        );
+        files.insert(
+            "steam_api64.dll".to_string(),
+            RecoveryFile {
+                had_original: true,
+                original_sha256: Some(dll_hash.clone()),
+                applied_sha256: Some(dll_hash),
+                pending_sha256: None,
+                unbacked_original: false,
+            },
+        );
+        save_recovery(&backup, APP_ID, &RecoveryInventory { version: 1, files }).unwrap();
+
+        apply_staged_files(APP_ID, &staging, &game, &backup).unwrap();
+
+        assert!(!backup.original_dir().join("OnlineFix.ini").exists());
+        assert!(!backup.original_dir().join("steam_api64.dll").exists());
+        let state = load_recovery(&backup, APP_ID).unwrap();
+        assert!(!state.files["OnlineFix.ini"].had_original);
+        assert!(!state.files["OnlineFix.ini"].unbacked_original);
+        assert!(!state.files["steam_api64.dll"].had_original);
+        assert!(state.files["steam_api64.dll"].unbacked_original);
     }
 }
