@@ -110,12 +110,14 @@ export const AetherView = memo(function AetherView({
     busyRef.current = true;
     setIsProcessing(true);
     onUiLockChangeRef.current?.(true);
+    console.info('[sm=aether_view] event=busy_acquired');
   }, []);
 
   const releaseBusy = useCallback(() => {
     busyRef.current = false;
     setIsProcessing(false);
     onUiLockChangeRef.current?.(false);
+    console.info('[sm=aether_view] event=busy_released');
   }, []);
 
   // Safety net: never leave the app-wide lock stuck if AetherView unmounts.
@@ -295,6 +297,11 @@ export const AetherView = memo(function AetherView({
   };
 
   const handleUninstallConfirm = async (deleteUserData: boolean) => {
+    if (busyRef.current) {
+      console.info('[sm=aether_view] event=rejected_busy action=uninstall_confirm');
+      notifyBusy();
+      return;
+    }
     holdBusy();
     try {
       // The probe is read-only and degrades to 0 when Steam is unconfigured
@@ -326,6 +333,11 @@ export const AetherView = memo(function AetherView({
 
   const handleUninstallResetNo = async () => {
     if (!uninstallStep || uninstallStep.kind !== 'resetSteam') return;
+    if (busyRef.current) {
+      console.info('[sm=aether_view] event=rejected_busy action=uninstall_reset_no');
+      notifyBusy();
+      return;
+    }
     const { deleteUserData } = uninstallStep;
     holdBusy();
     try {

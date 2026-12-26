@@ -66,6 +66,7 @@ interface ManualVersionEditorProps {
   game: SpecificVersionGame;
   initialRows: LuaManifestRow[];
   onClose: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 /** Uniform confirmation dialog before unlocking a non-host depot row for editing. */
@@ -101,7 +102,7 @@ const NonHostDepotConfirmModal = ({
 );
 
 /** The per-depot manifest editor, hosted by the Change Version modal as its "Manual" tab. */
-export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersionEditorProps) => {
+export const ManualVersionEditor = ({ game, initialRows, onClose, onBusyChange }: ManualVersionEditorProps) => {
   const [rows, setRows] = useState<LuaManifestRow[]>(prepareManifestRows(initialRows));
   // Baseline = the state we consider "unchanged". Starts as the rows passed by
   // the caller, then is replaced by what is actually on disk once loaded, so a
@@ -119,6 +120,11 @@ export const ManualVersionEditor = ({ game, initialRows, onClose }: ManualVersio
   const acquisition = useAcquisitionState(Number(game.appId));
   const isApplying = isRequesting || acquisition.isActive;
   const { loadInstalledGames, queryGameState } = useLibraryGames();
+
+  React.useEffect(() => {
+    onBusyChange?.(isApplying);
+    return () => onBusyChange?.(false);
+  }, [isApplying, onBusyChange]);
 
   // Refresh the rows from disk on mount: the Manual tab must show the live Lua
   // state (e.g. the manifests just written by an apply in the Auto tab), not a

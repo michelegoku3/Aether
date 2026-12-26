@@ -31,10 +31,12 @@ export const useStoreSearch = () => {
 
   const clear = () => {
     requestId.current += 1;
+    setIsLoading(false);
     setResults([]);
     setHasSearched(false);
     setActiveQuery('');
     setError(null);
+    console.info(`[sm=store_search] event=cleared gen=${requestId.current}`);
   };
 
   const applyResults = (query: string, games: StoreGameResult[]) => {
@@ -72,7 +74,10 @@ export const useStoreSearch = () => {
 
     try {
       const cached: CachedStoreSearchResponse = await invoke('get_cached_store_search', { query });
-      if (requestId.current !== currentRequest) return;
+      if (requestId.current !== currentRequest) {
+        console.info(`[sm=store_search] event=ignored_stale gen=${currentRequest} current=${requestId.current}`);
+        return;
+      }
 
       if (cached.cacheState === 'fresh') {
         applyResults(query, cached.results || []);
@@ -88,7 +93,10 @@ export const useStoreSearch = () => {
       }
 
       const initialResults: StoreGameResult[] = await invoke('search_store', { query });
-      if (requestId.current !== currentRequest) return;
+      if (requestId.current !== currentRequest) {
+        console.info(`[sm=store_search] event=ignored_stale gen=${currentRequest} current=${requestId.current}`);
+        return;
+      }
       applyResults(query, initialResults || []);
       setIsLoading(false);
     } catch (err) {

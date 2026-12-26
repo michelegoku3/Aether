@@ -188,4 +188,31 @@ describe('ChangeVersionModal status banner and error toast', () => {
       )
     ).toBeInTheDocument();
   });
+
+  it('disables and ignores the close X button while Apply Edits is in flight', async () => {
+    let resolveApply: ((value: unknown) => void) | null = null;
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === 'apply_specific_version_edits') {
+        return new Promise((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const onClose = vi.fn();
+    renderModal({ onClose, initialRows: [row] });
+    const user = userEvent.setup();
+
+    const input = (await waitFor(() => document.querySelector('.version-manifest-input'))) as HTMLInputElement;
+    await user.type(input, '222222');
+    await user.click(screen.getByRole('button', { name: 'Apply Edits' }));
+
+    const closeBtn = document.querySelector('.modal-close-btn') as HTMLButtonElement;
+    expect(closeBtn).toBeDisabled();
+    fireEvent.click(closeBtn);
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveApply?.({ updated: true });
+    await waitFor(() => expect(closeBtn).not.toBeDisabled());
+  });
 });
