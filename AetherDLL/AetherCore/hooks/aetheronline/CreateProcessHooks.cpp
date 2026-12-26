@@ -8,6 +8,8 @@
 #include "core/AetherCoreState.h"
 #include "core/HookManager.h"
 #include "core/Logger.h"
+#include "core/PayloadConfig.h"
+#include "hooks/aetheronline/OnlinePayload.h"
 #include "hooks/aetheronline/PayloadAttest.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "utils/RemoteInject.h"
@@ -30,7 +32,7 @@ CreateProcessAsUserW_t o_CreateProcessAsUserW = nullptr;
 // ---------------------------------------------------------------------------
 // Injection helper — called after the child is created suspended.
 // ---------------------------------------------------------------------------
-void InjectIntoChild(HANDLE hProcess, DWORD pid) {
+void InjectIntoChild(HANDLE hProcess, DWORD pid, steam::AppId appId, std::uint32_t features) {
     if (!winfile::Exists(g_state.payloadDllPath)) {
         // Once per game session (logger dedup) instead of a module-local atomic.
         AC_LOG_WARN_ONCE(kModule, "Payload DLL missing: %s", g_state.payloadDllPath.c_str());
@@ -68,13 +70,15 @@ void InjectIntoChild(HANDLE hProcess, DWORD pid) {
         return;
     }
 
+    onlinepayload::PublishConfigForPid(pid, appId, features);
     if (inject::RemoteLoadDll(hProcess, path)) {
         {
             std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
             g_state.onlinePayload.injectedPids.insert(pid);
         }
         ++g_state.onlinePayload.injectSuccessCount;
-        AC_LOG_INFO(kModule, "Pre-entry payload injected pid=%u.", pid);
+        AC_LOG_INFO(kModule, "Pre-entry payload injected pid=%u appId=%u features=%s.", pid, appId,
+                    payloadcfg::FormatFeatures(features).c_str());
     } else {
         ++g_state.onlinePayload.injectFailureCount;
         AC_LOG_WARN(kModule, "Pre-entry payload injection failed pid=%u; PipeWatch fallback remains available.", pid);
@@ -89,8 +93,9 @@ BOOL WINAPI h_CreateProcessW(LPCWSTR appName, LPWSTR cmdLine, LPSECURITY_ATTRIBU
                              LPSECURITY_ATTRIBUTES threadAttrs, BOOL inheritHandles, DWORD creationFlags,
                              LPVOID environment, LPCWSTR currentDir, LPSTARTUPINFOW startupInfo,
                              LPPROCESS_INFORMATION processInfo) {
-    steam::AppId appId = presence::RealAppId();
-    if (appId == 0) {
+    const std::uint32_t features = presence::PayloadFeatures();
+    const steam::AppId appId = presence::PayloadAppId();
+    if (features == payloadcfg::kFeatureNone || appId == 0) {
         return o_CreateProcessW(appName, cmdLine, processAttrs, threadAttrs, inheritHandles, creationFlags, environment,
                                 currentDir, startupInfo, processInfo);
     }
@@ -102,7 +107,7 @@ BOOL WINAPI h_CreateProcessW(LPCWSTR appName, LPWSTR cmdLine, LPSECURITY_ATTRIBU
     if (!result)
         return result;
 
-    InjectIntoChild(processInfo->hProcess, processInfo->dwProcessId);
+    InjectIntoChild(processInfo->hProcess, processInfo->dwProcessId, appId, features);
 
     if (!(originalFlags & CREATE_SUSPENDED)) {
         ResumeThread(processInfo->hThread);
@@ -114,8 +119,9 @@ BOOL WINAPI h_CreateProcessAsUserW(HANDLE token, LPCWSTR appName, LPWSTR cmdLine
                                    LPSECURITY_ATTRIBUTES threadAttrs, BOOL inheritHandles, DWORD creationFlags,
                                    LPVOID environment, LPCWSTR currentDir, LPSTARTUPINFOW startupInfo,
                                    LPPROCESS_INFORMATION processInfo) {
-    steam::AppId appId = presence::RealAppId();
-    if (appId == 0) {
+    const std::uint32_t features = presence::PayloadFeatures();
+    const steam::AppId appId = presence::PayloadAppId();
+    if (features == payloadcfg::kFeatureNone || appId == 0) {
         return o_CreateProcessAsUserW(token, appName, cmdLine, processAttrs, threadAttrs, inheritHandles, creationFlags,
                                       environment, currentDir, startupInfo, processInfo);
     }
@@ -127,7 +133,7 @@ BOOL WINAPI h_CreateProcessAsUserW(HANDLE token, LPCWSTR appName, LPWSTR cmdLine
     if (!result)
         return result;
 
-    InjectIntoChild(processInfo->hProcess, processInfo->dwProcessId);
+    InjectIntoChild(processInfo->hProcess, processInfo->dwProcessId, appId, features);
 
     if (!(originalFlags & CREATE_SUSPENDED)) {
         ResumeThread(processInfo->hThread);

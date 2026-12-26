@@ -57,7 +57,7 @@ bool ReadBytes(const std::string& path, std::vector<std::uint8_t>& out) {
     if (!in.is_open())
         return false;
     const auto sz = in.tellg();
-    if (sz <= 0 || sz > 16 * 1024 * 1024)
+    if (sz <= 0 || sz > static_cast<std::streamoff>(16LL * 1024 * 1024))
         return false;
     out.resize(static_cast<std::size_t>(sz));
     in.seekg(0);

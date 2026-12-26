@@ -14,6 +14,7 @@ add_library(AetherPayload SHARED
     log/PayloadLog.cpp
     propagate/PayloadPropagator.cpp
     eos/EpicOnlineBridge.cpp
+    achieve/SteamUserStatsHook.cpp
     util/RemoteDeploy.cpp
 )
 

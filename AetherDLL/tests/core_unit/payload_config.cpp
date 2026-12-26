@@ -68,4 +68,14 @@ void PayloadConfigTest() {
         CHECK_EQ(resolved.config.features, kFeatureNone);
         CHECK_EQ(std::string(resolved.source), std::string("env"));
     }
+
+    // Launch feature selection policy: EOS vs Achievements isolation.
+    CHECK_EQ(ComputePayloadFeatures(false, true, false, false), kFeatureNone);
+    CHECK_EQ(ComputePayloadFeatures(false, true, false, true), kFeatureAchievements);
+    CHECK_EQ(ComputePayloadFeatures(true, true, false, false), kFeatureEos);
+    CHECK_EQ(ComputePayloadFeatures(true, true, false, true), kFeatureEos | kFeatureAchievements);
+    // Foreign OnlineFix / UCO2 crack stays on Level 2 watcher (no payload injection).
+    CHECK_EQ(ComputePayloadFeatures(false, true, true, true), kFeatureNone);
+    // Unmanaged apps never get payload injection.
+    CHECK_EQ(ComputePayloadFeatures(true, false, false, true), kFeatureNone);
 }

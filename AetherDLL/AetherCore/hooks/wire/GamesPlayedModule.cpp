@@ -18,6 +18,7 @@
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/wire/AchievementBackup.h"
 #include "hooks/wire/CloudSyncTrigger.h"
+#include "hooks/wire/CrackAchievementWatcher.h"
 #include "hooks/wire/GamesPlayedFormat.h"
 #include "hooks/wire/GamesPlayedRewriter.h"
 #include "hooks/wire/PersonaInject.h"
@@ -213,7 +214,9 @@ std::int32_t HandleSend(const WireFrame& frame, std::uint8_t* out, std::uint32_t
     // drops the "dirty" state that would otherwise survive until the next
     // SpawnProcess (P6).
     if (topmost == 0) {
+        const steam::AppId endedSpawned = presence::SpawnedAppId();
         presence::EndSession();
+        CrackAchievementWatcher::OnSessionEnded(endedSpawned);
     }
 
     // Event-driven persistence: any transition ENDING a played session (exit,

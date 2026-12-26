@@ -30,6 +30,7 @@
 #include "hooks/wire/AchievementModule.h"
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/CrackAchievementIngest.h"
+#include "hooks/wire/CrackAchievementWatcher.h"
 #include "hooks/wire/ManifestRestore.h"
 #include "hooks/wire/UninstallCleanup.h"
 #include "inject/SteamclientAttach.h"
@@ -311,6 +312,7 @@ void StartSafetyNetsStage() {
     //     Depends on: lua data (HasDepot) + aethercore dir (desk_path.cfg).
     ac::hooks::AchievementBackup::BackupAllKnownStatsAtStartup();
     ac::hooks::CrackAchievementIngest::StartBridgeServer();
+    ac::hooks::CrackAchievementWatcher::ScanStartupForManagedApps();
 
     // 10a. Overlay schema: the achievement schema Steam refuses to send (an app
     //      no donor owns) was transcribed from a page capture and kept in the

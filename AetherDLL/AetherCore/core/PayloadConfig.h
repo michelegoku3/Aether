@@ -120,4 +120,18 @@ inline ResolvedConfig ResolveConfig(bool hasMapping, const LaunchConfig& mapped,
     return ResolvedConfig{fallback, "default"};
 }
 
+// Selects which AetherPayload modules to arm for a game launch.
+//   * EOS runs ONLY for AetherOnline managed launches.
+//   * Achievements hook runs ONLY for managed cracked games that are NOT
+//     owned by a foreign OnlineFix/UCO2 crack (which Level 2 watcher covers).
+inline std::uint32_t ComputePayloadFeatures(bool isAetherOnline, bool isManagedDepot, bool isForeignOnlineCrack,
+                                            bool isCrackedDll) noexcept {
+    std::uint32_t features = kFeatureNone;
+    if (isAetherOnline && isManagedDepot)
+        features |= kFeatureEos;
+    if (isManagedDepot && !isForeignOnlineCrack && isCrackedDll)
+        features |= kFeatureAchievements;
+    return features;
+}
+
 } // namespace ac::payloadcfg

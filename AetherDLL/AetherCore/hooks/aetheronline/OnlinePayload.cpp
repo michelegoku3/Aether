@@ -7,6 +7,7 @@
 #include "core/AetherCoreState.h"
 #include "core/Constants.h"
 #include "core/Logger.h"
+#include "core/PayloadConfig.h"
 #include "hooks/aetheronline/PayloadAttest.h"
 #include "hooks/aetheronline/PresenceSession.h"
 #include "utils/Hasher.h"
@@ -18,14 +19,65 @@ namespace ac::hooks::onlinepayload {
 namespace {
 
 constexpr const char* kModule = "Online.Payload";
+
+bool IsProcessAlive(std::uint32_t pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return false;
+    DWORD code = 0;
+    const bool alive = GetExitCodeProcess(h, &code) != FALSE && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+
+void ReapDeadConfigMappingsLocked() {
+    for (auto it = g_state.onlinePayload.configMappings.begin(); it != g_state.onlinePayload.configMappings.end();) {
+        if (!IsProcessAlive(it->first)) {
+            if (it->second)
+                CloseHandle(static_cast<HANDLE>(it->second));
+            it = g_state.onlinePayload.configMappings.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 } // namespace
+
+void PublishConfigForPid(std::uint32_t pid, std::uint32_t appId, std::uint32_t features) {
+    if (pid == 0u)
+        return;
+    const std::wstring name = payloadcfg::ConfigMappingName(pid);
+    HANDLE hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(payloadcfg::LaunchConfig),
+                                     name.c_str());
+    if (!hMap) {
+        AC_LOG_WARN(kModule, "CreateFileMappingW failed for pid=%u (err=%lu).", pid, GetLastError());
+        return;
+    }
+    if (void* view = MapViewOfFile(hMap, FILE_MAP_WRITE, 0, 0, sizeof(payloadcfg::LaunchConfig))) {
+        payloadcfg::LaunchConfig cfg{};
+        cfg.appId = appId;
+        cfg.features = features;
+        std::memcpy(view, &cfg, sizeof(cfg));
+        UnmapViewOfFile(view);
+    }
+
+    std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
+    if (g_state.onlinePayload.configMappings.size() >= 8u)
+        ReapDeadConfigMappingsLocked();
+    const auto it = g_state.onlinePayload.configMappings.find(pid);
+    if (it != g_state.onlinePayload.configMappings.end() && it->second)
+        CloseHandle(static_cast<HANDLE>(it->second));
+    g_state.onlinePayload.configMappings[pid] = static_cast<void*>(hMap);
+}
 
 void MaybeInject(const pipewatch::ProcessSnapshot& snapshot) {
     if (!snapshot.likelyGame || snapshot.steamProcess)
         return;
 
-    const auto active = presence::RealAppId();
-    if (active == 0)
+    const std::uint32_t features = presence::PayloadFeatures();
+    const auto active = presence::PayloadAppId();
+    if (features == payloadcfg::kFeatureNone || active == 0)
         return;
 
     const auto effectiveAppId = snapshot.appId == constants::kSpacewarAppId ? active : snapshot.appId;
@@ -76,14 +128,16 @@ void MaybeInject(const pipewatch::ProcessSnapshot& snapshot) {
         return;
     }
 
+    PublishConfigForPid(snapshot.pid, active, features);
     const std::wstring path = strings::Widen(g_state.payloadDllPath);
     const bool ok = !path.empty() && inject::RemoteLoadDll(process, path);
     CloseHandle(process);
 
     if (ok) {
         ++g_state.onlinePayload.injectSuccessCount;
-        AC_LOG_INFO(kModule, "Injected payload into pid=%u image=%s appId=%u sha=%s.", snapshot.pid,
-                    snapshot.imageName.c_str(), snapshot.appId, payloadSha.empty() ? "-" : payloadSha.c_str());
+        AC_LOG_INFO(kModule, "Injected payload into pid=%u image=%s appId=%u features=%s sha=%s.", snapshot.pid,
+                    snapshot.imageName.c_str(), active, payloadcfg::FormatFeatures(features).c_str(),
+                    payloadSha.empty() ? "-" : payloadSha.c_str());
     } else {
         ++g_state.onlinePayload.injectFailureCount;
         AC_LOG_WARN(kModule, "Payload injection failed pid=%u image=%s appId=%u.", snapshot.pid,

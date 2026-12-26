@@ -7,6 +7,7 @@
 #include <iterator>
 #include <string>
 
+#include "achieve/SteamUserStatsHook.h"
 #include "core/Constants.h"
 #include "core/PayloadConfig.h"
 #include "eos/EpicOnlineBridge.h"
@@ -102,13 +103,12 @@ DWORD WINAPI PayloadMain(LPVOID self) {
     const bool wantEos = (features & ac::payloadcfg::kFeatureEos) != 0u;
     const bool wantAchievements = (features & ac::payloadcfg::kFeatureAchievements) != 0u;
 
-    if (wantAchievements) {
-        ac::payloadlog::Write("Achievement feature armed for appId=" + std::to_string(appId) + ".");
-    }
-
     if (!wantEos) {
         ac::payloadlog::Write("EOS bridge disabled by feature flags; skipping EOSSDK polling.");
-        return 0;
+    }
+    if (wantAchievements) {
+        ac::payloadlog::Write("Achievement hook enabled for appId=" + std::to_string(appId) +
+                              "; waiting for steam_api64.dll.");
     }
 
     // 60 s budget (attempts x interval), event-driven: detach wakes the wait
@@ -116,9 +116,21 @@ DWORD WINAPI PayloadMain(LPVOID self) {
     // core/Constants.h (single tunable file).
     // NOTE: this thread intentionally outlives DllMain; it never touches the
     // loader lock (no LoadLibrary here: only GetModuleHandle polling).
-    for (int i = 0; i < ac::constants::kPayloadEosPollAttempts; ++i) {
-        TryInstallIfPresent();
-        if (GetModuleHandleW(L"EOSSDK-Win64-Shipping.dll"))
+    bool eosReady = !wantEos;
+    bool achReady = !wantAchievements;
+    for (int i = 0; i < ac::constants::kPayloadEosPollAttempts && (!eosReady || !achReady); ++i) {
+        if (!eosReady) {
+            TryInstallIfPresent();
+            if (GetModuleHandleW(L"EOSSDK-Win64-Shipping.dll"))
+                eosReady = true;
+        }
+        if (!achReady) {
+            if (HMODULE steamApi = GetModuleHandleW(L"steam_api64.dll")) {
+                if (ac::achievehook::InstallOn(steamApi, appId))
+                    achReady = true;
+            }
+        }
+        if (eosReady && achReady)
             break;
         if (g_stopEvent && WaitForSingleObject(g_stopEvent, ac::constants::kPayloadEosPollIntervalMs) != WAIT_TIMEOUT)
             break;
@@ -141,6 +153,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     } else if (reason == DLL_PROCESS_DETACH) {
         // Loader lock: signal only, never wait. The worker observes the event
         // at its next 500 ms quantum and exits on its own.
+        ac::achievehook::SignalStop();
         if (g_stopEvent)
             SetEvent(g_stopEvent);
     }

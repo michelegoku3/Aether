@@ -189,6 +189,10 @@ struct AetherCoreState {
     struct OnlinePayloadState {
         mutable std::mutex mutex;
         std::unordered_set<std::uint32_t> injectedPids;
+        // Per-PID Local\AetherPayloadCfg_<pid> file-mapping handles kept alive
+        // so the child process can read its feature mask on attach; dead PIDs
+        // are reaped automatically before inserting new entries.
+        std::unordered_map<std::uint32_t, void*> configMappings;
         std::atomic<std::uint64_t> injectSuccessCount{0};
         std::atomic<std::uint64_t> injectFailureCount{0};
     };

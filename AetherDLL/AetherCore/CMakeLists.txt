@@ -109,6 +109,7 @@ add_library(AetherCore SHARED
     hooks/wire/AchievementStatsSchema.cpp
     hooks/wire/CrackEmuParsers.cpp
     hooks/wire/CrackAchievementIngest.cpp
+    hooks/wire/CrackAchievementWatcher.cpp
     hooks/wire/AchievementUi.cpp
     hooks/wire/DonorPool.cpp
     hooks/wire/DonorProbe.cpp
@@ -161,6 +162,7 @@ target_link_libraries(AetherCore PRIVATE
     advapi32
     Psapi
     user32
+    version
 )
 
 target_compile_definitions(AetherCore PRIVATE

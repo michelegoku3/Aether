@@ -12,6 +12,7 @@
 #include "core/Constants.h"
 #include "core/HookManager.h"
 #include "core/Logger.h"
+#include "core/PayloadConfig.h"
 #include "core/SteamTypes.h"
 #include "diagnostics/StatusWriter.h"
 #include "hooks/aetheronline/LaunchPolicy.h"
@@ -19,6 +20,7 @@
 #include "hooks/aetheronline/SpawnEnvPatch.h"
 #include "hooks/ipc/SteamCapture.h"
 #include "hooks/wire/BackupIo.h"
+#include "hooks/wire/CrackAchievementWatcher.h"
 #include "scripting/LuaData.h"
 #include "utils/SteamLibraryPaths.h"
 #include "utils/VdfText.h"
@@ -439,6 +441,30 @@ std::int64_t h_SpawnProcess(void* user, const char* exe, const char* cmdLine, co
         session.spawnedAppId =
             (!d.excluded && d.realApp != 0 && d.realApp != constants::kSpacewarAppId) ? d.realApp : 0;
         ApplyLaunchMask(d, gameId, session);
+
+        // Multi-level crack achievement detection for managed launches:
+        //   Level 0: original Valve steam_api(64).dll -> native Steam (no payload)
+        //   Level 1: cracked DLL (non-OnlineFix/UCO2) -> AetherPayload achievements hook
+        //   Level 2: any cracked DLL -> emulator save-file watcher fallback
+        const bool isManaged = !d.excluded && d.realApp != 0 && luadata::HasDepot(d.realApp);
+        if (isManaged) {
+            const auto detected = CrackAchievementWatcher::DetectCrackInDir(exe, workDir);
+            const bool isCracked = detected.kind != achieve::emu::CrackKind::None;
+            const bool isForeignOnline = d.spacewarMask || detected.kind == achieve::emu::CrackKind::OnlineFix;
+            const std::uint32_t features = payloadcfg::ComputePayloadFeatures(d.mode == LaunchMode::AetherOnline,
+                                                                              isManaged, isForeignOnline, isCracked);
+            session.payloadFeatures = features;
+            session.payloadAppId = (features != payloadcfg::kFeatureNone) ? d.realApp : 0;
+
+            AC_LOG_INFO(kModule, "CrackAch detect: app=%u kind=%s valve_dll=%d payload_features=%s dir='%s'.",
+                        d.realApp, achieve::emu::CrackKindName(detected.kind), detected.valveDll ? 1 : 0,
+                        payloadcfg::FormatFeatures(features).c_str(), detected.inspectedDir.c_str());
+
+            if (isCracked) {
+                CrackAchievementWatcher::OnGameLaunched(d.realApp, detected.kind, detected.inspectedDir);
+            }
+        }
+
         if (session.spoofedRealAppId != 0 || session.showOnlineAppId != 0) {
             g_state.hookTelemetry.RecordEffective(telemetry::HookId::SpawnProcess);
         }
