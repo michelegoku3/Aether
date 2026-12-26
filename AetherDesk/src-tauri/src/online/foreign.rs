@@ -236,10 +236,10 @@ pub fn has_ofme(conflicts: &[Conflict]) -> bool {
 /// True when a lowercased filename is unmistakably a foreign crack/online-fix
 /// marker that no clean Steam game ships (OFME strong/support/stem or UCO2).
 pub(crate) fn is_foreign_crack_only_name(lower: &str) -> bool {
-    OFME_STRONG.iter().any(|n| *n == lower)
-        || OFME_SUPPORT.iter().any(|n| *n == lower)
+    OFME_STRONG.contains(&lower)
+        || OFME_SUPPORT.contains(&lower)
         || has_ofme_stem(lower)
-        || UCO2_MARKERS.iter().any(|n| *n == lower)
+        || UCO2_MARKERS.contains(&lower)
 }
 
 pub(crate) fn is_winmm_proxy_name(lower: &str) -> bool {

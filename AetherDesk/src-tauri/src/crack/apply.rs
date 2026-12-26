@@ -90,7 +90,7 @@ where
             continue;
         };
         if foreign::is_foreign_crack_only_name(&lower)
-            || KNOWN_CRACK_ONLY_CONFIGS.iter().any(|n| *n == lower)
+            || KNOWN_CRACK_ONLY_CONFIGS.contains(&lower.as_str())
         {
             crack_only.insert(rel.to_string());
             continue;
