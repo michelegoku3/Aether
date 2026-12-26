@@ -11,6 +11,24 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Health classification of the persisted settings repository on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsHealth {
+    Valid,
+    MissingDefault,
+    Corrupt,
+}
+
+impl SettingsHealth {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::MissingDefault => "missing_default",
+            Self::Corrupt => "corrupt",
+        }
+    }
+}
+
 pub struct SettingsManager {
     config_dir: PathBuf,
 }
@@ -201,19 +219,50 @@ impl SettingsManager {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.credentials_path().exists() {
+                    crate::desk_log_warn!(
+                        "settings",
+                        "sm=settings_health event=load_failed health={} reason=missing_json_with_credentials",
+                        SettingsHealth::Corrupt.as_str()
+                    );
                     return Err("settings.json is missing but credentials exist; refusing first-run defaults".into());
                 }
+                crate::desk_log_info!(
+                    "settings",
+                    "sm=settings_health event=loaded health={}",
+                    SettingsHealth::MissingDefault.as_str()
+                );
                 return Ok((AppSettings::default(), stamp_before));
             }
-            Err(e) => return Err(format!("Cannot read settings: {e}")),
+            Err(e) => {
+                crate::desk_log_warn!(
+                    "settings",
+                    "sm=settings_health event=load_failed health={} reason=io_error err={}",
+                    SettingsHealth::Corrupt.as_str(),
+                    e
+                );
+                return Err(format!("Cannot read settings: {e}"));
+            }
         };
-        let mut settings: AppSettings = serde_json::from_str(&content)
-            .map_err(|_| "Invalid settings.json; original preserved (settings.last-good.json is available after a successful update)".to_string())?;
+        let mut settings: AppSettings = serde_json::from_str(&content).map_err(|_| {
+            crate::desk_log_warn!(
+                "settings",
+                "sm=settings_health event=load_failed health={} reason=invalid_json",
+                SettingsHealth::Corrupt.as_str()
+            );
+            "Invalid settings.json; original preserved (settings.last-good.json is available after a successful update)".to_string()
+        })?;
         match fs::read(self.credentials_path()) {
             Ok(encrypted) => {
                 let plain = crate::core::secure_storage::unprotect(&encrypted)?;
-                let credentials: ProviderCredentials = serde_json::from_slice(&plain)
-                    .map_err(|_| "Invalid protected provider credentials".to_string())?;
+                let credentials: ProviderCredentials =
+                    serde_json::from_slice(&plain).map_err(|_| {
+                        crate::desk_log_warn!(
+                        "settings",
+                        "sm=settings_health event=load_failed health={} reason=invalid_credentials",
+                        SettingsHealth::Corrupt.as_str()
+                    );
+                        "Invalid protected provider credentials".to_string()
+                    })?;
                 settings.hubcap_api_key = credentials.hubcap_api_key;
                 settings.ryuu_api_key = credentials.ryuu_api_key;
                 settings.depotbox_api_key = credentials.depotbox_api_key;
@@ -221,6 +270,11 @@ impl SettingsManager {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("Cannot read protected credentials: {e}")),
         }
+        crate::desk_log_debug!(
+            "settings",
+            "sm=settings_health event=loaded health={}",
+            SettingsHealth::Valid.as_str()
+        );
         Ok((settings, stamp_before))
     }
 
