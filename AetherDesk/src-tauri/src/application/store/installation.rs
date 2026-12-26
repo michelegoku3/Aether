@@ -10,7 +10,7 @@ use crate::core::backup::GameBackup;
 use crate::core::game_mutations::MutationPlan;
 use crate::core::settings::load_settings;
 use crate::manifest::package::{ManifestPackage, ManifestPackageFile};
-use crate::manifest::pins::{LuaManifestPins, LuaManifestRow};
+use crate::manifest::pins::{DepotManifestPin, LuaManifestPins, LuaManifestRow};
 use crate::manifest::resolver;
 use crate::steam::compat::SteamCompat;
 
@@ -252,6 +252,92 @@ pub(super) async fn install_specific_package(
     result
 }
 
+/// Returns enabled pins in `lua_content` that are neither bundled in
+/// `bundled` nor already available in Steam's local `depotcache`.
+pub(crate) fn missing_pins_for_package(
+    steam_path: &str,
+    app_id: u32,
+    lua_content: &str,
+    bundled: &[ManifestPackageFile],
+) -> Vec<DepotManifestPin> {
+    let pins = enabled_pins_from_content(lua_content);
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    let bundled_names: std::collections::HashSet<String> = bundled
+        .iter()
+        .filter(|file| !file.bytes.is_empty())
+        .filter_map(|file| {
+            std::path::Path::new(&file.file_name)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.to_ascii_lowercase())
+        })
+        .collect();
+    let not_bundled: Vec<DepotManifestPin> = pins
+        .into_iter()
+        .filter(|pin| {
+            !bundled_names.contains(&resolver::manifest_file_name(pin).to_ascii_lowercase())
+        })
+        .collect();
+    if not_bundled.is_empty() {
+        return Vec::new();
+    }
+    resolver::verify_available(steam_path, app_id, &not_bundled).missing
+}
+
+/// Installs a fix-paired manifest package with updates force-locked
+/// (`updates_on = false`), honoring Contract §3 (manifests before Lua),
+/// per-game mutation locking, backup, and library notification without
+/// running post-install Hubcap pin realignment.
+pub(crate) async fn install_locked_fix_manifest(
+    app: &tauri::AppHandle,
+    app_id: u32,
+    steam_path: &str,
+    package: ManifestPackage,
+    source_label: &str,
+) -> Result<String, String> {
+    let published_lua = prepare_published_lua(&package.lua_content, false)?;
+    let plan = MutationPlan::prepare(
+        std::path::Path::new(steam_path),
+        app_id,
+        "install_locked_fix_manifest",
+    )?;
+    let mutation = plan.commit_for(app).await?;
+    let steam = SteamCompat::new(steam_path);
+    steam.clear_residual_download_state(app_id);
+    restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
+    verify_package_completeness_before_commit(
+        app_id,
+        steam_path,
+        &package.lua_content,
+        &package.manifest_files,
+    )?;
+    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+
+    let post = GameBackup::for_app(app_id).and_then(|backup| {
+        backup.backup_installed_lua(
+            app_id,
+            &package.lua_content,
+            &published_lua,
+            &package.manifest_files,
+        )
+    });
+    drop(mutation);
+    notify_store_change(app, app_id);
+    post?;
+    crate::desk_log_info!(
+        "luatools_fixes",
+        "Installed locked fix manifest for {} ({} manifest file(s), source='{}')",
+        crate::core::logger::format_appid(app_id),
+        package.manifest_files.len(),
+        source_label
+    );
+    Ok(format!(
+        "Installed {source_label} manifest for App ID {app_id} (updates locked)."
+    ))
+}
+
 /// Applies the install-time update policy in memory before publishing so the
 /// disk commit writes `<app_id>.lua` once instead of triggering a double
 /// hot-reload in AetherDLL.
@@ -416,5 +502,29 @@ mod tests {
         assert_eq!(prepare_published_lua(pristine, false).unwrap(), pristine);
         let commented = prepare_published_lua(pristine, true).unwrap();
         assert!(commented.contains("--setManifestid(101, \"1001\")"));
+    }
+
+    #[test]
+    fn missing_pins_for_package_excludes_bundled_and_local_manifests() {
+        let steam = tempfile::tempdir().expect("temp steam dir");
+        std::fs::write(steam.path().join("steam.exe"), b"fake-steam").expect("steam.exe");
+        std::fs::create_dir_all(steam.path().join("depotcache")).expect("depotcache");
+        std::fs::write(
+            steam.path().join("depotcache").join("102_2002.manifest"),
+            b"local-102",
+        )
+        .expect("write local");
+        let steam_path = steam.path().display().to_string();
+
+        let lua = "addappid(100)\nsetManifestid(101, \"1001\")\nsetManifestid(102, \"2002\")\nsetManifestid(103, \"3003\")\n";
+        let bundled = vec![ManifestPackageFile {
+            file_name: "101_1001.manifest".to_string(),
+            bytes: b"bundled-101".to_vec(),
+        }];
+
+        let missing = missing_pins_for_package(&steam_path, 987_654_322, lua, &bundled);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].depot_id, 103);
+        assert_eq!(missing[0].manifest_id, "3003");
     }
 }

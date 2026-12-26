@@ -8,7 +8,9 @@ use crate::core::backup::GameBackup;
 use crate::crack;
 use crate::util::dialog::file_path_to_string;
 use crate::util::game_resolver::resolve_installed_game;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::DialogExt;
 
 /// Open the native file picker and return the chosen paths (possibly empty if
@@ -264,6 +266,101 @@ fn cap_message(mut msg: String) -> String {
     msg
 }
 
+static STAGED_FIX_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Sanitizes a remote fix filename to a safe single-segment Windows filename,
+/// preserving its extension when present or falling back to `.zip`.
+pub(crate) fn sanitize_fix_filename(app_id: u32, fix_filename: Option<&str>) -> String {
+    let fallback = format!("{app_id}_fix.zip");
+    let Some(raw) = fix_filename.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    let basename = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if basename.is_empty() || basename == "." || basename == ".." {
+        return fallback;
+    }
+    let cleaned: String = basename
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.');
+    if cleaned.is_empty() {
+        return fallback;
+    }
+    if Path::new(cleaned).extension().is_none() {
+        format!("{cleaned}.zip")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// RAII staging file for a downloaded LuaTools fix archive. Automatically
+/// removes its unique temp directory on drop (success, error, or panic).
+pub(crate) struct StagedFixTempFile {
+    dir: PathBuf,
+    file_path: PathBuf,
+}
+
+impl StagedFixTempFile {
+    pub(crate) fn write(
+        app_id: u32,
+        fix_filename: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
+        let seq = STAGED_FIX_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "aether_ltfix_{}_{}_{}_{}",
+            app_id,
+            std::process::id(),
+            stamp,
+            seq
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create temporary fix staging folder: {e}"))?;
+        let file_name = sanitize_fix_filename(app_id, fix_filename);
+        let file_path = dir.join(&file_name);
+        if let Err(e) = std::fs::write(&file_path, bytes) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("Failed to write staged fix archive: {e}"));
+        }
+        crate::desk_log_debug!(
+            "luatools_fixes",
+            "Staged LuaTools fix payload ({} bytes) at {}",
+            bytes.len(),
+            file_path.display()
+        );
+        Ok(Self { dir, file_path })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.file_path
+    }
+}
+
+impl Drop for StagedFixTempFile {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+            crate::desk_log_warn!(
+                "luatools_fixes",
+                "Failed to clean up staged fix dir {}: {}",
+                self.dir.display(),
+                e
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +482,45 @@ mod tests {
         let warning = outcome.warning.expect("expected warning");
         assert!(warning.contains("Verify integrity of game files"));
         assert!(warning.contains("steam_api64.dll"));
+    }
+
+    #[test]
+    fn sanitize_fix_filename_strips_paths_and_invalid_chars_with_zip_fallback() {
+        assert_eq!(sanitize_fix_filename(1234, None), "1234_fix.zip");
+        assert_eq!(sanitize_fix_filename(1234, Some("   ")), "1234_fix.zip");
+        assert_eq!(
+            sanitize_fix_filename(1234, Some("../../evil/path/fix.7z")),
+            "fix.7z"
+        );
+        assert_eq!(
+            sanitize_fix_filename(1234, Some(r"C:\Temp\my:bad*fix?.rar")),
+            "my_bad_fix_.rar"
+        );
+        assert_eq!(
+            sanitize_fix_filename(1234, Some("archive_without_ext")),
+            "archive_without_ext.zip"
+        );
+    }
+
+    #[test]
+    fn staged_fix_temp_file_writes_payload_and_cleans_up_on_drop() {
+        let dir_path;
+        let file_path;
+        {
+            let staged = StagedFixTempFile::write(4242, Some("custom_fix.zip"), b"PK\x03\x04hello")
+                .expect("stage fix");
+            file_path = staged.path().to_path_buf();
+            dir_path = file_path.parent().expect("parent").to_path_buf();
+            assert!(file_path.is_file());
+            assert_eq!(
+                file_path.file_name().and_then(|n| n.to_str()),
+                Some("custom_fix.zip")
+            );
+            assert_eq!(std::fs::read(&file_path).expect("read"), b"PK\x03\x04hello");
+        }
+        assert!(
+            !file_path.exists() && !dir_path.exists(),
+            "temp dir and staged file must be deleted on drop"
+        );
     }
 }
