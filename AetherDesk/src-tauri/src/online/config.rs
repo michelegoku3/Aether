@@ -141,6 +141,18 @@ pub fn build_ini(
     if request.deploy_photon {
         match detection.backends.photon {
             PhotonFlavor::None => {}
+            PhotonFlavor::Bolt => {
+                push_line(&mut out, "");
+                push_line(&mut out, "[Bolt]");
+                if request.photon.keep_game_app {
+                    push_line(&mut out, "KeepGameApp=1");
+                } else {
+                    push_line(&mut out, "ForcedAuthType=0");
+                }
+                if request.photon.verbose_log {
+                    push_line(&mut out, "VerboseLog=1");
+                }
+            }
             PhotonFlavor::Fusion => {
                 push_line(&mut out, "");
                 push_line(&mut out, "[Fusion]");

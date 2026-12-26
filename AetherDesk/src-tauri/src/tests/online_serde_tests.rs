@@ -27,10 +27,14 @@ fn detection_sample() -> DetectionReport {
         steam_api_paths: vec![PathBuf::from(
             "C:\\Games\\MyGame\\MyGame_Data\\Plugins\\x86_64\\steam_api64.dll",
         )],
+        x86_steam_api_paths: vec![],
         ini_dir: PathBuf::from("C:\\Games\\MyGame"),
         overlay_proxy_name: Some("version.dll".to_string()),
         backends: BackendReport {
             photon: PhotonFlavor::Realtime,
+            photon_realtime: true,
+            photon_fusion: false,
+            photon_bolt: false,
             photon_voice: true,
             eos: false,
             playfab: true,
@@ -73,6 +77,7 @@ fn detection_report_serializes_camel_case() {
         "unityDataDir",
         "steamApiDir",
         "steamApiPaths",
+        "x86SteamApiPaths",
         "iniDir",
         "overlayProxyName",
         "steamlessApplied",
@@ -86,6 +91,9 @@ fn detection_report_serializes_camel_case() {
         backends.get("photonVoice").is_some(),
         "photonVoice missing: {backends}"
     );
+    assert!(backends.get("photonRealtime").is_some());
+    assert!(backends.get("photonFusion").is_some());
+    assert!(backends.get("photonBolt").is_some());
     assert!(backends.get("photon_voice").is_none());
 }
 

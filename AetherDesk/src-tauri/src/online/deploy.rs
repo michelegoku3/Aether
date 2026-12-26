@@ -23,9 +23,7 @@ use crate::online::config::{build_ini, harvest_dlc};
 use crate::online::detect::overlay_target;
 use crate::online::revert;
 use crate::online::state::{now_epoch_secs, OnlineStateStore};
-use crate::online::types::{
-    Conflict, DetectionReport, OnlineEnableRequest, OnlineRecord, PhotonFlavor,
-};
+use crate::online::types::{Conflict, DetectionReport, OnlineEnableRequest, OnlineRecord};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -529,7 +527,7 @@ pub fn required_plugins(
     request: &OnlineEnableRequest,
 ) -> Vec<&'static str> {
     let mut plugins = Vec::new();
-    if request.deploy_photon && detection.backends.photon != PhotonFlavor::None {
+    if request.deploy_photon && detection.backends.has_photon() {
         plugins.push("photon_universal");
     }
     if detection.backends.eos && request.deploy_eos_custom {

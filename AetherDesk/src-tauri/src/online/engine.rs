@@ -10,7 +10,7 @@ use crate::online::revert;
 use crate::online::state::OnlineStateStore;
 use crate::online::types::{
     Conflict, DetectionReport, OnlineActionResult, OnlineEnableRequest, OnlinePlan,
-    OnlineStateKind, OnlineStatus, PhotonFlavor, Prerequisites,
+    OnlineStateKind, OnlineStatus, Prerequisites,
 };
 use std::path::Path;
 
@@ -216,7 +216,7 @@ fn build_notices(
                 .to_string(),
         );
     }
-    if detection.backends.photon != PhotonFlavor::None {
+    if detection.backends.has_photon() {
         notices.push(
             "Photon detected: enable KeepGameApp (anonymous auth on the game's own app) \
              or provide your Photon app GUIDs (Realtime/Fusion and Voice when present)."

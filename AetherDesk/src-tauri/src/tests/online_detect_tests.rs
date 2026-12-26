@@ -701,3 +701,101 @@ fn multi_copy_steam_api64_lists_all_copies_with_primary_first() {
     )));
     assert_eq!(report.overlay_proxy_name.as_deref(), Some("version.dll"));
 }
+
+#[test]
+fn mono_photon_bolt_and_realtime_coexist_with_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "BoltGame.exe", b"MZ");
+    write(tmp.path(), "BoltGame_Data/Managed/Photon.Bolt.dll", b"bolt");
+    write(
+        tmp.path(),
+        "BoltGame_Data/Managed/PhotonRealtime.dll",
+        b"realtime",
+    );
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert!(report.backends.has_photon());
+    assert!(report.backends.has_photon_bolt());
+    assert!(report.backends.has_photon_realtime());
+    assert!(!report.backends.has_photon_fusion());
+    assert_eq!(report.backends.photon, PhotonFlavor::Bolt);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Photon Bolt") && w.contains("KeepGameApp")),
+        "expected Photon Bolt caveat warning, got {:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Realtime") && w.contains("KeepGameApp")),
+        "expected shared KeepGameApp warning for Bolt+Realtime, got {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn il2cpp_photon_bolt_from_metadata_strings() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "BoltIl2cpp.exe", b"MZ");
+    write(
+        tmp.path(),
+        "BoltIl2cpp_Data/il2cpp_data/Metadata/global-metadata.dat",
+        b"header BoltRuntimeSettings trailer",
+    );
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert!(report.backends.has_photon_bolt());
+    assert_eq!(report.backends.photon, PhotonFlavor::Bolt);
+}
+
+#[test]
+fn x64_game_collects_extra_x86_steam_api_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "MyGame.exe", b"MZthis-is-the-main-game");
+    write(tmp.path(), "MyGame_Data/Managed/Assembly-CSharp.dll", b"a");
+    write(
+        tmp.path(),
+        "MyGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"dll64",
+    );
+    write(
+        tmp.path(),
+        "MyGame_Data/Plugins/x86/steam_api.dll",
+        b"dll32-plugins",
+    );
+    write(tmp.path(), "Helper/steam_api.dll", b"dll32-helper");
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert_eq!(report.arch, GameArch::X64);
+    assert_eq!(report.steam_api_paths.len(), 1);
+    assert_eq!(report.x86_steam_api_paths.len(), 2);
+    assert!(report
+        .x86_steam_api_paths
+        .iter()
+        .any(|p| { ends_with_components(p, &["MyGame_Data", "Plugins", "x86", "steam_api.dll"]) }));
+    assert!(report
+        .x86_steam_api_paths
+        .iter()
+        .any(|p| ends_with_components(p, &["Helper", "steam_api.dll"])));
+}
+
+#[test]
+fn x86_game_leaves_x86_extra_steam_api_paths_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "OldGame.exe", b"MZ");
+    write(tmp.path(), "OldGame_Data/Managed/Assembly-CSharp.dll", b"a");
+    write(
+        tmp.path(),
+        "OldGame_Data/Plugins/x86/steam_api.dll",
+        b"dll32",
+    );
+
+    let report = GameInspector::inspect(tmp.path()).unwrap();
+    assert_eq!(report.arch, GameArch::X86);
+    assert_eq!(report.steam_api_paths.len(), 1);
+    assert!(report.x86_steam_api_paths.is_empty());
+}

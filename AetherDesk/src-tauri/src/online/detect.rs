@@ -77,6 +77,8 @@ const STR_FUSION: &[u8] = b"NetworkRunner";
 const STR_LOAD_BALANCING: &[u8] = b"LoadBalancingClient";
 const STR_PHOTON_NETWORK: &[u8] = b"PhotonNetwork";
 const STR_PHOTON_VOICE: &[u8] = b"PhotonVoice";
+const STR_BOLT_RUNTIME_SETTINGS: &[u8] = b"BoltRuntimeSettings";
+const STR_PHOTON_BOLT: &[u8] = b"Photon.Bolt";
 const STR_PLAYFAB_SETTINGS: &[u8] = b"PlayFabSettings";
 const STR_PLAYFAB_CLIENT_API: &[u8] = b"PlayFabClientAPI";
 const STR_COHERENCE_BRIDGE: &[u8] = b"CoherenceBridge";
@@ -110,11 +112,16 @@ impl GameInspector {
 
         crate::desk_log_debug!(
             "online",
-            "sm=uco2_detect event=done root={} engine={:?} arch={:?} steam_api_copies={} ini_dir={} overlay_proxy={:?} conflicts={} steamstub={} steamless={}",
+            "sm=uco2_detect event=done root={} engine={:?} arch={:?} steam_api_copies={} x86_extra_copies={} photon={:?} photon_layers=(rt={},fu={},bolt={}) ini_dir={} overlay_proxy={:?} conflicts={} steamstub={} steamless={}",
             report.game_root.display(),
             report.engine,
             report.arch,
             report.steam_api_paths.len(),
+            report.x86_steam_api_paths.len(),
+            report.backends.photon,
+            report.backends.has_photon_realtime(),
+            report.backends.has_photon_fusion(),
+            report.backends.has_photon_bolt(),
             report.ini_dir.display(),
             report.overlay_proxy_name,
             report.conflicts.len(),
@@ -180,6 +187,7 @@ impl GameInspector {
             Some(data_dir.join("Plugins").join("x86_64")),
         );
         let steam_api_paths = Self::steam_api_paths_for(root, arch, steam_api_dir.as_deref());
+        let x86_steam_api_paths = Self::x86_steam_api_paths_for(root, arch);
 
         let mut backends = Self::detect_backends_unity(data_dir);
         Self::merge_common_backends(&mut backends, root, steam_api_dir.as_deref());
@@ -208,6 +216,7 @@ impl GameInspector {
             unity_data_dir: Some(data_dir.to_path_buf()),
             steam_api_dir,
             steam_api_paths,
+            x86_steam_api_paths,
             ini_dir,
             overlay_proxy_name: None,
             backends,
@@ -231,6 +240,7 @@ impl GameInspector {
         // Unreal-convention fallback: the Shipping exe's dir.
         let steam_api_dir = Self::steam_api_dir_for(root, Some(exe_dir.clone()));
         let steam_api_paths = Self::steam_api_paths_for(root, arch, steam_api_dir.as_deref());
+        let x86_steam_api_paths = Self::x86_steam_api_paths_for(root, arch);
 
         let mut backends = BackendReport::default();
         // ANSI strings of the online modules in the exe (URL literals are
@@ -248,6 +258,7 @@ impl GameInspector {
             }
             if contains_bytes(&scan, STR_PHOTON_UNITY_NETWORKING) {
                 backends.photon = PhotonFlavor::Realtime;
+                backends.photon_realtime = true;
             }
         }
         Self::merge_common_backends(&mut backends, root, steam_api_dir.as_deref());
@@ -265,6 +276,7 @@ impl GameInspector {
             unity_data_dir: None,
             steam_api_dir,
             steam_api_paths,
+            x86_steam_api_paths,
             ini_dir: exe_dir,
             overlay_proxy_name: None,
             backends,
@@ -282,6 +294,7 @@ impl GameInspector {
     fn report_for_generic(root: &Path, steam_api_dir: &Path) -> DetectionReport {
         let arch = Self::arch_for(root);
         let steam_api_paths = Self::steam_api_paths_for(root, arch, Some(steam_api_dir));
+        let x86_steam_api_paths = Self::x86_steam_api_paths_for(root, arch);
         let mut backends = BackendReport::default();
         Self::merge_common_backends(&mut backends, root, Some(steam_api_dir));
 
@@ -304,6 +317,7 @@ impl GameInspector {
             unity_data_dir: None,
             steam_api_dir: Some(steam_api_dir.to_path_buf()),
             steam_api_paths,
+            x86_steam_api_paths,
             ini_dir: steam_api_dir.to_path_buf(),
             overlay_proxy_name: None,
             backends,
@@ -378,6 +392,27 @@ impl GameInspector {
         paths
     }
 
+    /// Extra 32-bit `steam_api.dll` copies inside a 64-bit game folder.
+    /// Leaving one on Valve's DLL lets 32-bit helpers talk to Steam as the
+    /// real app instead of the spoofed AppId.
+    fn x86_steam_api_paths_for(root: &Path, arch: GameArch) -> Vec<PathBuf> {
+        if arch != GameArch::X64 {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        for dir in Self::steam_api32_dirs(root) {
+            let candidate = dir.join(STEAM_API_DLL);
+            let key = candidate.to_string_lossy().to_ascii_lowercase();
+            if !paths
+                .iter()
+                .any(|existing: &PathBuf| existing.to_string_lossy().to_ascii_lowercase() == key)
+            {
+                paths.push(candidate);
+            }
+        }
+        paths
+    }
+
     // ------------------------------------------------------------------
     // Backend detection
     // ------------------------------------------------------------------
@@ -393,13 +428,12 @@ impl GameInspector {
 
         if managed.is_dir() {
             // ---- Mono: file presence in the managed assemblies ----
-            if managed.join("Fusion.Realtime.dll").is_file() {
-                backends.photon = PhotonFlavor::Fusion;
-            } else if managed.join("PhotonUnityNetworking.dll").is_file()
-                || managed.join("PhotonRealtime.dll").is_file()
-            {
-                backends.photon = PhotonFlavor::Realtime;
-            }
+            backends.photon_fusion = managed.join("Fusion.Realtime.dll").is_file();
+            backends.photon_realtime = managed.join("PhotonUnityNetworking.dll").is_file()
+                || managed.join("PhotonRealtime.dll").is_file();
+            backends.photon_bolt = managed.join("bolt.dll").is_file()
+                || managed.join("Photon.Bolt.dll").is_file()
+                || managed.join("PhotonBolt.dll").is_file();
             backends.photon_voice = managed.join("PhotonVoice.dll").is_file()
                 || managed.join("PhotonVoice.PUN.dll").is_file();
             backends.playfab = managed.join("PlayFabAllSDK.dll").is_file()
@@ -408,17 +442,29 @@ impl GameInspector {
         } else if metadata.is_file() {
             // ---- IL2CPP: strings in global-metadata.dat ----
             let scan = read_for_scan(&metadata).unwrap_or_default();
-            if contains_bytes(&scan, STR_FUSION) {
-                backends.photon = PhotonFlavor::Fusion;
-            } else if contains_bytes(&scan, STR_LOAD_BALANCING)
-                || contains_bytes(&scan, STR_PHOTON_NETWORK)
-            {
-                backends.photon = PhotonFlavor::Realtime;
-            }
+            backends.photon_fusion = contains_bytes(&scan, STR_FUSION);
+            backends.photon_realtime = contains_bytes(&scan, STR_LOAD_BALANCING)
+                || contains_bytes(&scan, STR_PHOTON_NETWORK);
+            backends.photon_bolt = contains_bytes(&scan, STR_BOLT_RUNTIME_SETTINGS)
+                || contains_bytes(&scan, STR_PHOTON_BOLT);
             backends.photon_voice = contains_bytes(&scan, STR_PHOTON_VOICE);
             backends.playfab = contains_bytes(&scan, STR_PLAYFAB_SETTINGS);
             backends.coherence = contains_bytes(&scan, STR_COHERENCE_BRIDGE);
         }
+
+        // Primary flavor priority: Fusion > Bolt > Realtime > None.
+        // Bolt takes precedence over Realtime because Bolt games frequently
+        // bundle PhotonRealtime.dll for Bolt's cloud path yet require Bolt's
+        // KeepGameApp constraint.
+        backends.photon = if backends.photon_fusion {
+            PhotonFlavor::Fusion
+        } else if backends.photon_bolt {
+            PhotonFlavor::Bolt
+        } else if backends.photon_realtime {
+            PhotonFlavor::Realtime
+        } else {
+            PhotonFlavor::None
+        };
 
         backends
     }
@@ -553,6 +599,29 @@ impl GameInspector {
         if arch == GameArch::X86 {
             warnings
                 .push("32-bit game: the x86 build (steam_api.dll) will be installed.".to_string());
+        }
+
+        if backends.has_photon_bolt() {
+            warnings.push(
+                "Photon Bolt detected. Bolt-specific networking is not implemented; \
+                 KeepGameApp can preserve the game's Bolt AppId, but connection success \
+                 depends on Bolt's auth policy and is not guaranteed."
+                    .to_string(),
+            );
+            let mut others = Vec::new();
+            if backends.has_photon_realtime() {
+                others.push("Realtime");
+            }
+            if backends.has_photon_fusion() {
+                others.push("Fusion");
+            }
+            if !others.is_empty() {
+                warnings.push(format!(
+                    "Photon Bolt was detected alongside {}. KeepGameApp applies to all \
+                     detected Photon protocols in this game.",
+                    others.join(" and ")
+                ));
+            }
         }
 
         if !backends.has_any() {

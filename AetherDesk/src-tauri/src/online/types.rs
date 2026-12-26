@@ -34,8 +34,8 @@ impl GameArch {
     }
 }
 
-/// Detected Photon variant (the `photon_universal` plugin is unique but the
-/// config INI differs between Realtime and Fusion).
+/// Detected primary Photon variant (`photon_universal` is one plugin DLL,
+/// while the INI section differs across Realtime, Fusion and Bolt).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PhotonFlavor {
@@ -43,16 +43,25 @@ pub enum PhotonFlavor {
     None,
     Realtime,
     Fusion,
+    Bolt,
 }
 
 /// Secondary multiplayer backends detected in the game.
 ///
 /// Each flag maps to a UCOnline2 plugin to deploy (or offer to the user)
-/// during configuration.
+/// during configuration. Games can ship multiple Photon layers simultaneously
+/// (e.g. Bolt + Realtime for Bolt's cloud path), so individual layer flags
+/// complement the primary `photon` flavor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendReport {
     pub photon: PhotonFlavor,
+    #[serde(default)]
+    pub photon_realtime: bool,
+    #[serde(default)]
+    pub photon_fusion: bool,
+    #[serde(default)]
+    pub photon_bolt: bool,
     pub photon_voice: bool,
     pub eos: bool,
     pub playfab: bool,
@@ -60,13 +69,29 @@ pub struct BackendReport {
 }
 
 impl BackendReport {
+    /// True when any Photon layer (Realtime, Fusion or Bolt) was detected.
+    pub fn has_photon(&self) -> bool {
+        self.photon != PhotonFlavor::None
+            || self.photon_realtime
+            || self.photon_fusion
+            || self.photon_bolt
+    }
+
+    pub fn has_photon_realtime(&self) -> bool {
+        self.photon_realtime || self.photon == PhotonFlavor::Realtime
+    }
+
+    pub fn has_photon_fusion(&self) -> bool {
+        self.photon_fusion || self.photon == PhotonFlavor::Fusion
+    }
+
+    pub fn has_photon_bolt(&self) -> bool {
+        self.photon_bolt || self.photon == PhotonFlavor::Bolt
+    }
+
     /// True when at least one secondary backend was detected.
     pub fn has_any(&self) -> bool {
-        self.photon != PhotonFlavor::None
-            || self.photon_voice
-            || self.eos
-            || self.playfab
-            || self.coherence
+        self.has_photon() || self.photon_voice || self.eos || self.playfab || self.coherence
     }
 }
 
@@ -115,6 +140,10 @@ pub struct DetectionReport {
     /// root copy and a `<Data>/Plugins/x86_64/` copy need all copies replaced.
     #[serde(default)]
     pub steam_api_paths: Vec<PathBuf>,
+    /// Extra 32-bit `steam_api.dll` copies found inside a 64-bit game tree.
+    /// Always empty for 32-bit games (their copies live in `steam_api_paths`).
+    #[serde(default)]
+    pub x86_steam_api_paths: Vec<PathBuf>,
     /// Where `union-crax.ini` goes: the running exe's directory (for Unreal
     /// NOT the game root — an ini there would be ignored).
     pub ini_dir: PathBuf,
