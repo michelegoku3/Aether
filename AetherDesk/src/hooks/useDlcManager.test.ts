@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dlcManagerReducer, filterDlcEntries, type DlcManagerState } from './useDlcManager';
+import { dlcManagerReducer, filterDlcEntries, planApplyOutcomeFeedback, type DlcManagerState } from './useDlcManager';
 import type { DlcCatalogEntry, GameDlcCatalogResponse } from '../types/dlc';
 
 function makeEntry(overrides: Partial<DlcCatalogEntry> = {}): DlcCatalogEntry {
@@ -84,5 +84,18 @@ describe('dlcManagerReducer', () => {
     expect(filterDlcEntries(entries, '', 'unlocked').map((e) => e.appId)).toEqual([2001]);
     expect(filterDlcEntries(entries, '', 'locked').map((e) => e.appId)).toEqual([2002, 2003]);
     expect(filterDlcEntries(entries, '2003', 'all').map((e) => e.appId)).toEqual([2003]);
+  });
+
+  it('returns warning toast and keeps skipped DLCs selected when decryption keys are missing', () => {
+    const partial = planApplyOutcomeFeedback(
+      ['Added 16 DLC(s) (16 depot key(s)). Skipped 2 DLC(s) missing decryption keys (App IDs: 1340390, 4318640).'],
+      [1340390, 4318640, 1340390]
+    );
+    expect(partial.toastKind).toBe('warning');
+    expect(partial.nextSelectedIds).toEqual([1340390, 4318640]);
+
+    const clean = planApplyOutcomeFeedback(['Added 16 DLC(s) (16 depot key(s)).'], []);
+    expect(clean.toastKind).toBe('success');
+    expect(clean.nextSelectedIds).toEqual([]);
   });
 });

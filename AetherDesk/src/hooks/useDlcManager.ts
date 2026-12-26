@@ -136,6 +136,21 @@ export function dlcManagerReducer(state: DlcManagerState, event: DlcManagerEvent
   }
 }
 
+export interface ApplyOutcomeFeedback {
+  toastKind: 'success' | 'warning';
+  message: string;
+  nextSelectedIds: number[];
+}
+
+export function planApplyOutcomeFeedback(messages: string[], missingKeysDlcs: number[]): ApplyOutcomeFeedback {
+  const uniqueMissing = Array.from(new Set(missingKeysDlcs));
+  return {
+    toastKind: uniqueMissing.length > 0 ? 'warning' : 'success',
+    message: messages.join(' '),
+    nextSelectedIds: uniqueMissing,
+  };
+}
+
 export function filterDlcEntries(entries: DlcCatalogEntry[], search: string, filter: DlcFilter): DlcCatalogEntry[] {
   const q = search.trim().toLowerCase();
   return entries.filter((entry) => {
@@ -219,6 +234,7 @@ export function useDlcManager(appId: number) {
 
       dispatch({ type: 'SET_BUSY', busy: { kind: 'applyingLua', label } });
       const messages: string[] = [];
+      const missingKeysDlcs: number[] = [];
       try {
         for (const dlcId of reenableIds) {
           const outcome = await invoke<DlcMutationOutcome>('toggle_lua_dlc', {
@@ -242,6 +258,7 @@ export function useDlcManager(appId: number) {
             source: null,
           });
           messages.push(outcome.message);
+          missingKeysDlcs.push(...outcome.missingKeysDlcs);
         }
 
         if (depotIds.length > 0) {
@@ -253,11 +270,22 @@ export function useDlcManager(appId: number) {
             source: mode === 'bundleExtract' ? (opts.depotSource ?? null) : null,
           });
           messages.push(outcome.message);
+          missingKeysDlcs.push(...outcome.missingKeysDlcs);
         }
 
         await reloadInPlace();
-        dispatch({ type: 'CLEAR_SELECTION' });
-        toast.success(messages.join(' '));
+        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
+        const feedback = planApplyOutcomeFeedback(messages, missingKeysDlcs);
+        if (feedback.nextSelectedIds.length > 0) {
+          dispatch({ type: 'SELECT_MANY', dlcIds: feedback.nextSelectedIds });
+        } else {
+          dispatch({ type: 'CLEAR_SELECTION' });
+        }
+        if (feedback.toastKind === 'warning') {
+          toast.warning(feedback.message);
+        } else {
+          toast.success(feedback.message);
+        }
       } catch (err: unknown) {
         await reloadInPlace();
         dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
@@ -283,6 +311,7 @@ export function useDlcManager(appId: number) {
           lastMessage = outcome.message;
         }
         await reloadInPlace();
+        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         dispatch({ type: 'CLEAR_SELECTION' });
         toast.success(dlcIds.length === 1 ? lastMessage : `Disabled ${dlcIds.length} DLC(s).`);
       } catch (err: unknown) {
@@ -309,6 +338,7 @@ export function useDlcManager(appId: number) {
           lastMessage = outcome.message;
         }
         await reloadInPlace();
+        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         dispatch({ type: 'CLEAR_SELECTION' });
         toast.success(dlcIds.length === 1 ? lastMessage : `Removed ${dlcIds.length} DLC(s).`);
       } catch (err: unknown) {
