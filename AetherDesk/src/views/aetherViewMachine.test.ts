@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { INITIAL_AETHER_VIEW_STATE, aetherViewReducer, getActiveUpdate, isAetherViewLocked } from './aetherViewMachine';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  INITIAL_AETHER_VIEW_STATE,
+  aetherViewReducer,
+  getActiveUpdate,
+  isAetherViewLocked,
+  logAetherViewTransition,
+} from './aetherViewMachine';
 
 describe('aetherViewMachine', () => {
   it('enforces mutually exclusive modals and rejects opening another modal while one is open', () => {
@@ -81,5 +87,34 @@ describe('aetherViewMachine', () => {
     const cancelled = aetherViewReducer(gated, { type: 'CANCEL_STEAM_GATE' });
     expect(cancelled).toEqual({ phase: 'idle' });
     expect(isAetherViewLocked(cancelled)).toBe(false);
+  });
+
+  it('keeps the reducer pure and emits exactly one log per transition or rejection', () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const event = { type: 'PROBE_STEAM_START' as const, action: { kind: 'installDll' as const } };
+      const next = aetherViewReducer(INITIAL_AETHER_VIEW_STATE, event);
+      expect(infoSpy).not.toHaveBeenCalled();
+
+      logAetherViewTransition(INITIAL_AETHER_VIEW_STATE, event, next);
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        '[sm=aether_view] event=PROBE_STEAM_START from=idle to=probingSteam action=installDll'
+      );
+
+      // Rejected transition logs once; idempotent FINISH from idle logs nothing.
+      const rejectedEvent = { type: 'OPEN_UNINSTALL_CONFIRM' as const };
+      const rejected = aetherViewReducer(next, rejectedEvent);
+      logAetherViewTransition(next, rejectedEvent, rejected);
+      expect(infoSpy).toHaveBeenCalledTimes(2);
+      expect(infoSpy).toHaveBeenLastCalledWith(
+        '[sm=aether_view] event=rejected_OPEN_UNINSTALL_CONFIRM phase=probingSteam'
+      );
+
+      logAetherViewTransition(INITIAL_AETHER_VIEW_STATE, { type: 'FINISH' }, INITIAL_AETHER_VIEW_STATE);
+      expect(infoSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      infoSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useRef, useState, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ResetSteamConfirmModal, UninstallDeskConfirmModal } from '../modals/UninstallDeskModal';
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
@@ -14,6 +14,7 @@ import {
   aetherViewReducer,
   getActiveUpdate,
   isAetherViewLocked,
+  logAetherViewTransition,
   type AetherViewEvent,
   type AetherViewState,
   type SteamGatedAction,
@@ -62,11 +63,11 @@ export const AetherView = memo(function AetherView({
   onUiLockChange,
   onActiveUpdateChange,
 }: AetherViewProps) {
-  const [state, dispatch] = useReducer(aetherViewReducer, INITIAL_AETHER_VIEW_STATE);
+  const [state, setState] = useState<AetherViewState>(INITIAL_AETHER_VIEW_STATE);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
 
-  // Mirrors the reducer state synchronously so rapid clicks within the same
-  // React tick see the updated phase and parent lock callbacks fire immediately.
+  // Mirrors the state synchronously so rapid clicks within the same React tick
+  // see the updated phase and parent lock callbacks fire immediately.
   const stateRef = useRef<AetherViewState>(state);
   stateRef.current = state;
   const onUiLockChangeRef = useRef(onUiLockChange);
@@ -77,6 +78,7 @@ export const AetherView = memo(function AetherView({
   const transition = useCallback((event: AetherViewEvent): AetherViewState => {
     const prev = stateRef.current;
     const next = aetherViewReducer(prev, event);
+    logAetherViewTransition(prev, event, next);
     if (next !== prev) {
       stateRef.current = next;
       const prevLocked = isAetherViewLocked(prev);
@@ -89,7 +91,7 @@ export const AetherView = memo(function AetherView({
       if (prevUpdate !== nextUpdate) {
         onActiveUpdateChangeRef.current?.(nextUpdate);
       }
-      dispatch(event);
+      setState(next);
     }
     return next;
   }, []);

@@ -78,124 +78,126 @@ export function getActiveUpdate(state: AetherViewState): ActiveUpdateKind | null
   }
 }
 
-function logTransition(event: AetherViewEvent, from: AetherViewState, to: AetherViewState, extra = ''): void {
-  const suffix = extra ? ` ${extra}` : '';
-  logSm('info', 'aether_view', `event=${event.type} from=${from.phase} to=${to.phase}${suffix}`, 'ui-aether');
+function transitionExtra(prev: AetherViewState, event: AetherViewEvent): string {
+  switch (event.type) {
+    case 'UNINSTALL_RESIDUALS_FOUND':
+      return `delete_user_data=${event.deleteUserData}`;
+    case 'START_DESK_UPDATE':
+      return `kind=${event.kind}`;
+    case 'HIDE_DESK_PROGRESS':
+      return prev.phase === 'runningDeskUpdate' ? `kind=${prev.kind}` : '';
+    case 'PROBE_STEAM_START':
+      return `action=${event.action.kind}`;
+    case 'STEAM_GATE_OPEN':
+      return prev.phase === 'probingSteam' ? `action=${prev.action.kind}` : '';
+    case 'RUN_STEAM_ACTION':
+      return prev.phase === 'probingSteam' || prev.phase === 'steamGate' ? `action=${prev.action.kind}` : '';
+    case 'CANCEL_STEAM_GATE':
+      return prev.phase === 'steamGate' ? `action=${prev.action.kind}` : '';
+    default:
+      return '';
+  }
 }
 
-function logRejected(event: AetherViewEvent, state: AetherViewState): AetherViewState {
-  logSm('info', 'aether_view', `event=rejected_${event.type} phase=${state.phase}`, 'ui-aether');
-  return state;
+/**
+ * Logs a state machine transition outside the pure reducer so React
+ * double-invocations and synchronous preview checks never emit duplicate lines.
+ */
+export function logAetherViewTransition(prev: AetherViewState, event: AetherViewEvent, next: AetherViewState): void {
+  if (next !== prev) {
+    const extra = transitionExtra(prev, event);
+    const suffix = extra ? ` ${extra}` : '';
+    logSm('info', 'aether_view', `event=${event.type} from=${prev.phase} to=${next.phase}${suffix}`, 'ui-aether');
+    return;
+  }
+  switch (event.type) {
+    case 'CANCEL_RESET_CONFIRM':
+    case 'HIDE_DESK_PROGRESS':
+    case 'CANCEL_STEAM_GATE':
+    case 'FINISH':
+      return;
+    default:
+      logSm('info', 'aether_view', `event=rejected_${event.type} phase=${prev.phase}`, 'ui-aether');
+  }
 }
 
 export function aetherViewReducer(state: AetherViewState, event: AetherViewEvent): AetherViewState {
   switch (event.type) {
     case 'OPEN_RESET_CONFIRM': {
-      if (state.phase !== 'idle') return logRejected(event, state);
-      const next: AetherViewState = { phase: 'resetPathConfirm' };
-      logTransition(event, state, next);
-      return next;
+      if (state.phase !== 'idle') return state;
+      return { phase: 'resetPathConfirm' };
     }
     case 'CANCEL_RESET_CONFIRM': {
       if (state.phase !== 'resetPathConfirm') return state;
-      const next: AetherViewState = { phase: 'idle' };
-      logTransition(event, state, next);
-      return next;
+      return { phase: 'idle' };
     }
     case 'OPEN_UNINSTALL_CONFIRM': {
-      if (state.phase !== 'idle') return logRejected(event, state);
-      const next: AetherViewState = { phase: 'uninstallConfirm', probing: false };
-      logTransition(event, state, next);
-      return next;
+      if (state.phase !== 'idle') return state;
+      return { phase: 'uninstallConfirm', probing: false };
     }
     case 'UNINSTALL_PROBE_START': {
-      if (state.phase !== 'uninstallConfirm' || state.probing) return logRejected(event, state);
-      const next: AetherViewState = { phase: 'uninstallConfirm', probing: true };
-      logTransition(event, state, next);
-      return next;
+      if (state.phase !== 'uninstallConfirm' || state.probing) return state;
+      return { phase: 'uninstallConfirm', probing: true };
     }
     case 'UNINSTALL_RESIDUALS_FOUND': {
-      if (state.phase !== 'uninstallConfirm' || !state.probing) return logRejected(event, state);
-      const next: AetherViewState = { phase: 'uninstallResetSteam', deleteUserData: event.deleteUserData };
-      logTransition(event, state, next, `delete_user_data=${event.deleteUserData}`);
-      return next;
+      if (state.phase !== 'uninstallConfirm' || !state.probing) return state;
+      return { phase: 'uninstallResetSteam', deleteUserData: event.deleteUserData };
     }
     case 'UNINSTALL_START_FINISH': {
       const allowed =
         (state.phase === 'uninstallConfirm' && state.probing) ||
         state.phase === 'uninstallResetSteam' ||
         (state.phase === 'steamGate' && state.action.kind === 'uninstallDesk');
-      if (!allowed) return logRejected(event, state);
-      const next: AetherViewState = { phase: 'runningAction', activeUpdate: null, action: 'uninstallDesk' };
-      logTransition(event, state, next);
-      return next;
+      if (!allowed) return state;
+      return { phase: 'runningAction', activeUpdate: null, action: 'uninstallDesk' };
     }
     case 'CANCEL_UNINSTALL': {
       if (state.phase === 'uninstallConfirm' && !state.probing) {
-        const next: AetherViewState = { phase: 'idle' };
-        logTransition(event, state, next);
-        return next;
+        return { phase: 'idle' };
       }
       if (state.phase === 'uninstallResetSteam') {
-        const next: AetherViewState = { phase: 'idle' };
-        logTransition(event, state, next);
-        return next;
+        return { phase: 'idle' };
       }
-      return logRejected(event, state);
+      return state;
     }
     case 'START_DESK_UPDATE': {
-      if (state.phase !== 'idle') return logRejected(event, state);
-      const next: AetherViewState = { phase: 'runningDeskUpdate', kind: event.kind, showProgress: true };
-      logTransition(event, state, next, `kind=${event.kind}`);
-      return next;
+      if (state.phase !== 'idle') return state;
+      return { phase: 'runningDeskUpdate', kind: event.kind, showProgress: true };
     }
     case 'HIDE_DESK_PROGRESS': {
       if (state.phase !== 'runningDeskUpdate' || !state.showProgress) return state;
-      const next: AetherViewState = { ...state, showProgress: false };
-      logTransition(event, state, next, `kind=${state.kind}`);
-      return next;
+      return { ...state, showProgress: false };
     }
     case 'PROBE_STEAM_START': {
       const allowed =
         state.phase === 'idle' ||
         (state.phase === 'resetPathConfirm' && event.action.kind === 'resetPath') ||
         (state.phase === 'uninstallResetSteam' && event.action.kind === 'uninstallDesk');
-      if (!allowed) return logRejected(event, state);
-      const next: AetherViewState = { phase: 'probingSteam', action: event.action };
-      logTransition(event, state, next, `action=${event.action.kind}`);
-      return next;
+      if (!allowed) return state;
+      return { phase: 'probingSteam', action: event.action };
     }
     case 'STEAM_GATE_OPEN': {
-      if (state.phase !== 'probingSteam') return logRejected(event, state);
-      const next: AetherViewState = { phase: 'steamGate', action: state.action };
-      logTransition(event, state, next, `action=${state.action.kind}`);
-      return next;
+      if (state.phase !== 'probingSteam') return state;
+      return { phase: 'steamGate', action: state.action };
     }
     case 'RUN_STEAM_ACTION': {
-      if (state.phase !== 'probingSteam' && state.phase !== 'steamGate') return logRejected(event, state);
+      if (state.phase !== 'probingSteam' && state.phase !== 'steamGate') return state;
       const action = state.action;
-      let next: AetherViewState;
       if (action.kind === 'syncSteam') {
-        next = { phase: 'runningSteamSync', mode: action.mode };
-      } else if (action.kind === 'installDll') {
-        next = { phase: 'runningAction', activeUpdate: 'dll-update', action: action.kind };
-      } else {
-        next = { phase: 'runningAction', activeUpdate: null, action: action.kind };
+        return { phase: 'runningSteamSync', mode: action.mode };
       }
-      logTransition(event, state, next, `action=${action.kind}`);
-      return next;
+      if (action.kind === 'installDll') {
+        return { phase: 'runningAction', activeUpdate: 'dll-update', action: action.kind };
+      }
+      return { phase: 'runningAction', activeUpdate: null, action: action.kind };
     }
     case 'CANCEL_STEAM_GATE': {
       if (state.phase !== 'steamGate') return state;
-      const next: AetherViewState = { phase: 'idle' };
-      logTransition(event, state, next, `action=${state.action.kind}`);
-      return next;
+      return { phase: 'idle' };
     }
     case 'FINISH': {
       if (state.phase === 'idle') return state;
-      const next: AetherViewState = { phase: 'idle' };
-      logTransition(event, state, next);
-      return next;
+      return { phase: 'idle' };
     }
   }
 }
