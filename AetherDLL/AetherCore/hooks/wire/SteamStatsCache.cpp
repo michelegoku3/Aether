@@ -14,6 +14,7 @@
 #include "hooks/wire/AchievementUserState.h"
 #include "hooks/wire/BackupIo.h"
 #include "hooks/wire/SchemaBuckets.h"
+#include "hooks/wire/StatsBinPolicy.h"
 #include "hooks/wire/UserStatsSnapshot.h"
 #include "utils/KeyValues.h"
 #include "utils/WinFile.h"
@@ -45,29 +46,66 @@ constexpr const char* kModule = "Wire.Achievement";
 std::mutex g_schemaMutex;
 std::unordered_map<steam::AppId, std::unordered_set<std::uint32_t>> g_schemaBuckets;
 std::unordered_set<steam::AppId> g_schemaParsed;
+std::unordered_set<steam::AppId> g_schemaCorruptLogged;
 
-std::unordered_set<std::uint32_t> ParseSchemaBuckets(const std::string& path) {
+bool ParseSchemaBuckets(const std::string& path, std::unordered_set<std::uint32_t>& out, std::size_t& outBytes) {
+    outBytes = 0;
     std::ifstream f(winfile::ToPath(path), std::ios::binary);
     if (!f.is_open())
-        return {};
+        return false;
     std::vector<std::uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    outBytes = buf.size();
+    if (buf.empty())
+        return false;
     detail::SchemaBucketWalker walker;
-    kv1::WalkBinary(buf.data(), buf.size(), walker);
-    return std::move(walker.buckets);
+    if (!kv1::WalkBinary(buf.data(), buf.size(), walker))
+        return false;
+    out = std::move(walker.buckets);
+    return true;
 }
 
-// Caller holds g_schemaMutex. A missing schema is NOT remembered as parsed: the
-// file can appear later in the same session (the library page transcribes one),
-// and the next lookup must then see the real bucket set.
+bool IsValidKv1File(const std::string& path) {
+    std::ifstream f(winfile::ToPath(path), std::ios::binary);
+    if (!f.is_open())
+        return false;
+    const std::vector<std::uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (buf.empty())
+        return false;
+    kv1::Visitor noop;
+    return kv1::WalkBinary(buf.data(), buf.size(), noop);
+}
+
+bool AtomicCopyFile(const std::string& src, const std::string& dst) {
+    const std::string staging = io::UniqueStagingPath(dst);
+    return winfile::CopyOverwrite(src, staging) && io::AtomicReplace(staging, dst);
+}
+
+// Caller holds g_schemaMutex. A missing or malformed schema is NOT remembered
+// as parsed: the file can appear or be repaired later in the same session, and
+// the next lookup must then see the real bucket set.
 const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId) {
     if (!g_schemaParsed.contains(appId)) {
         const std::string path =
             g_state.steamInstallPath + "\\appcache\\stats\\UserGameStatsSchema_" + std::to_string(appId) + ".bin";
         if (winfile::Exists(path)) {
-            g_schemaBuckets[appId] = ParseSchemaBuckets(path);
-            g_schemaParsed.insert(appId);
-            AC_LOG_DEBUG(kModule, "Backup: schema for AppID %u -> %zu achievement bucket(s).", appId,
-                         g_schemaBuckets[appId].size());
+            std::unordered_set<std::uint32_t> buckets;
+            std::size_t bytes = 0;
+            if (ParseSchemaBuckets(path, buckets, bytes)) {
+                g_schemaBuckets[appId] = std::move(buckets);
+                g_schemaParsed.insert(appId);
+                if (g_schemaCorruptLogged.erase(appId) > 0) {
+                    AC_LOG_INFO(kModule, "Backup: schema for AppID %u recovered -> %zu achievement bucket(s).", appId,
+                                g_schemaBuckets[appId].size());
+                } else {
+                    AC_LOG_DEBUG(kModule, "Backup: schema for AppID %u -> %zu achievement bucket(s).", appId,
+                                 g_schemaBuckets[appId].size());
+                }
+            } else if (g_schemaCorruptLogged.insert(appId).second) {
+                AC_LOG_WARN(kModule,
+                            "Backup: schema UserGameStatsSchema_%u.bin is unreadable or malformed (%zu byte(s)); "
+                            "ignoring until replaced.",
+                            appId, bytes);
+            }
         }
     }
     return g_schemaBuckets[appId];
@@ -77,7 +115,7 @@ const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId)
 // "Richness" evaluation of a UserGameStats file via the shared KV1 parser
 // (achieve::ParseUserState). When schemaBuckets is known, filters strictly to
 // achievement buckets so numeric counter stats (e.g. 7 -> 8) never trip the
-// monotone guard. -1 = unreadable.
+// monotone guard. -1 = unreadable or malformed.
 // ---------------------------------------------------------------------------
 
 int CountAchievementsInBinFileImpl(const std::string& path, const std::unordered_set<std::uint32_t>& schemaBuckets) {
@@ -85,8 +123,11 @@ int CountAchievementsInBinFileImpl(const std::string& path, const std::unordered
     if (!f.is_open())
         return -1;
     const std::vector<std::uint8_t> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (buf.empty())
+        return -1;
     achieve::UserState state;
-    achieve::ParseUserState(buf.data(), buf.size(), state);
+    if (!achieve::ParseUserState(buf.data(), buf.size(), state))
+        return -1;
     if (schemaBuckets.empty())
         return static_cast<int>(state.unlocked.size());
     int count = 0;
@@ -125,54 +166,102 @@ void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force
 
     const std::string userBin = "UserGameStats_" + std::to_string(accountId) + "_" + std::to_string(appId) + ".bin";
     const std::string schemaBin = "UserGameStatsSchema_" + std::to_string(appId) + ".bin";
+    const std::string srcUserBin = statsDir + "\\" + userBin;
+    const std::string dstUserBin = dstDir + "\\" + userBin;
+    const std::string srcSchemaBin = statsDir + "\\" + schemaBin;
+    const std::string dstSchemaBin = dstDir + "\\" + schemaBin;
 
-    if (winfile::Exists(statsDir + "\\" + userBin)) {
-        // MONOTONE GUARD: never overwrite a backup with a poorer cache. When
-        // the Steam cache was just wiped (login-reconcile), the source file
-        // holds FEWER achievements than the backup: then the backup is kept.
-        // Backups can only grow, never regress.
-        const std::string dstUserBin = dstDir + "\\" + userBin;
-        if (winfile::Exists(dstUserBin)) {
-            const auto buckets = SchemaBucketsFor(appId);
-            const int srcCount = CountAchievementsInBinFile(statsDir + "\\" + userBin, buckets);
-            const int dstCount = CountAchievementsInBinFile(dstUserBin, buckets);
-            if (srcCount >= 0 && dstCount >= 0 && srcCount < dstCount) {
-                // The client reads this file at login and draws the game page's
-                // achievements block from it, so a cache Steam emptied is what
-                // makes the section disappear. Refusing to copy is not enough:
-                // put the richer copy back where the client reads it.
-                const std::string staging = io::UniqueStagingPath(statsDir + "\\" + userBin);
-                if (winfile::CopyOverwrite(dstUserBin, staging) &&
-                    io::AtomicReplace(staging, statsDir + "\\" + userBin)) {
+    // Sync the schema first so a corrupted Steam schema healed from backup is
+    // immediately available to SchemaBucketsFor(appId) below.
+    if (winfile::Exists(srcSchemaBin)) {
+        const bool srcSchemaValid = IsValidKv1File(srcSchemaBin);
+        const bool dstSchemaExists = winfile::Exists(dstSchemaBin);
+        const bool dstSchemaValid = dstSchemaExists && IsValidKv1File(dstSchemaBin);
+        switch (policy::DecideSchemaBinAction(srcSchemaValid, dstSchemaExists, dstSchemaValid)) {
+        case policy::SchemaBinAction::CopyToBackup:
+            if (!AtomicCopyFile(srcSchemaBin, dstSchemaBin)) {
+                AC_LOG_WARN(kModule, "Backup: copy of %s failed.", schemaBin.c_str());
+            }
+            break;
+        case policy::SchemaBinAction::RestoreFromBackup:
+            if (AtomicCopyFile(dstSchemaBin, srcSchemaBin)) {
+                AC_LOG_WARN(kModule, "Backup: %s in Steam's cache was unreadable/malformed; restored valid backup.",
+                            schemaBin.c_str());
+            } else {
+                AC_LOG_WARN(kModule, "Backup: %s in Steam's cache is unreadable/malformed and backup restore failed.",
+                            schemaBin.c_str());
+            }
+            break;
+        case policy::SchemaBinAction::SkipCorruptSource:
+            AC_LOG_WARN(kModule, "Backup: %s in Steam's cache is unreadable/malformed and no backup exists; skipping.",
+                        schemaBin.c_str());
+            break;
+        case policy::SchemaBinAction::SkipBothCorrupt:
+            AC_LOG_WARN(kModule, "Backup: both Steam's cache and backup copy of %s are unreadable/malformed; skipping.",
+                        schemaBin.c_str());
+            break;
+        }
+    }
+
+    if (winfile::Exists(srcUserBin)) {
+        // MONOTONE & CORRUPTION GUARD: never overwrite a valid backup with a
+        // corrupt or poorer Steam cache. Restore the valid backup back into
+        // Steam's cache instead.
+        const auto buckets = SchemaBucketsFor(appId);
+        const int srcCount = CountAchievementsInBinFileImpl(srcUserBin, buckets);
+        const bool dstExists = winfile::Exists(dstUserBin);
+        const int dstCount = dstExists ? CountAchievementsInBinFileImpl(dstUserBin, buckets) : -1;
+
+        switch (policy::DecideStatsBinAction(srcCount, dstExists, dstCount)) {
+        case policy::StatsBinAction::RestoreFromBackup:
+            if (AtomicCopyFile(dstUserBin, srcUserBin)) {
+                if (srcCount < 0) {
+                    AC_LOG_WARN(kModule,
+                                "Backup: %s in Steam's cache was unreadable/malformed; restored valid backup (%d "
+                                "achievement(s)).",
+                                userBin.c_str(), dstCount);
+                } else {
                     AC_LOG_INFO(kModule,
                                 "Backup: %s lost achievements (%d now, %d in the backup); the backup copy is back in "
                                 "Steam's cache.",
                                 userBin.c_str(), srcCount, dstCount);
-                } else {
-                    AC_LOG_WARN(kModule,
-                                "Backup: %s lost achievements (%d now, %d in the backup) and the backup copy could "
-                                "not be restored.",
-                                userBin.c_str(), srcCount, dstCount);
                 }
-                // The schema is harmless to copy either way.
-                if (winfile::Exists(statsDir + "\\" + schemaBin)) {
-                    winfile::CopyOverwrite(statsDir + "\\" + schemaBin, dstDir + "\\" + schemaBin);
-                }
-                return;
+            } else if (srcCount < 0) {
+                AC_LOG_WARN(kModule,
+                            "Backup: %s in Steam's cache is unreadable/malformed and backup restore (%d "
+                            "achievement(s)) failed.",
+                            userBin.c_str(), dstCount);
+            } else {
+                AC_LOG_WARN(kModule,
+                            "Backup: %s lost achievements (%d now, %d in the backup) and the backup copy could "
+                            "not be restored.",
+                            userBin.c_str(), srcCount, dstCount);
             }
-        }
-        if (winfile::CopyOverwrite(statsDir + "\\" + userBin, dstUserBin)) {
-            AC_LOG_INFO(kModule, "Backup: copied %s to %s.", userBin.c_str(), dstDir.c_str());
-        } else {
-            AC_LOG_WARN(kModule, "Backup: copy of %s failed.", userBin.c_str());
+            break;
+        case policy::StatsBinAction::CopyToBackup:
+            if (dstExists && dstCount < 0) {
+                AC_LOG_WARN(kModule,
+                            "Backup: existing backup copy of %s was unreadable/malformed; replacing with Steam's "
+                            "valid copy (%d achievement(s)).",
+                            userBin.c_str(), srcCount);
+            }
+            if (AtomicCopyFile(srcUserBin, dstUserBin)) {
+                AC_LOG_INFO(kModule, "Backup: copied %s to %s.", userBin.c_str(), dstDir.c_str());
+            } else {
+                AC_LOG_WARN(kModule, "Backup: copy of %s failed.", userBin.c_str());
+            }
+            break;
+        case policy::StatsBinAction::SkipCorruptSource:
+            AC_LOG_WARN(kModule, "Backup: %s in Steam's cache is unreadable/malformed and no backup exists; skipping.",
+                        userBin.c_str());
+            break;
+        case policy::StatsBinAction::SkipBothCorrupt:
+            AC_LOG_WARN(kModule, "Backup: both Steam's cache and backup copy of %s are unreadable/malformed; skipping.",
+                        userBin.c_str());
+            break;
         }
     } else {
         AC_LOG_DEBUG(kModule, "Backup: %s not present yet in appcache\\stats.", userBin.c_str());
-    }
-    if (winfile::Exists(statsDir + "\\" + schemaBin)) {
-        if (!winfile::CopyOverwrite(statsDir + "\\" + schemaBin, dstDir + "\\" + schemaBin)) {
-            AC_LOG_WARN(kModule, "Backup: copy of %s failed.", schemaBin.c_str());
-        }
     }
 }
 

@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
         {"ticket_reply_policy", TicketReplyPolicyTest},
         {"ticket_warmup_policy", TicketWarmupPolicyTest},
         {"workshop_acf", WorkshopAcfTest},
+        {"stats_bin_policy", StatsBinPolicyTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},
