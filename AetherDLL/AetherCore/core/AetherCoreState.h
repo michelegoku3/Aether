@@ -18,6 +18,7 @@
 #include "diagnostics/HookTelemetry.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/license/LicenseDispatchPolicy.h"
+#include "hooks/steamclient/CloudGatePolicy.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
 #include "hooks/wire/AchievementUi.h"
@@ -306,16 +307,16 @@ struct AetherCoreState {
     };
     IpcSpecState ipcSpec;
 
-    // ---- Cloud gate (LicenseHooks) ------------------------------------------
-    // Per-process log dedup sets for the cloud-sync gating hooks, plus the
-    // total-blocks counter shown in the blocked log lines. Written by hook
-    // threads at runtime; logMutex guards every access.
+    // ---- Cloud gate (LicenseHooks + SteamUICloudHooks) ----------------------
+    // Bounded per-(app, stage) transition tracker and atomic block counters
+    // shared by the steamclient and SteamUI cloud-gating hooks. logMutex guards
+    // tracker access only and is never held across original function calls.
     struct CloudGateState {
         mutable std::mutex logMutex;
-        std::unordered_set<steam::AppId> blockedLogged;
-        std::unordered_set<steam::AppId> familyLogged;
-        std::unordered_set<std::uint64_t> syncBlockedLogged;
-        std::uint64_t totalBlocks = 0; // guarded by logMutex
+        hooks::cloud::CloudGateLogTracker tracker;
+        std::atomic<std::uint64_t> totalBlocks{0};
+        std::atomic<std::uint64_t> syncStateBlocks{0};
+        std::atomic<std::uint64_t> uiBulkBlocks{0};
     };
     CloudGateState cloudGate;
 

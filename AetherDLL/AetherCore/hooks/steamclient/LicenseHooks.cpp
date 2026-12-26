@@ -32,6 +32,8 @@ using IsCloudEnabledForApp_t = bool (*)(void*, AppId);
 IsCloudEnabledForApp_t o_IsCloudEnabledForApp = nullptr;
 using GetRemoteStorageSyncState_t = std::int32_t (*)(void*, AppId);
 GetRemoteStorageSyncState_t o_GetRemoteStorageSyncState = nullptr;
+using GetLastKnownSyncState_t = std::int32_t (*)(void*, AppId);
+GetLastKnownSyncState_t o_GetLastKnownSyncState = nullptr;
 using CloseAppCloud_t = bool (*)(void*, AppId);
 CloseAppCloud_t o_CloseAppCloud = nullptr;
 
@@ -112,68 +114,8 @@ void RecordCdKeySuppressed(AppId app) {
     ArmCdKeySummary();
 }
 
-// Cloud-gate log dedup + counters live in g_state.cloudGate
-// (centralized state; see AetherCoreState.h).
-
-enum class ERemoteSyncState : int32_t {
-    Disabled = 0,
-    Unknown = 1,
-    Synchronized = 2,
-};
-
-struct CloudPolicy {
-    bool tracked = false, managed = false, owned = false, familyShared = false, block = false;
-    const char* cls = "untracked";
-};
-const char* OwnershipClass(bool t, bool m, bool o, bool f) {
-    if (f)
-        return "family-shared";
-    if (o)
-        return "steam-provided";
-    if (m)
-        return "managed-unowned";
-    if (t)
-        return "lua-tracked";
-    return "untracked";
-}
-CloudPolicy GetPolicy(AppId id) {
-    CloudPolicy p;
-    p.managed = luadata::HasDepot(id);
-    p.tracked = luadata::IsConfigured(id);
-    p.owned = luadata::IsOwned(id);
-    // The behaviour keys on the licence, never on Aether's cosmetic owner
-    // banner: a banner app is a managed app whose cloud gate is the usual one,
-    // and the class a support log reads must say so.
-    p.familyShared = luadata::IsRealFamilyShare(id);
-    p.block = p.managed && !p.owned && !p.familyShared;
-    p.cls = OwnershipClass(p.tracked, p.managed, p.owned, p.familyShared);
-    return p;
-}
-uint64_t LogKey(AppId id, const char* stage) {
-    uint64_t h = (uint64_t)id << 32;
-    if (!stage)
-        return h;
-    while (*stage)
-        h = h * 131 + (unsigned char)*stage++;
-    return h;
-}
-bool ShouldBlock(AppId id, const char* stage) {
-    auto pol = GetPolicy(id);
-    if (!pol.block) {
-        if (pol.tracked || pol.managed || pol.owned || pol.familyShared) {
-            const char* s = stage ? stage : "unknown";
-            AC_LOG_DEBUG(kModule, "CloudGate %s appid=%u class=%s passthrough", s, id, pol.cls);
-        }
-        return false;
-    }
-    std::lock_guard<std::mutex> lk(g_state.cloudGate.logMutex);
-    if (g_state.cloudGate.syncBlockedLogged.insert(LogKey(id, stage)).second) {
-        const char* s = stage ? stage : "unknown";
-        AC_LOG_INFO(kModule, "CloudGate %s appid=%u class=%s BLOCKED", s, id, pol.cls);
-        diag::Record("cloud_gate_blocked", std::string(s) + " appid=" + std::to_string(id) + " class=" + pol.cls);
-    }
-    return true;
-}
+// Cloud-gate policy and transition tracker live in CloudGatePolicy.h and
+// g_state.cloudGate (centralized state; see AetherCoreState.h).
 
 // Address data is owned entirely by PatternEngine, which resolves hook
 // addresses from the per-build TOML pattern tables (cache or remote
@@ -208,65 +150,141 @@ bool h_RequiresLegacyCDKey(void* self, AppId appId, std::uint32_t* out) {
     return o_RequiresLegacyCDKey(self, appId, out);
 }
 bool h_IsCloudEnabledForApp(void* rs, AppId appId) {
-    auto pol = GetPolicy(appId);
-    if (pol.tracked && pol.familyShared) {
-        std::lock_guard<std::mutex> lk(g_state.cloudGate.logMutex);
-        if (g_state.cloudGate.familyLogged.insert(appId).second) {
-            AC_LOG_INFO(kModule, "IsCloud appid=%u family-shared ALLOW", appId);
-            diag::Record("cloud_family_allow", "appid=" + std::to_string(appId));
-        }
+    const auto in = ReadCloudGateInputs(appId);
+    const auto d = cloud::EvaluateCloudGate(in);
+    if (d.cloudEnabled == cloud::CloudEnabledAction::Allow) {
+        LogCloudGateTransition(appId, cloud::CloudGateStage::IsCloudEnabled, cloud::CloudGateOutcome::Allow,
+                               d.ownershipClass, "returned=true", "cloud_family_allow");
         return true;
     }
-    if (!pol.tracked || pol.owned) {
-        if (!o_IsCloudEnabledForApp)
-            return true;
-        return o_IsCloudEnabledForApp(rs, appId);
-    }
-    if (pol.managed) {
-        std::lock_guard<std::mutex> lk(g_state.cloudGate.logMutex);
-        if (g_state.cloudGate.blockedLogged.insert(appId).second) {
-            ++g_state.cloudGate.totalBlocks;
-            AC_LOG_INFO(kModule, "IsCloud appid=%u BLOCKED managed-unowned total=%llu", appId,
-                        (unsigned long long)g_state.cloudGate.totalBlocks);
-            diag::Record("cloud_blocked", "appid=" + std::to_string(appId));
-        }
+    if (d.cloudEnabled == cloud::CloudEnabledAction::Block) {
+        const auto total = g_state.cloudGate.totalBlocks.fetch_add(1, std::memory_order_relaxed) + 1;
+        const std::string detail = "returned=false total_blocks=" + std::to_string(total);
+        LogCloudGateTransition(appId, cloud::CloudGateStage::IsCloudEnabled, cloud::CloudGateOutcome::Block,
+                               d.ownershipClass, detail.c_str(), "cloud_blocked");
         return false;
     }
-    if (!o_IsCloudEnabledForApp)
-        return true;
-    return o_IsCloudEnabledForApp(rs, appId);
+    const bool raw = o_IsCloudEnabledForApp ? o_IsCloudEnabledForApp(rs, appId) : true;
+    if (in.IsInteresting()) {
+        LogCloudGateTransition(appId, cloud::CloudGateStage::IsCloudEnabled, cloud::CloudGateOutcome::Passthrough,
+                               d.ownershipClass, raw ? "raw=true" : "raw=false");
+    }
+    return raw;
 }
 std::int32_t h_GetRemoteStorageSyncState(void* rs, AppId appId) {
-    if (ShouldBlock(appId, "state")) {
+    const auto in = ReadCloudGateInputs(appId);
+    const auto d = cloud::EvaluateCloudGate(in);
+    if (d.syncState == cloud::CloudSyncAction::ForceSynchronized) {
         // Synchronized=2 ("up to date, no wait") avoids the wait dialog: some
         // Steam builds treat Disabled=0 as "needs check" and still show it.
-        auto res = (int32_t)ERemoteSyncState::Synchronized;
-        AC_LOG_INFO(kModule, "GetSyncState appid=%u -> %d Synchronized BLOCKED", appId, res);
-        diag::Record("cloud_state_blocked", "appid=" + std::to_string(appId) + " result=" + std::to_string(res));
+        const auto res = static_cast<std::int32_t>(cloud::ERemoteSyncState::Synchronized);
+        const auto count = g_state.cloudGate.syncStateBlocks.fetch_add(1, std::memory_order_relaxed) + 1;
+        const std::string detail = "returned=2/synchronized sync_blocks=" + std::to_string(count);
+        LogCloudGateTransition(appId, cloud::CloudGateStage::GetSyncState, cloud::CloudGateOutcome::Block,
+                               d.ownershipClass, detail.c_str(), "cloud_state_blocked");
         return res;
     }
-    if (!o_GetRemoteStorageSyncState)
-        return (int32_t)ERemoteSyncState::Unknown;
-    return o_GetRemoteStorageSyncState(rs, appId);
+    const std::int32_t raw = o_GetRemoteStorageSyncState ? o_GetRemoteStorageSyncState(rs, appId)
+                                                         : static_cast<std::int32_t>(cloud::ERemoteSyncState::Unknown);
+    if (in.IsInteresting()) {
+        const std::string detail = "raw=" + std::to_string(raw) + "/" + cloud::RemoteSyncStateName(raw);
+        LogCloudGateTransition(appId, cloud::CloudGateStage::GetSyncState, cloud::CloudGateOutcome::Passthrough,
+                               d.ownershipClass, detail.c_str());
+    }
+    return raw;
+}
+std::int32_t h_GetLastKnownSyncState(void* rs, AppId appId) {
+    const auto in = ReadCloudGateInputs(appId);
+    const auto d = cloud::EvaluateCloudGate(in);
+    if (d.syncState == cloud::CloudSyncAction::ForceSynchronized) {
+        // RunAutoCloudOnAppExit still writes localconfig.vdf last_sync_state=changeslocally
+        // when sync is disabled; returning Synchronized=2 prevents Steam from reporting
+        // OutOfSync on both direct IPC queries and internal CUserRemoteStorage reads.
+        const auto res = static_cast<std::int32_t>(cloud::ERemoteSyncState::Synchronized);
+        const auto count = g_state.cloudGate.syncStateBlocks.fetch_add(1, std::memory_order_relaxed) + 1;
+        const std::string detail = "returned=2/synchronized sync_blocks=" + std::to_string(count);
+        LogCloudGateTransition(appId, cloud::CloudGateStage::GetLastKnownSyncState, cloud::CloudGateOutcome::Block,
+                               d.ownershipClass, detail.c_str(), "cloud_last_sync_blocked");
+        return res;
+    }
+    const std::int32_t raw = o_GetLastKnownSyncState ? o_GetLastKnownSyncState(rs, appId)
+                                                     : static_cast<std::int32_t>(cloud::ERemoteSyncState::Unknown);
+    if (in.IsInteresting()) {
+        const std::string detail = "raw=" + std::to_string(raw) + "/" + cloud::RemoteSyncStateName(raw);
+        LogCloudGateTransition(appId, cloud::CloudGateStage::GetLastKnownSyncState,
+                               cloud::CloudGateOutcome::Passthrough, d.ownershipClass, detail.c_str());
+    }
+    return raw;
 }
 bool h_CloseAppCloud(void* rs, AppId appId) {
-    if (ShouldBlock(appId, "close")) {
-        AC_LOG_INFO(kModule, "CloseAppCloud appid=%u -> true immediate (fixes shutdown hang)", appId);
-        diag::Record("cloud_close_blocked", "appid=" + std::to_string(appId));
+    const auto in = ReadCloudGateInputs(appId);
+    const auto d = cloud::EvaluateCloudGate(in);
+    if (d.closeCloud == cloud::CloudCloseAction::ImmediateSuccess) {
+        LogCloudGateTransition(appId, cloud::CloudGateStage::CloseAppCloud, cloud::CloudGateOutcome::Block,
+                               d.ownershipClass, "returned=true", "cloud_close_blocked");
         return true;
     }
-    if (!o_CloseAppCloud)
-        return true;
-    return o_CloseAppCloud(rs, appId);
+    const bool raw = o_CloseAppCloud ? o_CloseAppCloud(rs, appId) : true;
+    if (in.IsInteresting()) {
+        LogCloudGateTransition(appId, cloud::CloudGateStage::CloseAppCloud, cloud::CloudGateOutcome::Passthrough,
+                               d.ownershipClass, raw ? "raw=true" : "raw=false");
+    }
+    return raw;
 }
 
 } // namespace
+
+cloud::CloudGateInputs ReadCloudGateInputs(steam::AppId appId) {
+    cloud::CloudGateInputs in{};
+    in.managed = luadata::HasDepot(appId);
+    in.tracked = luadata::IsConfigured(appId);
+    in.owned = luadata::IsOwned(appId);
+    // The behaviour keys on the licence, never on Aether's cosmetic owner
+    // banner: a banner app is a managed app whose cloud gate is the usual one,
+    // and the class a support log reads must say so.
+    in.familyShared = luadata::IsRealFamilyShare(appId);
+    return in;
+}
+
+void LogCloudGateTransition(steam::AppId appId, cloud::CloudGateStage stage, cloud::CloudGateOutcome outcome,
+                            const char* ownershipClass, const char* detail, const char* diagTag) {
+    cloud::CloudGateLogTransition tr{};
+    {
+        std::lock_guard<std::mutex> lk(g_state.cloudGate.logMutex);
+        tr = g_state.cloudGate.tracker.Record(appId, stage, outcome, ownershipClass);
+    }
+    if (tr.capacityReached) {
+        AC_LOG_WARN_ONCE(kModule,
+                         "CloudGate log tracker reached capacity (%zu entries); new (app, stage) pairs stay silent.",
+                         cloud::CloudGateLogTracker::kMaxTrackedEntries);
+        return;
+    }
+    if (!tr.shouldLog)
+        return;
+
+    const char* stageName = cloud::CloudGateStageName(stage);
+    const char* outcomeName = cloud::CloudGateOutcomeName(outcome);
+    const char* cls = ownershipClass ? ownershipClass : "unknown";
+    const char* extra = (detail && *detail) ? detail : "";
+    if (tr.isTransition) {
+        AC_LOG_INFO(kModule, "CloudGate stage=%s appid=%u class=%s action=%s transition=%s(%s)->%s(%s)%s%s", stageName,
+                    appId, cls, outcomeName, cloud::CloudGateOutcomeName(tr.previousOutcome), tr.previousClass,
+                    outcomeName, cls, *extra ? " " : "", extra);
+    } else {
+        AC_LOG_INFO(kModule, "CloudGate stage=%s appid=%u class=%s action=%s%s%s", stageName, appId, cls, outcomeName,
+                    *extra ? " " : "", extra);
+    }
+    if (diagTag && *diagTag) {
+        diag::Record(diagTag, std::string(stageName) + " appid=" + std::to_string(appId) + " class=" + cls);
+    }
+}
+
 void RegisterLicenseHooks(HMODULE steamclient) {
     if (!steamclient) {
         AC_LOG_ERROR(kModule, "steamclient module null");
         return;
     }
-    AC_LOG_INFO(kModule, "Registering FIXED v3 - minimal gates to avoid shutdown window");
+    AC_LOG_INFO(kModule, "Registering license/cloud compatibility hooks (including GetLastKnownSyncState).");
 
     // Address data is owned entirely by PatternEngine (see HookPattern): it
     // resolves every hook address from the per-build TOML pattern tables.
@@ -277,6 +295,7 @@ void RegisterLicenseHooks(HMODULE steamclient) {
     HookPattern("IsCloudEnabledForApp", "steamclient", steamclient, o_IsCloudEnabledForApp, h_IsCloudEnabledForApp);
     HookPattern("GetRemoteStorageSyncState", "steamclient", steamclient, o_GetRemoteStorageSyncState,
                 h_GetRemoteStorageSyncState);
+    HookPattern("GetLastKnownSyncState", "steamclient", steamclient, o_GetLastKnownSyncState, h_GetLastKnownSyncState);
     HookPattern("CloseAppCloud", "steamclient", steamclient, o_CloseAppCloud, h_CloseAppCloud);
 
     // Final per-hook status is reported by HookManager::InstallAll() and
