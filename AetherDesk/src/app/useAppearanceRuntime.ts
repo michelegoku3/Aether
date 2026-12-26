@@ -4,6 +4,7 @@ import { useCustomCss } from '../hooks/useCustomCss';
 import { usePersonalWallpaper } from '../hooks/usePersonalWallpaper';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import { toErrorMessage } from '../util/errors';
+import { logSm } from '../util/smLogger';
 
 const clampPercentage = (value: number) => Math.max(0, Math.min(100, value));
 
@@ -41,7 +42,7 @@ export function useAppearanceRuntime({ onSettingsApplied }: Params) {
       try {
         const settings = preloadedSettings ?? (await getSettings());
         if (!latestRefresh.isCurrent(token)) {
-          console.debug(`[sm=appearance_runtime] event=stale_discarded token=${token}`);
+          logSm('debug', 'appearance_runtime', `event=stale_discarded token=${token}`, 'ui-runtime');
           return;
         }
         applySettingsSnapshot(settings);
@@ -49,14 +50,19 @@ export function useAppearanceRuntime({ onSettingsApplied }: Params) {
         setWallpaperRevision((value) => value + 1);
         setThemeRevision((value) => value + 1);
         setLoadState({ phase: 'ready', data: settings });
-        console.debug(`[sm=appearance_runtime] event=applied token=${token}`);
+        logSm('debug', 'appearance_runtime', `event=applied token=${token}`, 'ui-runtime');
         void onSettingsApplied(settings);
       } catch (error) {
         if (!latestRefresh.isCurrent(token)) {
-          console.debug(`[sm=appearance_runtime] event=stale_error_discarded token=${token}`);
+          logSm('debug', 'appearance_runtime', `event=stale_error_discarded token=${token}`, 'ui-runtime');
           return;
         }
-        console.warn(`[sm=appearance_runtime] event=error token=${token} message=${toErrorMessage(error)}`);
+        logSm(
+          'warn',
+          'appearance_runtime',
+          `event=error token=${token} message=${toErrorMessage(error)}`,
+          'ui-runtime'
+        );
         setUseAlternativeGameCards(false);
         setCustomCssEnabled(false);
         setPersonalWallpaperEnabled(false);

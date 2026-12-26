@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useSingleFlight } from './asyncState';
+import { logSm } from '../util/smLogger';
 import {
   CLOUD_TRANSFER_PROGRESS_EVENT,
   type AppCloudState,
@@ -99,7 +100,7 @@ const INITIAL_STATE: CloudSavesState = {
 
 function logOperationTransition(event: string, from: CloudOperationState, to: CloudOperationState, extra = ''): void {
   const suffix = extra ? ` ${extra}` : '';
-  console.info(`[sm=cloud_saves] event=${event} from=${from.phase} to=${to.phase}${suffix}`);
+  logSm('info', 'cloud_saves', `event=${event} from=${from.phase} to=${to.phase}${suffix}`, 'ui-cloud');
 }
 
 function cloudSavesReducer(state: CloudSavesState, action: CloudSavesAction): CloudSavesState {
@@ -301,7 +302,12 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
     const epoch = ++remoteStatusEpochRef.current;
     remoteStatusInFlightRef.current += 1;
     dispatch({ type: 'REMOTE_CHECKING_CHANGED', checking: true });
-    console.debug(`[sm=cloud_remote_status] start epoch=${epoch} in_flight=${remoteStatusInFlightRef.current}`);
+    logSm(
+      'debug',
+      'cloud_remote_status',
+      `start epoch=${epoch} in_flight=${remoteStatusInFlightRef.current}`,
+      'ui-cloud'
+    );
     try {
       const list = await cloudFetchRemoteStatus();
       const map: Record<number, RemoteAppStatus> = {};
@@ -310,20 +316,26 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
       }
       if (epoch === remoteStatusEpochRef.current) {
         dispatch({ type: 'REMOTE_STATUS_REPLACED', map });
-        console.debug(`[sm=cloud_remote_status] applied epoch=${epoch} entries=${list.length}`);
+        logSm('debug', 'cloud_remote_status', `applied epoch=${epoch} entries=${list.length}`, 'ui-cloud');
       } else {
-        console.debug(
-          `[sm=cloud_remote_status] stale_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`
+        logSm(
+          'debug',
+          'cloud_remote_status',
+          `stale_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`,
+          'ui-cloud'
         );
       }
       return map;
     } catch (err) {
       if (epoch === remoteStatusEpochRef.current) {
-        console.warn(`[sm=cloud_remote_status] error epoch=${epoch} message=${toErrorMessage(err)}`);
+        logSm('warn', 'cloud_remote_status', `error epoch=${epoch} message=${toErrorMessage(err)}`, 'ui-cloud');
         notify(toErrorMessage(err), 'error');
       } else {
-        console.debug(
-          `[sm=cloud_remote_status] stale_error_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`
+        logSm(
+          'debug',
+          'cloud_remote_status',
+          `stale_error_discarded epoch=${epoch} current_epoch=${remoteStatusEpochRef.current}`,
+          'ui-cloud'
         );
       }
       return {};
@@ -331,15 +343,18 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
       remoteStatusInFlightRef.current = Math.max(0, remoteStatusInFlightRef.current - 1);
       if (remoteStatusInFlightRef.current === 0) {
         dispatch({ type: 'REMOTE_CHECKING_CHANGED', checking: false });
-        console.debug(`[sm=cloud_remote_status] idle epoch=${epoch}`);
+        logSm('debug', 'cloud_remote_status', `idle epoch=${epoch}`, 'ui-cloud');
       }
     }
   }, [notify]);
 
   const markAppSyncedInRemoteCache = useCallback((appId: number, syncedAt: number | null) => {
     const nextEpoch = ++remoteStatusEpochRef.current;
-    console.debug(
-      `[sm=cloud_remote_status] optimistic_sync app_id=${appId} epoch=${nextEpoch} in_flight=${remoteStatusInFlightRef.current}`
+    logSm(
+      'debug',
+      'cloud_remote_status',
+      `optimistic_sync app_id=${appId} epoch=${nextEpoch} in_flight=${remoteStatusInFlightRef.current}`,
+      'ui-cloud'
     );
     dispatch({ type: 'REMOTE_APP_MARKED_SYNCED', appId, syncedAt });
   }, []);
@@ -407,7 +422,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
         }
       });
       if (!outcome.ran) {
-        console.info(`[sm=cloud_saves] event=rejected_busy op=backup app_id=${appId}`);
+        logSm('info', 'cloud_saves', `event=rejected_busy op=backup app_id=${appId}`, 'ui-cloud');
         return null;
       }
       return outcome.value;
@@ -473,7 +488,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
         }
       });
       if (!outcome.ran) {
-        console.info(`[sm=cloud_saves] event=rejected_busy op=restore app_id=${appId}`);
+        logSm('info', 'cloud_saves', `event=rejected_busy op=restore app_id=${appId}`, 'ui-cloud');
         return null;
       }
       return outcome.value;
@@ -553,7 +568,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
         }
       });
       if (!outcome.ran) {
-        console.info(`[sm=cloud_saves] event=rejected_busy op=smartSync app_id=${appId}`);
+        logSm('info', 'cloud_saves', `event=rejected_busy op=smartSync app_id=${appId}`, 'ui-cloud');
         return null;
       }
       return outcome.value;
@@ -619,7 +634,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
         }
       });
       if (!outcome.ran) {
-        console.info(`[sm=cloud_saves] event=rejected_busy op=safetyRestore app_id=${appId}`);
+        logSm('info', 'cloud_saves', `event=rejected_busy op=safetyRestore app_id=${appId}`, 'ui-cloud');
         return false;
       }
       return outcome.value;
@@ -694,7 +709,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
       }
     });
     if (!outcome.ran) {
-      console.info('[sm=cloud_saves] event=rejected_busy op=syncAll');
+      logSm('info', 'cloud_saves', 'event=rejected_busy op=syncAll', 'ui-cloud');
       return [];
     }
     return outcome.value;

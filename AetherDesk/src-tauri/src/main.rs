@@ -357,6 +357,7 @@ fn main() {
             commands::logs::export_logs_bundle,
             commands::logs::export_log_source,
             commands::logs::set_session_log_level,
+            commands::logs::log_frontend_event,
             commands::cloud::cloud_get_status,
             commands::cloud::cloud_configure_provider,
             commands::cloud::cloud_cancel_auth,

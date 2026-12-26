@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { toErrorMessage } from '../util/errors';
+import { logSm } from '../util/smLogger';
 
 export interface StoreGameResult {
   id: number;
@@ -36,7 +37,7 @@ export const useStoreSearch = () => {
     setHasSearched(false);
     setActiveQuery('');
     setError(null);
-    console.info(`[sm=store_search] event=cleared gen=${requestId.current}`);
+    logSm('info', 'store_search', `event=cleared gen=${requestId.current}`, 'ui-store');
   };
 
   const applyResults = (query: string, games: StoreGameResult[]) => {
@@ -75,7 +76,12 @@ export const useStoreSearch = () => {
     try {
       const cached: CachedStoreSearchResponse = await invoke('get_cached_store_search', { query });
       if (requestId.current !== currentRequest) {
-        console.info(`[sm=store_search] event=ignored_stale gen=${currentRequest} current=${requestId.current}`);
+        logSm(
+          'info',
+          'store_search',
+          `event=ignored_stale gen=${currentRequest} current=${requestId.current}`,
+          'ui-store'
+        );
         return;
       }
 
@@ -94,7 +100,12 @@ export const useStoreSearch = () => {
 
       const initialResults: StoreGameResult[] = await invoke('search_store', { query });
       if (requestId.current !== currentRequest) {
-        console.info(`[sm=store_search] event=ignored_stale gen=${currentRequest} current=${requestId.current}`);
+        logSm(
+          'info',
+          'store_search',
+          `event=ignored_stale gen=${currentRequest} current=${requestId.current}`,
+          'ui-store'
+        );
         return;
       }
       applyResults(query, initialResults || []);

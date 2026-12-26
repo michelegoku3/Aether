@@ -578,6 +578,50 @@ fn export_log_source_sync(app: &tauri::AppHandle, mode: &str) -> Result<String, 
     Ok(format!("Exported {} to {}", file_name, dest.display()))
 }
 
+const MAX_FRONTEND_MODULE_CHARS: usize = 24;
+const MAX_FRONTEND_MESSAGE_CHARS: usize = 1024;
+
+/// Sanitizes a frontend log field to enforce the single-line, no-control-char
+/// log contract (`docs/shared_contracts.md` §10) and cap IPC payload length.
+fn sanitize_frontend_log_field(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    trimmed.chars().take(max_chars).collect()
+}
+
+fn parse_frontend_log_level(raw: &str) -> crate::core::logger::LogLevel {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "trace" => crate::core::logger::LogLevel::Trace,
+        "debug" => crate::core::logger::LogLevel::Debug,
+        "warn" | "warning" => crate::core::logger::LogLevel::Warn,
+        "error" => crate::core::logger::LogLevel::Error,
+        _ => crate::core::logger::LogLevel::Info,
+    }
+}
+
+/// Appends a structured frontend event (such as `sm=*` state-machine
+/// transitions) to `desk.log` so runtime diagnostics and exported AetherLogs
+/// bundles capture both backend and UI timelines together.
+#[tauri::command]
+pub fn log_frontend_event(level: String, module: String, message: String) {
+    let parsed_level = parse_frontend_log_level(&level);
+    let safe_module = sanitize_frontend_log_field(&module, MAX_FRONTEND_MODULE_CHARS, "ui");
+    let safe_message = sanitize_frontend_log_field(&message, MAX_FRONTEND_MESSAGE_CHARS, "(empty)");
+    crate::core::logger::write(parsed_level, &safe_module, &safe_message);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,5 +769,31 @@ mod tests {
         assert!(!env_json.contains("hc_live_secret"));
         assert!(!env_json.contains("toml_secret"));
         assert!(env_json.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn frontend_log_sanitizes_single_line_and_bounds_length() {
+        assert_eq!(
+            sanitize_frontend_log_field("sm=cloud_saves\nevent=OP_START\r\tfrom=idle", 64, "empty"),
+            "sm=cloud_saves event=OP_START  from=idle"
+        );
+        assert_eq!(sanitize_frontend_log_field("   \n\r ", 24, "ui"), "ui");
+        assert_eq!(sanitize_frontend_log_field("abcdef", 4, "ui"), "abcd");
+        assert_eq!(
+            parse_frontend_log_level("DEBUG"),
+            crate::core::logger::LogLevel::Debug
+        );
+        assert_eq!(
+            parse_frontend_log_level("warn"),
+            crate::core::logger::LogLevel::Warn
+        );
+        assert_eq!(
+            parse_frontend_log_level("error"),
+            crate::core::logger::LogLevel::Error
+        );
+        assert_eq!(
+            parse_frontend_log_level("unknown"),
+            crate::core::logger::LogLevel::Info
+        );
     }
 }

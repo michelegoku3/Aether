@@ -4,6 +4,7 @@ import { useLatestRequest, type AsyncState } from '../hooks/asyncState';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import type { DllStatusInfo } from '../types/ui';
 import { toErrorMessage } from '../util/errors';
+import { logSm } from '../util/smLogger';
 
 const NOT_INSTALLED: DllStatusInfo = {
   isInstalled: false,
@@ -23,7 +24,7 @@ export function useDllRuntime() {
       try {
         const settings = preloadedSettings ?? (await getSettings());
         if (!latestReq.isCurrent(token)) {
-          console.debug(`[sm=dll_runtime] event=stale_discarded token=${token}`);
+          logSm('debug', 'dll_runtime', `event=stale_discarded token=${token}`, 'ui-runtime');
           return;
         }
         if (!settings.steam_path?.trim()) return;
@@ -36,7 +37,7 @@ export function useDllRuntime() {
           invoke<string>('get_installed_dll_version'),
         ]);
         if (!latestReq.isCurrent(token)) {
-          console.debug(`[sm=dll_runtime] event=stale_discarded token=${token}`);
+          logSm('debug', 'dll_runtime', `event=stale_discarded token=${token}`, 'ui-runtime');
           return;
         }
         const nextStatus: DllStatusInfo = {
@@ -45,16 +46,19 @@ export function useDllRuntime() {
           isSteamBlocked: isBlocked,
         };
         setState({ phase: 'ready', data: nextStatus });
-        console.debug(
-          `[sm=dll_runtime] event=applied token=${token} installed=${isInstalled} blocked=${isBlocked} version=${nextStatus.installedVersion}`
+        logSm(
+          'debug',
+          'dll_runtime',
+          `event=applied token=${token} installed=${isInstalled} blocked=${isBlocked} version=${nextStatus.installedVersion}`,
+          'ui-runtime'
         );
       } catch (error) {
         if (!latestReq.isCurrent(token)) {
-          console.debug(`[sm=dll_runtime] event=stale_error_discarded token=${token}`);
+          logSm('debug', 'dll_runtime', `event=stale_error_discarded token=${token}`, 'ui-runtime');
           return;
         }
         const message = toErrorMessage(error);
-        console.error(`[sm=dll_runtime] event=error token=${token} message=${message}`);
+        logSm('error', 'dll_runtime', `event=error token=${token} message=${message}`, 'ui-runtime');
         setState({ phase: 'error', error: message, data: NOT_INSTALLED });
       }
     },

@@ -1,4 +1,5 @@
 import type { ActiveUpdateKind } from '../types/ui';
+import { logSm } from '../util/smLogger';
 
 /**
  * A Steam-side operation waiting for the "close Steam?" decision. The same
@@ -79,11 +80,11 @@ export function getActiveUpdate(state: AetherViewState): ActiveUpdateKind | null
 
 function logTransition(event: AetherViewEvent, from: AetherViewState, to: AetherViewState, extra = ''): void {
   const suffix = extra ? ` ${extra}` : '';
-  console.info(`[sm=aether_view] event=${event.type} from=${from.phase} to=${to.phase}${suffix}`);
+  logSm('info', 'aether_view', `event=${event.type} from=${from.phase} to=${to.phase}${suffix}`, 'ui-aether');
 }
 
 function logRejected(event: AetherViewEvent, state: AetherViewState): AetherViewState {
-  console.info(`[sm=aether_view] event=rejected_${event.type} phase=${state.phase}`);
+  logSm('info', 'aether_view', `event=rejected_${event.type} phase=${state.phase}`, 'ui-aether');
   return state;
 }
 
