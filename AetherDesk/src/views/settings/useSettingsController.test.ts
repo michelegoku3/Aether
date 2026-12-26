@@ -917,7 +917,7 @@ describe('useSettingsController', () => {
     mockInvokeCommands({
       ...commandDefaults({ ...settings, steam_store_add_button: true }),
       probe_steam_running: true,
-      close_steam: 'Settings saved and Steam closed.',
+      close_steam: 'Settings saved.',
     });
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));
@@ -939,7 +939,7 @@ describe('useSettingsController', () => {
     expect(invokeMock).toHaveBeenCalledWith('save_settings', expect.anything());
     expect(invokeMock).toHaveBeenCalledWith('close_steam');
     expect(result.current.steamClosePromptOpen).toBe(false);
-    expect(latestToast().text).toBe('Settings saved and Steam closed.');
+    expect(latestToast().text).toBe('Settings saved.');
   });
 
   it('saves immediately without prompting when Steam is closed', async () => {
@@ -1016,7 +1016,7 @@ describe('useSettingsController', () => {
     mockInvokeCommands({
       ...commandDefaults(enabled),
       probe_steam_running: true,
-      close_steam: 'Settings saved and Steam closed.',
+      close_steam: 'Settings saved.',
     });
     const params = createParams();
     const { result } = renderHook(() => useSettingsController(params));

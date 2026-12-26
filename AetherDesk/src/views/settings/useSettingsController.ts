@@ -322,9 +322,7 @@ export function useSettingsController(params: Params) {
           try {
             const message = await invoke<string>('close_steam');
             showStatus(
-              apiKeyWarning || devtoolsNote
-                ? `${apiKeyWarning}${devtoolsNote}`
-                : message || 'Settings saved and Steam closed.',
+              apiKeyWarning || devtoolsNote ? `${apiKeyWarning}${devtoolsNote}` : message || 'Settings saved.',
               apiKeyWarning || devtoolsNote ? 'error' : 'success'
             );
           } catch (err) {

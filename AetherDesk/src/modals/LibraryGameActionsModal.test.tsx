@@ -473,7 +473,7 @@ describe('Repair popup flow', () => {
         return {
           appId: 100,
           filesUpdated: 1,
-          message: 'Reset Steam update state for app 100. Start Steam to see the update.',
+          message: 'Reset Steam update state for app 100.',
         };
       }
       if (cmd === 'get_game_presence_state') return { mode: 'none', aetherOnline: false };
@@ -493,12 +493,7 @@ describe('Repair popup flow', () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith('reset_game_update_state', { appId: 100, allowSteamKill: true })
     );
-    await waitFor(() =>
-      expect(onStatus).toHaveBeenCalledWith(
-        'Reset Steam update state for app 100. Start Steam to see the update.',
-        'success'
-      )
-    );
+    await waitFor(() => expect(onStatus).toHaveBeenCalledWith('Reset Steam update state for app 100.', 'success'));
   });
 
   it('runs Clear Staging immediately without popup when Steam is already closed', async () => {

@@ -114,7 +114,7 @@ pub async fn reset_game_update_state(
             let paths = SteamAcfEditor::find_app_acf_paths(steam_path, app_id);
             if paths.is_empty() {
                 return Err(format!(
-                    "App {app_id} is not installed in Steam (no appmanifest_{app_id}.acf found)."
+                    "App {app_id} is not installed in Steam, no appmanifest_{app_id}.acf found."
                 ));
             }
             Ok(())
@@ -152,9 +152,9 @@ pub async fn reset_game_update_state(
 
     let files_updated = resets.iter().filter(|r| r.changed).count();
     let message = if files_updated > 0 {
-        format!("Reset Steam update state for app {app_id}. Start Steam to see the update.")
+        format!("Reset Steam update state for app {app_id}.")
     } else {
-        format!("Steam update state for app {app_id} was already flagged for update. Start Steam to see the update.")
+        format!("Steam update state for app {app_id} was already flagged for update.")
     };
 
     Ok(GameUpdateStateRepairReport {
@@ -271,7 +271,7 @@ pub async fn close_steam(app: tauri::AppHandle) -> Result<String, String> {
         crate::core::steam_process::close_steam(&steam_dir)?;
         crate::core::steam_monitor::mark(false);
         crate::desk_log_info!("lifecycle", "close_steam: Steam closed");
-        Ok("Settings saved and Steam closed.".to_string())
+        Ok("Settings saved.".to_string())
     })
     .await
     .map_err(|e| format!("close_steam task failed: {e}"))?

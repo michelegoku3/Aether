@@ -106,7 +106,7 @@ const summarizeManifestRepair = (
   }
   if (restored > 0) {
     return {
-      text: `${acfNote}Restored ${restored} from local backup and repaired ${report.generated} of ${report.pins} pinned manifest(s) (${report.installed} installed into depotcache).`,
+      text: `${acfNote}Restored ${restored} from local backup and repaired ${report.generated} of ${report.pins} pinned manifest(s).`,
       type: 'success',
     };
   }
