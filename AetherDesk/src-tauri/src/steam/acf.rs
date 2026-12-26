@@ -46,6 +46,24 @@ pub struct InstalledDepotRepair {
     pub restored_gid: String,
 }
 
+/// Outcome of resetting a stuck `appmanifest_<app>.acf` update state offline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckUpdateReset {
+    pub app_id: u32,
+    pub acf_path: PathBuf,
+    pub previous_state_flags: Option<String>,
+    pub previous_target_build_id: Option<String>,
+    pub changed: bool,
+}
+
+/// Counts of Steam download staging artifacts removed for one app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingCleanupStats {
+    pub dirs_removed: usize,
+    pub files_removed: usize,
+}
+
 /// Owns minimal, safe edits of an existing `appmanifest_*.acf` file.
 ///
 /// The only field it writes is `InstalledDepots`, and only to restore a GID
@@ -475,6 +493,131 @@ impl SteamAcfEditor {
         Ok(repairs)
     }
 
+    /// Returns every existing `appmanifest_<app_id>.acf` path across all Steam
+    /// libraries.
+    pub fn find_app_acf_paths(steam_path: &str, app_id: u32) -> Vec<PathBuf> {
+        SteamLibraryScanner::new(steam_path)
+            .discover_library_paths()
+            .into_iter()
+            .map(|library| Self::for_app(&library, app_id).path)
+            .filter(|path| path.exists())
+            .collect()
+    }
+
+    /// Resets a stuck ACF update state (`StateFlags` → `"6"`, `TargetBuildID` →
+    /// `"0"`) so Steam re-evaluates the app as update-required on next start.
+    ///
+    /// Must only run while Steam is closed: Steam keeps ACFs in RAM and would
+    /// overwrite an on-disk edit on its next flush.
+    pub fn reset_stuck_update_state(
+        &self,
+        expected_app_id: u32,
+    ) -> Result<StuckUpdateReset, String> {
+        let content = self.read_raw()?;
+        let lines: Vec<String> = content.lines().map(str::to_string).collect();
+        let (updated_lines, previous_state_flags, previous_target_build_id, changed) =
+            Self::reset_stuck_update_state_in(&lines, expected_app_id)?;
+
+        if changed {
+            let line_ending = if content.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let mut next = updated_lines.join(line_ending);
+            if content.ends_with('\n') {
+                next.push_str(line_ending);
+            }
+            self.write_content(&content, &next)?;
+        }
+
+        Ok(StuckUpdateReset {
+            app_id: expected_app_id,
+            acf_path: self.path.clone(),
+            previous_state_flags,
+            previous_target_build_id,
+            changed,
+        })
+    }
+
+    /// Pure half of [`Self::reset_stuck_update_state`]: verifies the VDF
+    /// document is complete and belongs to `expected_app_id`, then sets
+    /// top-level `StateFlags` to `"6"` and `TargetBuildID` (when present) to
+    /// `"0"` while preserving formatting byte-for-byte.
+    pub(crate) fn reset_stuck_update_state_in(
+        lines: &[String],
+        expected_app_id: u32,
+    ) -> Result<(Vec<String>, Option<String>, Option<String>, bool), String> {
+        let mut depth: i32 = 0;
+        let mut saw_section = false;
+        let mut state_flags_line: Option<(usize, String)> = None;
+        let mut target_build_line: Option<(usize, String)> = None;
+        let mut recorded_app_id: Option<u32> = None;
+
+        for (index, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed == "{" {
+                depth += 1;
+                saw_section = true;
+                continue;
+            }
+            if trimmed == "}" {
+                if depth == 0 {
+                    return Err("App manifest VDF has unbalanced braces.".to_string());
+                }
+                depth -= 1;
+                continue;
+            }
+            if depth != 1 {
+                continue;
+            }
+            let Some(caps) = KEY_VALUE_RE.captures(line) else {
+                continue;
+            };
+            let key = &caps[1];
+            let value = caps[2].to_string();
+            if recorded_app_id.is_none() && key.eq_ignore_ascii_case("appid") {
+                recorded_app_id = value.parse::<u32>().ok();
+            } else if state_flags_line.is_none() && key.eq_ignore_ascii_case("StateFlags") {
+                state_flags_line = Some((index, value));
+            } else if target_build_line.is_none() && key.eq_ignore_ascii_case("TargetBuildID") {
+                target_build_line = Some((index, value));
+            }
+        }
+
+        if !saw_section || depth != 0 {
+            return Err("App manifest VDF is incomplete or truncated.".to_string());
+        }
+        if let Some(found_app_id) = recorded_app_id {
+            if found_app_id != expected_app_id {
+                return Err(format!(
+                    "App manifest belongs to AppID {found_app_id}, expected {expected_app_id}."
+                ));
+            }
+        }
+        let Some((state_idx, prev_state)) = state_flags_line else {
+            return Err("App manifest has no top-level StateFlags field.".to_string());
+        };
+
+        let mut out = lines.to_vec();
+        let mut changed = false;
+        if prev_state != "6" {
+            out[state_idx] = Self::rewrite_value(&out[state_idx], "StateFlags", "6")?;
+            changed = true;
+        }
+        let prev_target = if let Some((target_idx, prev)) = target_build_line {
+            if prev != "0" {
+                out[target_idx] = Self::rewrite_value(&out[target_idx], "TargetBuildID", "0")?;
+                changed = true;
+            }
+            Some(prev)
+        } else {
+            None
+        };
+
+        Ok((out, Some(prev_state), prev_target, changed))
+    }
+
     fn depot_cache_dirs(steam_path: &str) -> Vec<PathBuf> {
         let root = PathBuf::from(steam_path);
         vec![
@@ -539,6 +682,80 @@ impl SteamAcfEditor {
         }
         Ok(format!("{}\"{}\"{}", &caps[1], new_value, &caps[2]))
     }
+}
+
+/// Removes Steam download staging artifacts for `app_id` inside one
+/// `steamapps` directory (`downloading/<app_id>`, `temp/<app_id>`, and
+/// `downloading/state_<app_id>_*.patch`). Leaves installed game files under
+/// `common/` and every other app's staging untouched.
+pub fn clear_download_staging_in_steamapps(
+    steamapps_dir: &Path,
+    app_id: u32,
+) -> Result<StagingCleanupStats, String> {
+    let mut stats = StagingCleanupStats::default();
+    let app_str = app_id.to_string();
+
+    for sub in ["downloading", "temp"] {
+        let target_dir = steamapps_dir.join(sub).join(&app_str);
+        if target_dir.is_dir() {
+            fs::remove_dir_all(&target_dir).map_err(|e| {
+                format!(
+                    "Failed to remove staging folder {}: {e}",
+                    target_dir.display()
+                )
+            })?;
+            stats.dirs_removed += 1;
+        }
+    }
+
+    let downloading_dir = steamapps_dir.join("downloading");
+    if downloading_dir.is_dir() {
+        let patch_prefix = format!("state_{app_id}_");
+        let entries = fs::read_dir(&downloading_dir).map_err(|e| {
+            format!(
+                "Failed to scan downloading folder {}: {e}",
+                downloading_dir.display()
+            )
+        })?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with(&patch_prefix) && lower.ends_with(".patch") {
+                fs::remove_file(&path).map_err(|e| {
+                    format!("Failed to remove staging patch {}: {e}", path.display())
+                })?;
+                stats.files_removed += 1;
+            }
+        }
+    }
+
+    Ok(stats)
+}
+
+/// Clears download staging artifacts for `app_id` across every Steam library
+/// folder (Steam may stage downloads in a different library than the install
+/// target).
+pub fn clear_download_staging_for_app(
+    steam_path: &str,
+    app_id: u32,
+) -> Result<StagingCleanupStats, String> {
+    let mut total = StagingCleanupStats::default();
+    for library in SteamLibraryScanner::new(steam_path).discover_library_paths() {
+        let steamapps = library.join("steamapps");
+        if !steamapps.is_dir() {
+            continue;
+        }
+        let part = clear_download_staging_in_steamapps(&steamapps, app_id)?;
+        total.dirs_removed += part.dirs_removed;
+        total.files_removed += part.files_removed;
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -777,5 +994,104 @@ mod tests {
         ];
         let chosen = SteamAcfEditor::select_local_manifest(&entry, &candidates).unwrap();
         assert_eq!(chosen.gid, "200");
+    }
+
+    #[test]
+    fn reset_stuck_update_state_sets_state_flags_6_and_target_build_0() {
+        let directory = tempfile::tempdir().unwrap();
+        let steam = directory.path();
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        let acf_content = concat!(
+            "\"AppState\"\r\n",
+            "{\r\n",
+            "\t\"appid\"\t\t\"1643320\"\r\n",
+            "\t\"StateFlags\"\t\t\"4\"\r\n",
+            "\t\"buildid\"\t\t\"27328483\"\r\n",
+            "\t\"TargetBuildID\"\t\t\"27465765\"\r\n",
+            "\t\"InstalledDepots\"\r\n",
+            "\t{\r\n",
+            "\t\t\"1643321\"\r\n",
+            "\t\t{\r\n",
+            "\t\t\t\"manifest\"\t\t\"3209184840178594215\"\r\n",
+            "\t\t}\r\n",
+            "\t}\r\n",
+            "}\r\n"
+        );
+        let acf_path = steam.join("steamapps").join("appmanifest_1643320.acf");
+        std::fs::write(&acf_path, acf_content).unwrap();
+
+        let reset = SteamAcfEditor::for_app(steam, 1643320)
+            .reset_stuck_update_state(1643320)
+            .unwrap();
+        assert!(reset.changed);
+        assert_eq!(reset.previous_state_flags.as_deref(), Some("4"));
+        assert_eq!(reset.previous_target_build_id.as_deref(), Some("27465765"));
+
+        let written = std::fs::read_to_string(&acf_path).unwrap();
+        assert!(written.contains("\t\"StateFlags\"\t\t\"6\"\r\n"));
+        assert!(written.contains("\t\"TargetBuildID\"\t\t\"0\"\r\n"));
+        assert!(written.contains("\t\"buildid\"\t\t\"27328483\"\r\n"));
+        assert!(written.contains("\t\t\t\"manifest\"\t\t\"3209184840178594215\"\r\n"));
+    }
+
+    #[test]
+    fn reset_stuck_update_state_rejects_torn_or_mismatched_acf() {
+        let torn = vec![
+            "\"AppState\"".to_string(),
+            "{".to_string(),
+            "\t\"StateFlags\"\t\t\"4\"".to_string(),
+        ];
+        assert!(SteamAcfEditor::reset_stuck_update_state_in(&torn, 1643320).is_err());
+
+        let wrong_app: Vec<String> = ACF.lines().map(str::to_string).collect();
+        assert!(SteamAcfEditor::reset_stuck_update_state_in(&wrong_app, 999999).is_err());
+    }
+
+    #[test]
+    fn clear_download_staging_removes_only_target_app_artifacts() {
+        let directory = tempfile::tempdir().unwrap();
+        let steamapps = directory.path().join("steamapps");
+        let dl_target = steamapps.join("downloading").join("1643320");
+        let dl_other = steamapps.join("downloading").join("730");
+        let temp_target = steamapps.join("temp").join("1643320");
+        let temp_other = steamapps.join("temp").join("730");
+        let common_target = steamapps.join("common").join("Stalker2");
+
+        std::fs::create_dir_all(&dl_target).unwrap();
+        std::fs::create_dir_all(&dl_other).unwrap();
+        std::fs::create_dir_all(&temp_target).unwrap();
+        std::fs::create_dir_all(&temp_other).unwrap();
+        std::fs::create_dir_all(&common_target).unwrap();
+        std::fs::write(dl_target.join("chunk.bin"), b"partial").unwrap();
+        std::fs::write(temp_target.join("tmp.bin"), b"tmp").unwrap();
+        std::fs::write(
+            steamapps
+                .join("downloading")
+                .join("state_1643320_1643321.patch"),
+            b"patch",
+        )
+        .unwrap();
+        std::fs::write(
+            steamapps.join("downloading").join("state_730_731.patch"),
+            b"other-patch",
+        )
+        .unwrap();
+
+        let stats = clear_download_staging_in_steamapps(&steamapps, 1643320).unwrap();
+        assert_eq!(stats.dirs_removed, 2);
+        assert_eq!(stats.files_removed, 1);
+        assert!(!dl_target.exists());
+        assert!(!temp_target.exists());
+        assert!(!steamapps
+            .join("downloading")
+            .join("state_1643320_1643321.patch")
+            .exists());
+        assert!(dl_other.exists());
+        assert!(temp_other.exists());
+        assert!(steamapps
+            .join("downloading")
+            .join("state_730_731.patch")
+            .exists());
+        assert!(common_target.exists());
     }
 }
