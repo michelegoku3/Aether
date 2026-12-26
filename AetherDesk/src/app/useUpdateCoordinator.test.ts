@@ -163,4 +163,81 @@ describe('useUpdateCoordinator', () => {
     });
     expect(result.current.steamUpdateAdvisory).toEqual(secondAdvisory);
   });
+
+  it('ignores out-of-order Desk and DLL update checks and Desk version loads', async () => {
+    let resolveDesk1!: (value: unknown) => void;
+    let resolveDesk2!: (value: unknown) => void;
+    let deskCalls = 0;
+
+    let resolveDll1!: (value: unknown) => void;
+    let resolveDll2!: (value: unknown) => void;
+    let dllCalls = 0;
+
+    let resolveVer1!: (value: unknown) => void;
+    let resolveVer2!: (value: unknown) => void;
+    let verCalls = 0;
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'check_aether_desk_update') {
+        deskCalls += 1;
+        return new Promise((resolve) => {
+          if (deskCalls === 1) resolveDesk1 = resolve;
+          else resolveDesk2 = resolve;
+        });
+      }
+      if (cmd === 'check_aether_dll_update') {
+        dllCalls += 1;
+        return new Promise((resolve) => {
+          if (dllCalls === 1) resolveDll1 = resolve;
+          else resolveDll2 = resolve;
+        });
+      }
+      if (cmd === 'get_desk_version') {
+        verCalls += 1;
+        return new Promise((resolve) => {
+          if (verCalls === 1) resolveVer1 = resolve;
+          else resolveVer2 = resolve;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const { result } = renderHook(() => useUpdateCoordinator());
+
+    let pDesk1!: Promise<void>;
+    let pDesk2!: Promise<void>;
+    let pDll1!: Promise<void>;
+    let pDll2!: Promise<void>;
+    let pVer1!: Promise<void>;
+    let pVer2!: Promise<void>;
+
+    act(() => {
+      pDesk1 = result.current.checkDeskUpdates();
+      pDesk2 = result.current.checkDeskUpdates();
+      pDll1 = result.current.checkDllUpdates(settings);
+      pDll2 = result.current.checkDllUpdates(settings);
+      pVer1 = result.current.loadDeskVersion();
+      pVer2 = result.current.loadDeskVersion();
+    });
+
+    await act(async () => {
+      resolveDesk2({ update_available: false, is_test: false, installed_version: '2.0.0' });
+      resolveDll2({ update_available: false, is_test: false });
+      resolveVer2('2.0.0');
+      await Promise.all([pDesk2, pDll2, pVer2]);
+    });
+
+    await act(async () => {
+      resolveDesk1({ update_available: true, is_test: true, installed_version: '1.0.0' });
+      resolveDll1({ update_available: true, is_test: true });
+      resolveVer1('1.0.0');
+      await Promise.all([pDesk1, pDll1, pVer1]);
+    });
+
+    expect(result.current.deskUpdateAvailable).toBe(false);
+    expect(result.current.deskUpdateIsTest).toBe(false);
+    expect(result.current.dllUpdateAvailable).toBe(false);
+    expect(result.current.dllUpdateIsTest).toBe(false);
+    expect(result.current.deskVersion).toBe('2.0.0');
+  });
 });

@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react';
+import { useLatestRequest, type AsyncState } from '../hooks/asyncState';
 import { useCustomCss } from '../hooks/useCustomCss';
 import { usePersonalWallpaper } from '../hooks/usePersonalWallpaper';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
+import { toErrorMessage } from '../util/errors';
 
 const clampPercentage = (value: number) => Math.max(0, Math.min(100, value));
 
@@ -20,7 +22,8 @@ export function useAppearanceRuntime({ onSettingsApplied }: Params) {
   const [wallpaperRevision, setWallpaperRevision] = useState(0);
   const [themeRevision, setThemeRevision] = useState(0);
   const [settingsRevision, setSettingsRevision] = useState(0);
-  const [settingsReady, setSettingsReady] = useState(false);
+  const [loadState, setLoadState] = useState<AsyncState<AppSettings>>({ phase: 'idle' });
+  const latestRefresh = useLatestRequest();
 
   const applySettingsSnapshot = useCallback((settings: AppSettings) => {
     setUseAlternativeGameCards(Boolean(settings.use_alternative_game_cards));
@@ -33,25 +36,37 @@ export function useAppearanceRuntime({ onSettingsApplied }: Params) {
 
   const refresh = useCallback(
     async (preloadedSettings?: AppSettings) => {
+      const token = latestRefresh.begin();
+      setLoadState((prev) => ({ phase: 'loading', data: 'data' in prev ? prev.data : undefined }));
       try {
         const settings = preloadedSettings ?? (await getSettings());
+        if (!latestRefresh.isCurrent(token)) {
+          console.debug(`[sm=appearance_runtime] event=stale_discarded token=${token}`);
+          return;
+        }
         applySettingsSnapshot(settings);
         setSettingsRevision((value) => value + 1);
         setWallpaperRevision((value) => value + 1);
         setThemeRevision((value) => value + 1);
+        setLoadState({ phase: 'ready', data: settings });
+        console.debug(`[sm=appearance_runtime] event=applied token=${token}`);
         void onSettingsApplied(settings);
-      } catch {
+      } catch (error) {
+        if (!latestRefresh.isCurrent(token)) {
+          console.debug(`[sm=appearance_runtime] event=stale_error_discarded token=${token}`);
+          return;
+        }
+        console.warn(`[sm=appearance_runtime] event=error token=${token} message=${toErrorMessage(error)}`);
         setUseAlternativeGameCards(false);
         setCustomCssEnabled(false);
         setPersonalWallpaperEnabled(false);
         setPersonalWallpaperOpacity(20);
         setAlternativeCardsOpacity(100);
         setAlternativeCardsFade(50);
-      } finally {
-        setSettingsReady(true);
+        setLoadState({ phase: 'error', error: toErrorMessage(error) });
       }
     },
-    [applySettingsSnapshot, onSettingsApplied]
+    [applySettingsSnapshot, latestRefresh, onSettingsApplied]
   );
 
   const changeCustomCss = useCallback((enabled: boolean) => {
@@ -71,6 +86,8 @@ export function useAppearanceRuntime({ onSettingsApplied }: Params) {
 
   useCustomCss(customCssEnabled, themeRevision);
   usePersonalWallpaper(personalWallpaperEnabled, personalWallpaperOpacity, wallpaperRevision);
+
+  const settingsReady = loadState.phase === 'ready' || loadState.phase === 'error';
 
   return {
     useAlternativeGameCards,

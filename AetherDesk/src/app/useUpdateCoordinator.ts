@@ -1,7 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useLatestRequest } from '../hooks/asyncState';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import type { SteamUpdateAdvisory } from '../types/steam';
+import { toErrorMessage } from '../util/errors';
 import type { DeskUpdateInfo, DllUpdateInfo } from './types';
 
 /** Owns Desk/DLL update availability, Steam client update advisory, and Desk version label. */
@@ -12,61 +14,121 @@ export function useUpdateCoordinator() {
   const [deskUpdateIsTest, setDeskUpdateIsTest] = useState(false);
   const [dllUpdateIsTest, setDllUpdateIsTest] = useState(false);
   const [steamUpdateAdvisory, setSteamUpdateAdvisory] = useState<SteamUpdateAdvisory | null>(null);
-  const steamAdvisorySeqRef = useRef(0);
+
+  const deskVersionReq = useLatestRequest();
+  const deskUpdateReq = useLatestRequest();
+  const dllUpdateReq = useLatestRequest();
+  const steamAdvisoryReq = useLatestRequest();
 
   const loadDeskVersion = useCallback(async () => {
+    const token = deskVersionReq.begin();
     try {
       const version = await invoke<string>('get_desk_version');
+      if (!deskVersionReq.isCurrent(token)) {
+        console.debug(`[sm=update_coordinator] lane=desk_version event=stale_discarded token=${token}`);
+        return;
+      }
       setDeskVersion(version || 'N/A');
-    } catch {
+      console.debug(
+        `[sm=update_coordinator] lane=desk_version event=applied token=${token} version=${version || 'N/A'}`
+      );
+    } catch (error) {
+      if (!deskVersionReq.isCurrent(token)) return;
+      console.warn(
+        `[sm=update_coordinator] lane=desk_version event=error token=${token} message=${toErrorMessage(error)}`
+      );
       setDeskVersion('N/A');
     }
-  }, []);
+  }, [deskVersionReq]);
 
   const checkDeskUpdates = useCallback(async () => {
+    const token = deskUpdateReq.begin();
     try {
       const info = await invoke<DeskUpdateInfo>('check_aether_desk_update');
-      console.log('[AetherDesk update check]', info);
+      if (!deskUpdateReq.isCurrent(token)) {
+        console.debug(`[sm=update_coordinator] lane=desk_update event=stale_discarded token=${token}`);
+        return;
+      }
+      console.info(
+        `[sm=update_coordinator] lane=desk_update event=applied token=${token} available=${Boolean(info.update_available)} is_test=${Boolean(info.is_test)}`
+      );
       setDeskUpdateAvailable(Boolean(info.update_available));
       setDeskUpdateIsTest(Boolean(info.is_test));
       if (info.installed_version) setDeskVersion(info.installed_version);
     } catch (error) {
-      console.error('AetherDesk update check failed:', error);
+      if (!deskUpdateReq.isCurrent(token)) {
+        console.debug(`[sm=update_coordinator] lane=desk_update event=stale_error_discarded token=${token}`);
+        return;
+      }
+      console.error(
+        `[sm=update_coordinator] lane=desk_update event=error token=${token} message=${toErrorMessage(error)}`
+      );
       setDeskUpdateAvailable(false);
       setDeskUpdateIsTest(false);
     }
-  }, []);
+  }, [deskUpdateReq]);
 
-  const checkDllUpdates = useCallback(async (settings: AppSettings) => {
-    try {
-      if (settings.steam_path?.trim()) {
-        const info = await invoke<DllUpdateInfo>('check_aether_dll_update');
-        console.log('[AetherDLL update check]', info);
-        setDllUpdateAvailable(Boolean(info.update_available));
-        setDllUpdateIsTest(Boolean(info.is_test));
-      } else {
+  const checkDllUpdates = useCallback(
+    async (settings: AppSettings) => {
+      const token = dllUpdateReq.begin();
+      try {
+        if (settings.steam_path?.trim()) {
+          const info = await invoke<DllUpdateInfo>('check_aether_dll_update');
+          if (!dllUpdateReq.isCurrent(token)) {
+            console.debug(`[sm=update_coordinator] lane=dll_update event=stale_discarded token=${token}`);
+            return;
+          }
+          console.info(
+            `[sm=update_coordinator] lane=dll_update event=applied token=${token} available=${Boolean(info.update_available)} is_test=${Boolean(info.is_test)}`
+          );
+          setDllUpdateAvailable(Boolean(info.update_available));
+          setDllUpdateIsTest(Boolean(info.is_test));
+        } else {
+          if (!dllUpdateReq.isCurrent(token)) return;
+          setDllUpdateAvailable(false);
+          setDllUpdateIsTest(false);
+        }
+      } catch (error) {
+        if (!dllUpdateReq.isCurrent(token)) {
+          console.debug(`[sm=update_coordinator] lane=dll_update event=stale_error_discarded token=${token}`);
+          return;
+        }
+        console.error(
+          `[sm=update_coordinator] lane=dll_update event=error token=${token} message=${toErrorMessage(error)}`
+        );
         setDllUpdateAvailable(false);
         setDllUpdateIsTest(false);
       }
-    } catch (error) {
-      console.error('AetherDLL update check failed:', error);
-      setDllUpdateAvailable(false);
-      setDllUpdateIsTest(false);
-    }
-  }, []);
+    },
+    [dllUpdateReq]
+  );
 
-  const checkSteamClientUpdate = useCallback(async (forceRefresh = false) => {
-    const seq = ++steamAdvisorySeqRef.current;
-    try {
-      const advisory = await invoke<SteamUpdateAdvisory>('check_steam_client_update', { forceRefresh });
-      if (seq !== steamAdvisorySeqRef.current) return;
-      setSteamUpdateAdvisory(advisory ?? null);
-    } catch (error) {
-      if (seq !== steamAdvisorySeqRef.current) return;
-      console.warn('Steam client update advisory check failed:', error);
-      setSteamUpdateAdvisory(null);
-    }
-  }, []);
+  const checkSteamClientUpdate = useCallback(
+    async (forceRefresh = false) => {
+      const token = steamAdvisoryReq.begin();
+      try {
+        const advisory = await invoke<SteamUpdateAdvisory>('check_steam_client_update', { forceRefresh });
+        if (!steamAdvisoryReq.isCurrent(token)) {
+          console.debug(`[sm=update_coordinator] lane=steam_advisory event=stale_discarded token=${token}`);
+          return;
+        }
+        setSteamUpdateAdvisory(advisory ?? null);
+        console.debug(
+          `[sm=update_coordinator] lane=steam_advisory event=applied token=${token} state=${advisory?.state ?? 'none'}`
+        );
+      } catch (error) {
+        if (!steamAdvisoryReq.isCurrent(token)) {
+          console.debug(`[sm=update_coordinator] lane=steam_advisory event=stale_error_discarded token=${token}`);
+          return;
+        }
+        console.warn(
+          `[sm=update_coordinator] lane=steam_advisory event=error token=${token} message=${toErrorMessage(error)}`
+        );
+        setSteamUpdateAdvisory(null);
+      }
+    },
+    [steamAdvisoryReq]
+  );
 
   const checkAllUpdates = useCallback(async () => {
     const settings = await getSettings();
