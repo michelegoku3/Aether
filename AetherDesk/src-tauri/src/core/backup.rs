@@ -5,9 +5,8 @@
 //
 //   <AetherData>/backup/<app_id>/
 //       lua/        <app_id>.lua + any bundled Steam .manifest files
-//       original/   original game files replaced by the crack, plus a text file
-//                   listing every file the crack adds (crack "inventory")
-//       crack/      the crack files themselves (reused if still working)
+//       original/   original game files replaced by the crack, tracked by
+//                   crack_<app_id>.state.json in the backup root
 //
 // This module owns creating that structure and writing into it. It is a pure
 // filesystem service: it takes no AppHandle and knows nothing about Steam, so
@@ -30,13 +29,13 @@ pub struct GameBackup {
 
 impl GameBackup {
     /// Build a `GameBackup` handle for an app, creating the `backup/<app_id>/`
-    /// tree (with `lua`, `original` and `crack` sub-folders) on first use.
+    /// tree (with `lua` and `original` sub-folders) on first use.
     pub fn for_app(app_id: u32) -> Result<Self, String> {
         let root = LocalAppPaths::data_root()
             .join(BACKUP_ROOT)
             .join(app_id.to_string());
 
-        for sub in [LUA_SUBDIR, ORIGINAL_SUBDIR, CRACK_SUBDIR] {
+        for sub in [LUA_SUBDIR, ORIGINAL_SUBDIR] {
             fs::create_dir_all(root.join(sub)).map_err(|error| {
                 format!(
                     "Failed to create backup folder {}: {}",
@@ -107,6 +106,41 @@ impl GameBackup {
         collect_relative_files(&crack_dir, &crack_dir, &mut files)?;
         files.sort();
         Ok(files)
+    }
+
+    /// Delete every file and subdirectory inside `backup/<app_id>/crack/` while
+    /// leaving the directory itself present and empty. Clears read-only flags
+    /// so Windows metadata on `.nfo`/`.ini` files never blocks removal.
+    pub fn clear_saved_crack(&self) -> Result<usize, String> {
+        let crack_dir = self.crack_dir();
+        if !crack_dir.exists() {
+            crate::desk_log_debug!(
+                "crack",
+                "Saved crack backup directory does not exist: {}",
+                crack_dir.display()
+            );
+            return Ok(0);
+        }
+
+        let removed = self.list_saved_crack_files()?.len();
+        clear_dir_contents(&crack_dir)?;
+
+        if removed > 0 {
+            crate::desk_log_info!(
+                "crack",
+                "Cleared {} saved crack backup file(s) from {}",
+                removed,
+                crack_dir.display()
+            );
+        } else {
+            crate::desk_log_debug!(
+                "crack",
+                "Saved crack backup directory was already empty: {}",
+                crack_dir.display()
+            );
+        }
+
+        Ok(removed)
     }
 
     /// Persist the Lua and any bundled Steam `.manifest` files for a game.
@@ -355,6 +389,58 @@ fn dir_has_files(dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// Remove all entries inside `dir` without removing `dir` itself.
+fn clear_dir_contents(dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read backup directory {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        clear_readonly_recursive(&path)?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect {}: {e}", path.display()))?;
+        if file_type.is_dir() {
+            fs::remove_dir_all(&path).map_err(|e| {
+                format!("Failed to remove backup directory {}: {e}", path.display())
+            })?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove backup file {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_readonly_recursive(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
+    if metadata.file_type().is_dir() {
+        let entries = fs::read_dir(path)
+            .map_err(|e| format!("Failed to read directory {}: {e}", path.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("Failed to read entry in {}: {e}", path.display()))?;
+            clear_readonly_recursive(&entry.path())?;
+        }
+    }
+    let mut perms = metadata.permissions();
+    if perms.readonly() {
+        // Clippy flags set_readonly(false) on Unix, where write bits are group/other sensitive.
+        #[cfg(windows)]
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(perms.mode() | 0o200);
+        }
+        fs::set_permissions(path, perms)
+            .map_err(|e| format!("Failed to clear read-only flag on {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn collect_relative_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
@@ -698,5 +784,33 @@ mod tests {
             .flatten()
             .count();
         assert_eq!(history, 2);
+    }
+
+    #[test]
+    fn clear_saved_crack_removes_nested_and_readonly_files_only() {
+        let (_dir, backup) = setup();
+        assert_eq!(backup.clear_saved_crack().unwrap(), 0);
+
+        let original_dir = backup.original_dir();
+        std::fs::create_dir_all(&original_dir).unwrap();
+        std::fs::write(original_dir.join("orig.dll"), b"orig").unwrap();
+
+        let nested = backup.crack_dir().join("SinglePlayer/Binaries/Win32");
+        std::fs::create_dir_all(&nested).unwrap();
+        let ro_file = nested.join("prophet.nfo");
+        std::fs::write(&ro_file, b"info").unwrap();
+        let mut perms = std::fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).unwrap();
+        std::fs::write(backup.crack_dir().join("root.dll"), b"dll").unwrap();
+
+        assert_eq!(backup.clear_saved_crack().unwrap(), 2);
+        assert!(!backup.has_saved_crack());
+        assert!(backup.list_saved_crack_files().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(original_dir.join("orig.dll")).unwrap(),
+            b"orig"
+        );
+        assert_eq!(backup.clear_saved_crack().unwrap(), 0);
     }
 }

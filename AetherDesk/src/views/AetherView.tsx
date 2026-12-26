@@ -70,6 +70,7 @@ export const AetherView = memo(function AetherView({
   onActiveUpdateChange,
 }: AetherViewProps) {
   const [isProcessing, setIsProcessing] = useState(false);
+  const [activeUpdate, setActiveUpdateState] = useState<ActiveUpdateKind | null>(null);
   const [uninstallStep, setUninstallStep] = useState<UninstallStep | null>(null);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
   /** True from the UPDATE click until the command returns: the progress
@@ -92,7 +93,12 @@ export const AetherView = memo(function AetherView({
   onActiveUpdateChangeRef.current = onActiveUpdateChange;
 
   const setActiveUpdate = useCallback((kind: ActiveUpdateKind | null) => {
+    setActiveUpdateState(kind);
     onActiveUpdateChangeRef.current?.(kind);
+  }, []);
+
+  const notifyBusy = useCallback(() => {
+    toast.info('Wait for the current operation to finish.');
   }, []);
 
   /**
@@ -148,7 +154,10 @@ export const AetherView = memo(function AetherView({
   }, [isUpdateAvailable, isDeskUpdateAvailable, isDeskUpdateTest]);
 
   const handleInstallDeskUpdate = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      notifyBusy();
+      return;
+    }
     holdBusy();
     setIsDeskUpdating(true);
     setActiveUpdate('desk-update');
@@ -255,7 +264,10 @@ export const AetherView = memo(function AetherView({
   // Cancel / Esc / overlay at any step aborts without touching disk.
 
   const handleUninstallDesk = () => {
-    if (isProcessing) return;
+    if (busyRef.current) {
+      notifyBusy();
+      return;
+    }
     setUninstallStep({ kind: 'confirm' });
   };
 
@@ -263,7 +275,10 @@ export const AetherView = memo(function AetherView({
   // and reinstalls the latest stable AetherDesk build (the non-test version),
   // then restarts the app to apply it.
   const handleRestoreStable = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      notifyBusy();
+      return;
+    }
     holdBusy();
     setIsDeskUpdating(true);
     setActiveUpdate('desk-restore');
@@ -431,7 +446,10 @@ export const AetherView = memo(function AetherView({
   };
 
   const requestSteamGatedAction = async (action: SteamGatedAction) => {
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      notifyBusy();
+      return;
+    }
     holdBusy();
 
     let steamRunning = false;
@@ -568,7 +586,7 @@ export const AetherView = memo(function AetherView({
           <button
             onClick={handleInstallDeskUpdate}
             className="panel-btn"
-            disabled={isProcessing || !isDeskUpdateAvailable}
+            disabled={!isDeskUpdateAvailable || activeUpdate === 'desk-update'}
           >
             {isDeskUpdateAvailable ? 'Update' : 'Updated'}
             {isDeskUpdateAvailable && (
@@ -582,7 +600,7 @@ export const AetherView = memo(function AetherView({
           <button
             onClick={testUpdatesEnabled ? handleRestoreStable : handleUninstallDesk}
             className="panel-btn"
-            disabled={isProcessing}
+            disabled={testUpdatesEnabled && activeUpdate === 'desk-restore'}
             title={testUpdatesEnabled ? 'Restore the stable build (leave test channel)' : undefined}
           >
             {testUpdatesEnabled ? 'Restore' : 'Uninstall'}
@@ -602,7 +620,7 @@ export const AetherView = memo(function AetherView({
           <button
             onClick={() => void requestSteamGatedAction({ kind: 'installDll' })}
             className="panel-btn"
-            disabled={isProcessing || (dllStatus.isInstalled && !isUpdateAvailable)}
+            disabled={(dllStatus.isInstalled && !isUpdateAvailable) || activeUpdate === 'dll-update'}
           >
             {dllStatus.isInstalled && isUpdateAvailable ? 'Update' : dllStatus.isInstalled ? 'Updated' : 'Install'}
             {dllStatus.isInstalled && isUpdateAvailable && (
@@ -614,9 +632,14 @@ export const AetherView = memo(function AetherView({
           </button>
 
           <button
-            onClick={() => void requestSteamGatedAction({ kind: 'uninstallDll' })}
+            onClick={() => {
+              if (!dllStatus.isInstalled) {
+                toast.info('AetherDLL is not installed.');
+                return;
+              }
+              void requestSteamGatedAction({ kind: 'uninstallDll' });
+            }}
             className="panel-btn"
-            disabled={isProcessing || !dllStatus.isInstalled}
           >
             Uninstall
           </button>
@@ -634,7 +657,7 @@ export const AetherView = memo(function AetherView({
             <button
               onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'downgrade' })}
               className="panel-btn"
-              disabled={isProcessing}
+              disabled={activeUpdate === 'steam-downgrade'}
               title={steamDowngradeTooltip}
             >
               Downgrade
@@ -644,25 +667,27 @@ export const AetherView = memo(function AetherView({
             <button
               onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'update' })}
               className="panel-btn"
-              disabled={isProcessing}
+              disabled={activeUpdate === 'steam-update'}
               title={steamUpdateTooltip}
             >
               Update
               <span className="btn-update-dot steam-safe" title={steamUpdateTooltip}></span>
             </button>
           ) : (
-            <button onClick={() => void handleToggleSteamBlock()} className="panel-btn" disabled={isProcessing}>
+            <button onClick={() => void handleToggleSteamBlock()} className="panel-btn">
               {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
             </button>
           )}
 
           <button
             onClick={() => {
-              if (isProcessing) return;
+              if (busyRef.current) {
+                notifyBusy();
+                return;
+              }
               setShowResetConfirm(true);
             }}
             className="panel-btn"
-            disabled={isProcessing}
           >
             Reset Path
           </button>

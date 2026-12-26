@@ -13,6 +13,7 @@ export interface CrackTargetGame {
 
 interface CrackModalProps {
   game: CrackTargetGame;
+  onApplied?: () => void;
   onClose: () => void;
 }
 
@@ -20,7 +21,7 @@ const DROP_ZONE_HINT = 'Click to browse for crack file(s)';
 
 const basename = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
-export const CrackModal = ({ game, onClose }: CrackModalProps) => {
+export const CrackModal = ({ game, onApplied, onClose }: CrackModalProps) => {
   // Multiple files are supported: dropped files append to the list and are
   // shown stacked, one per line.
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -62,6 +63,7 @@ export const CrackModal = ({ game, onClose }: CrackModalProps) => {
         vnPatchMode: vnPatchMode,
       });
       toast.success(message);
+      onApplied?.();
     } catch (err: unknown) {
       toast.error(toErrorMessage(err));
     } finally {

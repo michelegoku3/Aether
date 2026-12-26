@@ -306,6 +306,11 @@ pub fn set_lua_game_updates_enabled(
         app_id,
         "set_lua_game_updates_enabled",
     )?;
+    crate::core::steam_process::ensure_game_not_running(
+        std::path::Path::new(&steam_path),
+        app_id,
+        None,
+    )?;
     crate::desk_log_info!(
         "library",
         "Setting updates_enabled={} for {} in steam_path='{}'",
@@ -403,6 +408,11 @@ pub fn remove_lua_game_from_library(app: tauri::AppHandle, app_id: u32) -> Resul
         app_id,
         "remove_lua_game_from_library",
     )?;
+    crate::core::steam_process::ensure_game_not_running(
+        std::path::Path::new(&steam_path),
+        app_id,
+        None,
+    )?;
     crate::desk_log_info!(
         "library",
         "Removing Lua game {} from library (steam_path='{}')",
@@ -462,6 +472,14 @@ pub async fn apply_specific_version_edits(
     use crate::application::acquisition::{global_registry, AcquisitionKind, AcquisitionPhase};
 
     let steam_path = command_steam_path(&app)?;
+    {
+        let root = std::path::PathBuf::from(&steam_path);
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
     let mut job = global_registry().start(
         app_id,
         AcquisitionKind::VersionManual,

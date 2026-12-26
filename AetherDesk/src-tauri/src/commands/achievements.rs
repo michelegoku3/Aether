@@ -92,6 +92,7 @@ pub async fn save_game_achievements(
         crate::core::game_mutations::acquire(&steam_root, app_id, "achievements-save").await?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        crate::core::steam_process::ensure_game_not_running(&steam_root, app_id, None)?;
         commit_achievement_changes_blocking(
             &steam_root,
             &data_root,

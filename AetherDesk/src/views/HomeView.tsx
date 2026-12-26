@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { InstalledGame, useLibraryGames } from '../hooks/useLibraryGames';
 import { AddDlcModal } from '../modals/AddDlcModal';
 import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
-import { SavedCrackModal } from '../modals/SavedCrackModal';
+import { ManageCrackModal } from '../modals/ManageCrackModal';
+import { CleanupModal } from '../modals/CleanupModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import type { SteamDlcTargetGame } from '../types/dlc';
@@ -14,10 +15,19 @@ import { toast } from '../ui/toastStore';
 import { filterAndSortGames } from '../util/search';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
+import { checkGameRunning } from '../util/gameGuard';
 
 const MAX_VISIBLE_RESULTS = 5;
 
 type HomeResource = 'ofme' | 'gcw' | 'csrinru';
+
+interface CrackStatus {
+  hasAppliedCrack: boolean;
+}
+
+const EMPTY_CRACK_STATUS: CrackStatus = {
+  hasAppliedCrack: false,
+};
 
 interface SteamlessRunResult {
   success: boolean;
@@ -76,16 +86,46 @@ export const HomeView = memo(function HomeView() {
   const [isSteamlessRunning, setIsSteamlessRunning] = useState(false);
   // Drop-zone Apply Crack modal target.
   const [crackTarget, setCrackTarget] = useState<CrackTargetGame | null>(null);
-  // Saved-crack reuse prompt (backup/<appId>/crack already populated).
-  const [savedCrackTarget, setSavedCrackTarget] = useState<CrackTargetGame | null>(null);
+  // Manage Crack modal target (game has an active applied crack).
+  const [manageCrackTarget, setManageCrackTarget] = useState<CrackTargetGame | null>(null);
+  const [crackRemovalWarning, setCrackRemovalWarning] = useState<string | null>(null);
+  const [crackStatus, setCrackStatus] = useState<CrackStatus>(EMPTY_CRACK_STATUS);
+  const crackProbeSeqRef = useRef(0);
   const [showFindCrack, setShowFindCrack] = useState(false);
   const [steamlessInstallStatus, setSteamlessInstallStatus] = useState<ExternalToolStatus | null>(null);
   const [showAddDlc, setShowAddDlc] = useState(false);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
 
+  const refreshCrackStatus = useCallback(async (appId: number) => {
+    const seq = ++crackProbeSeqRef.current;
+    try {
+      const status = await invoke<CrackStatus>('get_crack_status', { appId });
+      if (seq === crackProbeSeqRef.current) {
+        setCrackStatus({
+          hasAppliedCrack: Boolean(status?.hasAppliedCrack),
+        });
+      }
+    } catch {
+      if (seq === crackProbeSeqRef.current) {
+        setCrackStatus(EMPTY_CRACK_STATUS);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    crackProbeSeqRef.current += 1;
+    setCrackStatus(EMPTY_CRACK_STATUS);
+    if (liveGame?.installed) {
+      void refreshCrackStatus(liveGame.id);
+    }
+    return () => {
+      crackProbeSeqRef.current += 1;
+    };
+  }, [liveGame?.id, liveGame?.installed, refreshCrackStatus]);
+
   /**
-   * Entry point after antivirus gate: probe for a saved crack backup, then
-   * either prompt to reuse it or open the normal drop-zone modal.
+   * Entry point after antivirus gate: probe crack state fresh, then route to
+   * Manage Crack (active crack) or the drop-zone modal.
    */
   const beginCrackFlow = async (target: CrackTargetGame) => {
     // Mirror of the Steamless guard (and of the backend's own
@@ -96,12 +136,18 @@ export const HomeView = memo(function HomeView() {
       toast.error('Apply Crack requires the selected game to be installed locally.');
       return;
     }
+    const seq = ++crackProbeSeqRef.current;
     try {
-      const hasSaved: boolean = await invoke('has_saved_crack', {
+      const status = await invoke<CrackStatus>('get_crack_status', {
         appId: Number(target.appId),
       });
-      if (hasSaved) {
-        setSavedCrackTarget(target);
+      if (seq === crackProbeSeqRef.current) {
+        setCrackStatus({
+          hasAppliedCrack: Boolean(status?.hasAppliedCrack),
+        });
+      }
+      if (status?.hasAppliedCrack) {
+        setManageCrackTarget(target);
       } else {
         setCrackTarget(target);
       }
@@ -154,6 +200,7 @@ export const HomeView = memo(function HomeView() {
   }, [activeResultIndex, filteredGames.length]);
 
   const hasSelectedGame = Boolean(selectedGame);
+  const showManageCrack = Boolean(liveGame?.installed && crackStatus.hasAppliedCrack);
 
   const selectGame = (game: InstalledGame) => {
     setSelectedGame(game);
@@ -219,6 +266,10 @@ export const HomeView = memo(function HomeView() {
 
     if (!liveGame.installed || !liveGame.gamePath) {
       toast.error('Steamless requires the selected game to be installed locally.');
+      return;
+    }
+
+    if (await checkGameRunning(liveGame.id, liveGame.name)) {
       return;
     }
 
@@ -316,7 +367,6 @@ export const HomeView = memo(function HomeView() {
       <div className="home-action-grid">
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame}
           onClick={() => {
             if (!hasSelectedGame) {
               toast.error('Select a Lua game first.');
@@ -329,24 +379,45 @@ export const HomeView = memo(function HomeView() {
         </button>
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame}
           onClick={async () => {
-            if (!selectedGame) return;
+            if (!selectedGame) {
+              toast.error('Select a Lua game first.');
+              return;
+            }
             const target: CrackTargetGame = {
               name: selectedGame.name,
               appId: selectedGame.appId,
             };
+            if (!liveGame?.installed) {
+              toast.error('Apply Crack requires the selected game to be installed locally.');
+              return;
+            }
+            if (await checkGameRunning(target.appId, target.name)) {
+              return;
+            }
             await beginCrackFlow(target);
           }}
         >
-          Apply Crack
+          {showManageCrack ? 'Manage Crack' : 'Apply Crack'}
         </button>
-        <button className="game-action-btn" disabled={!hasSelectedGame} onClick={() => setShowAddDlc(true)}>
+        <button
+          className="game-action-btn"
+          onClick={async () => {
+            if (!selectedGame) {
+              toast.error('Select a Lua game first.');
+              return;
+            }
+            if (await checkGameRunning(selectedGame.id, selectedGame.name)) {
+              return;
+            }
+            setShowAddDlc(true);
+          }}
+        >
           ADD DLCs
         </button>
         <button
           className="game-action-btn"
-          disabled={!hasSelectedGame || isSteamlessRunning}
+          disabled={isSteamlessRunning}
           onClick={runSteamless}
           title="Use Steamless for error 54, 86, or 6:0000065432. Search .exe in the top right and select the game .exe, prefer the one with Shipping in it if present."
         >
@@ -374,26 +445,60 @@ export const HomeView = memo(function HomeView() {
 
       {showAntivirus && <AntivirusExclusionModal onDone={() => setShowAntivirus(false)} />}
 
-      {savedCrackTarget && (
-        <SavedCrackModal
-          game={savedCrackTarget}
-          onReapplied={(message) => {
-            setSavedCrackTarget(null);
-            toast.success(message);
-          }}
-          onDeclined={(cleanupMessage) => {
-            const target = savedCrackTarget;
-            setSavedCrackTarget(null);
+      {manageCrackTarget && (
+        <ManageCrackModal
+          game={manageCrackTarget}
+          onNewCrack={(cleanupMessage, warning) => {
+            const target = manageCrackTarget;
+            crackProbeSeqRef.current += 1;
+            setManageCrackTarget(null);
+            setCrackStatus(EMPTY_CRACK_STATUS);
             if (cleanupMessage) {
               toast.info(cleanupMessage);
             }
+            if (warning) {
+              setCrackRemovalWarning(warning);
+            }
             setCrackTarget(target);
           }}
-          onCancel={() => setSavedCrackTarget(null)}
+          onRemoved={(message, warning) => {
+            crackProbeSeqRef.current += 1;
+            setManageCrackTarget(null);
+            setCrackStatus(EMPTY_CRACK_STATUS);
+            toast.success(message);
+            if (warning) {
+              setCrackRemovalWarning(warning);
+            }
+          }}
+          onCancel={() => setManageCrackTarget(null)}
         />
       )}
 
-      {crackTarget && <CrackModal game={crackTarget} onClose={() => setCrackTarget(null)} />}
+      {crackTarget && (
+        <CrackModal
+          game={crackTarget}
+          onApplied={() => {
+            if (liveGame?.installed) {
+              void refreshCrackStatus(liveGame.id);
+            }
+          }}
+          onClose={() => {
+            setCrackTarget(null);
+            if (liveGame?.installed) {
+              void refreshCrackStatus(liveGame.id);
+            }
+          }}
+        />
+      )}
+
+      {crackRemovalWarning && (
+        <CleanupModal
+          mode="warning"
+          title="Crack files removed"
+          text={crackRemovalWarning}
+          onClose={() => setCrackRemovalWarning(null)}
+        />
+      )}
 
       {steamlessInstallStatus && (
         <ExternalToolInstallModal

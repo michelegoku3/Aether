@@ -121,6 +121,14 @@ pub async fn apply_lua_dlcs(
         return Err("Select at least one DLC first.".into());
     }
     let steam_root = PathBuf::from(command_steam_path(&app)?);
+    {
+        let root = steam_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
     let settings = load_settings(&app);
 
     let (steamcmd, dlc_depot_map) = resolve_dlc_depot_map(app_id, &dlc_ids).await;
@@ -204,6 +212,14 @@ pub async fn toggle_lua_dlc(
     enabled: bool,
 ) -> Result<DlcMutationOutcome, String> {
     let steam_root = PathBuf::from(command_steam_path(&app)?);
+    {
+        let root = steam_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
     let (_, mut depot_map) = resolve_dlc_depot_map(app_id, &[dlc_id]).await;
     let exclusive_depots = depot_map.remove(&dlc_id).unwrap_or_default();
     crate::desk_log_info!(
@@ -224,6 +240,14 @@ pub async fn remove_lua_dlc(
     dlc_id: u32,
 ) -> Result<DlcMutationOutcome, String> {
     let steam_root = PathBuf::from(command_steam_path(&app)?);
+    {
+        let root = steam_root.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
     let (_, mut depot_map) = resolve_dlc_depot_map(app_id, &[dlc_id]).await;
     let exclusive_depots = depot_map.remove(&dlc_id).unwrap_or_default();
     crate::desk_log_info!(
@@ -261,6 +285,15 @@ pub async fn install_dlc_unlocker(
     if !target.installed || target.game_path.is_empty() {
         return Err("DLL unlockers require the game to be installed locally.".into());
     }
+    {
+        let root = steam_root.clone();
+        let name = target.name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, Some(&name))
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
+    }
 
     let metas =
         crate::steam::store_items::fetch_store_items_for_country(dlc_ids.clone(), "US").await;
@@ -296,6 +329,15 @@ pub async fn uninstall_dlc_unlocker(
 
     if target.game_path.is_empty() {
         return Err("Game installation folder could not be resolved.".into());
+    }
+    {
+        let root = steam_root.clone();
+        let name = target.name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(&root, app_id, Some(&name))
+        })
+        .await
+        .map_err(|e| format!("Running-game check task failed: {e}"))??;
     }
 
     let game_dir = PathBuf::from(&target.game_path);

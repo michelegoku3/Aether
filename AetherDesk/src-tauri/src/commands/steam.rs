@@ -367,6 +367,19 @@ pub fn probe_steam_running() -> bool {
     crate::core::steam_process::is_steam_running_fresh()
 }
 
+/// Checks whether a specific Steam game is currently running via Steam's
+/// registry state OR an active process inside its install folder (covers
+/// direct `.exe` launches and OnlineFix/Spacewar sessions).
+#[tauri::command]
+pub async fn is_game_running(app: tauri::AppHandle, app_id: u32) -> Result<bool, String> {
+    let steam_root = PathBuf::from(command_steam_path(&app)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::steam_process::is_game_running(&steam_root, app_id)
+    })
+    .await
+    .map_err(|e| format!("Running-game check task failed: {e}"))
+}
+
 #[tauri::command]
 pub fn is_steam_blocked(app: tauri::AppHandle) -> Result<bool, String> {
     let steam_path = configured_steam_path(&app).unwrap_or_default();
@@ -731,6 +744,11 @@ pub async fn set_aetheronline(
     tauri::async_runtime::spawn_blocking(move || {
         let steam_path = load_settings(&app).steam_path;
         validate_steam_path(&steam_path)?;
+        crate::core::steam_process::ensure_game_not_running(
+            std::path::Path::new(&steam_path),
+            app_id,
+            None,
+        )?;
 
         if enabled {
             let foreign = crate::commands::online::foreign_for_app(&app, app_id);
@@ -821,6 +839,11 @@ pub fn set_aether_showonline(
 ) -> Result<String, String> {
     let steam_path = load_settings(&app).steam_path;
     validate_steam_path(&steam_path)?;
+    crate::core::steam_process::ensure_game_not_running(
+        std::path::Path::new(&steam_path),
+        app_id,
+        None,
+    )?;
 
     if enabled {
         let foreign = crate::commands::online::foreign_for_app(&app, app_id);
