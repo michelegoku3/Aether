@@ -9,6 +9,7 @@ import { OnlinePanel, type OnlineStatus } from './OnlinePanel';
 import { OnlineChoiceModal, type AppPresenceMode } from './OnlineChoiceModal';
 import { GameRepairModal } from './GameRepairModal';
 import { CleanupModal } from './CleanupModal';
+import { SteamCloseConfirmModal } from './SteamCloseConfirmModal';
 import { ExternalToolInstallModal } from './ExternalToolInstallModal';
 import { resolveEffectivePresenceMode } from './onlineChoiceState';
 import type { ExternalToolStatus } from '../types/externalTools';
@@ -130,7 +131,6 @@ interface GameBundleExportReport {
 interface GameUpdateStateRepairReport {
   appId: number;
   filesUpdated: number;
-  steamRestarted: boolean;
   message: string;
 }
 
@@ -138,7 +138,6 @@ interface GameDownloadStagingRepairReport {
   appId: number;
   dirsRemoved: number;
   filesRemoved: number;
-  steamRestarted: boolean;
   message: string;
 }
 
@@ -325,7 +324,7 @@ export const LibraryGameActionsModal = ({
     }
   };
 
-  const performOfflineRepair = async (action: OfflineRepairAction) => {
+  const performOfflineRepair = async (action: OfflineRepairAction, allowSteamKill: boolean) => {
     setPendingOfflineRepair(null);
     setShowRepairModal(false);
     setIsBusy(true);
@@ -333,20 +332,27 @@ export const LibraryGameActionsModal = ({
       if (action === 'reset-update') {
         const report = await invoke<GameUpdateStateRepairReport>('reset_game_update_state', {
           appId: Number(game.appId),
+          allowSteamKill,
         });
         invalidateGameState(Number(game.appId));
         onStatus(report.message, 'success');
       } else {
         const report = await invoke<GameDownloadStagingRepairReport>('clear_game_download_staging', {
           appId: Number(game.appId),
+          allowSteamKill,
         });
         invalidateGameState(Number(game.appId));
         onStatus(report.message, 'success');
       }
       onRefresh();
     } catch (err: unknown) {
-      const label = action === 'reset-update' ? 'reset update state' : 'clear download staging';
-      onStatus(`Failed to ${label}: ${toErrorMessage(err)}`, 'error');
+      const msg = toErrorMessage(err);
+      if (!allowSteamKill && msg.startsWith('STEAM_RUNNING:')) {
+        setPendingOfflineRepair(action);
+      } else {
+        const label = action === 'reset-update' ? 'reset update state' : 'clear staging';
+        onStatus(`Failed to ${label}: ${msg}`, 'error');
+      }
     } finally {
       setIsBusy(false);
     }
@@ -694,23 +700,15 @@ export const LibraryGameActionsModal = ({
           installing={liveInstalling}
           busy={disabled || pendingOfflineRepair !== null}
           onRepairManifests={() => void handleRepairManifests()}
-          onFixStuckUpdate={() => setPendingOfflineRepair('reset-update')}
-          onClearDownloadStaging={() => setPendingOfflineRepair('clear-staging')}
+          onFixStuckUpdate={() => void performOfflineRepair('reset-update', false)}
+          onClearDownloadStaging={() => void performOfflineRepair('clear-staging', false)}
           onClose={() => setShowRepairModal(false)}
         />
       )}
       {pendingOfflineRepair && (
-        <CleanupModal
-          mode="confirm"
-          title={pendingOfflineRepair === 'reset-update' ? 'Reset stuck update state?' : 'Clear staging files?'}
-          text={
-            pendingOfflineRepair === 'reset-update'
-              ? `Steam will be closed, ${game.name}'s appmanifest update flags (TargetBuildID and StateFlags) will be reset, and Steam will restart so the UPDATE button appears.`
-              : `Steam will be closed, leftover downloading/temp staging files for ${game.name} will be removed (installed game files stay untouched), and Steam will restart.`
-          }
-          busy={isBusy}
-          onConfirm={() => void performOfflineRepair(pendingOfflineRepair)}
-          onClose={() => setPendingOfflineRepair(null)}
+        <SteamCloseConfirmModal
+          onConfirm={() => void performOfflineRepair(pendingOfflineRepair, true)}
+          onCancel={() => setPendingOfflineRepair(null)}
         />
       )}
       {showAchievements && (

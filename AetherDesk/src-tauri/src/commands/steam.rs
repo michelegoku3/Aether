@@ -40,7 +40,6 @@ impl Drop for OfflineRepairGuard {
 pub struct GameUpdateStateRepairReport {
     pub app_id: u32,
     pub files_updated: usize,
-    pub steam_restarted: bool,
     pub message: String,
 }
 
@@ -50,20 +49,26 @@ pub struct GameDownloadStagingRepairReport {
     pub app_id: u32,
     pub dirs_removed: usize,
     pub files_removed: usize,
-    pub steam_restarted: bool,
     pub message: String,
 }
 
+const STEAM_REPAIR_RUNNING_ERROR: &str =
+    "STEAM_RUNNING: Steam is currently running. Close Steam before running this repair.";
+
+const STEAM_APPINFO_RUNNING_ERROR: &str =
+    "STEAM_RUNNING: Close Steam before repairing its metadata cache.";
+
 /// Runs a filesystem repair that requires Steam to be quiescent: verifies no
-/// updater/concurrent repair is active, runs `preflight` before closing Steam,
-/// shuts Steam down cleanly, executes `repair_fn` on disk, and relaunches Steam
-/// if it was running.
+/// updater/concurrent repair is active, runs `preflight` before touching Steam,
+/// ensures Steam is closed (closing it only when `allow_steam_kill` is true and
+/// never restarting it afterwards), and executes `repair_fn` on disk.
 async fn run_offline_steam_repair<T, P, F>(
     app: tauri::AppHandle,
     action_name: &'static str,
+    allow_steam_kill: bool,
     preflight: P,
     repair_fn: F,
-) -> Result<(T, bool), String>
+) -> Result<T, String>
 where
     T: Send + 'static,
     P: FnOnce(&str) -> Result<(), String> + Send + 'static,
@@ -74,69 +79,17 @@ where
     let steam_dir = PathBuf::from(&steam_path);
 
     tokio::task::spawn_blocking(move || {
-        use crate::core::steam_process::ShutdownOutcome;
-
         let _guard = OfflineRepairGuard::acquire()?;
         preflight(&steam_path)?;
 
-        crate::desk_log_info!(
-            "repair",
-            "{}: shutting down Steam before applying offline repair",
-            action_name
-        );
-        let outcome = crate::core::steam_process::shutdown_steam_for_restart(&steam_dir);
-        let was_running = outcome != ShutdownOutcome::NotRunning;
-        if was_running {
-            crate::core::steam_monitor::mark(false);
-        }
-        if !outcome.may_spawn() {
-            crate::desk_log_error!(
-                "repair",
-                "{}: Steam family still present after shutdown budget; aborting without modifying files",
-                action_name
-            );
-            if !crate::core::elevation::is_elevated() {
-                return Err(
-                    "Steam did not close in time. Close Steam manually, or restart AetherDesk as Administrator if Steam is running elevated."
-                        .to_string(),
-                );
-            }
-            return Err("Steam did not close in time. Close Steam and try again.".to_string());
-        }
+        crate::core::steam_process::ensure_steam_closed_with_message(
+            &steam_dir,
+            allow_steam_kill,
+            STEAM_REPAIR_RUNNING_ERROR,
+            action_name,
+        )?;
 
-        let repair_result = repair_fn(&steam_path);
-
-        let mut steam_restarted = false;
-        if was_running {
-            match crate::core::steam_process::spawn_steam(&steam_dir) {
-                Ok(exe) => {
-                    crate::core::steam_monitor::mark(true);
-                    steam_restarted = true;
-                    crate::desk_log_info!(
-                        "repair",
-                        "{}: relaunched Steam ({})",
-                        action_name,
-                        exe.display()
-                    );
-                }
-                Err(e) => {
-                    crate::desk_log_warn!(
-                        "repair",
-                        "{}: failed to relaunch Steam after repair: {}",
-                        action_name,
-                        e
-                    );
-                }
-            }
-        } else {
-            crate::desk_log_info!(
-                "repair",
-                "{}: Steam was not running; leaving it closed after repair",
-                action_name
-            );
-        }
-
-        repair_result.map(|value| (value, steam_restarted))
+        repair_fn(&steam_path)
     })
     .await
     .map_err(|e| format!("{action_name} task failed: {e}"))?
@@ -149,12 +102,14 @@ where
 pub async fn reset_game_update_state(
     app: tauri::AppHandle,
     app_id: u32,
+    allow_steam_kill: bool,
 ) -> Result<GameUpdateStateRepairReport, String> {
     use crate::steam::acf::SteamAcfEditor;
 
-    let (resets, steam_restarted) = run_offline_steam_repair(
+    let resets = run_offline_steam_repair(
         app,
         "reset_game_update_state",
+        allow_steam_kill,
         move |steam_path| {
             let paths = SteamAcfEditor::find_app_acf_paths(steam_path, app_id);
             if paths.is_empty() {
@@ -196,21 +151,15 @@ pub async fn reset_game_update_state(
     .await?;
 
     let files_updated = resets.iter().filter(|r| r.changed).count();
-    let suffix = if steam_restarted {
-        " Steam is restarting."
-    } else {
-        " Start Steam to see the update."
-    };
     let message = if files_updated > 0 {
-        format!("Reset Steam update state for app {app_id}.{suffix}")
+        format!("Reset Steam update state for app {app_id}. Start Steam to see the update.")
     } else {
-        format!("Steam update state for app {app_id} was already flagged for update.{suffix}")
+        format!("Steam update state for app {app_id} was already flagged for update. Start Steam to see the update.")
     };
 
     Ok(GameUpdateStateRepairReport {
         app_id,
         files_updated,
-        steam_restarted,
         message,
     })
 }
@@ -221,10 +170,12 @@ pub async fn reset_game_update_state(
 pub async fn clear_game_download_staging(
     app: tauri::AppHandle,
     app_id: u32,
+    allow_steam_kill: bool,
 ) -> Result<GameDownloadStagingRepairReport, String> {
-    let (stats, steam_restarted) = run_offline_steam_repair(
+    let stats = run_offline_steam_repair(
         app,
         "clear_game_download_staging",
+        allow_steam_kill,
         move |_| Ok(()),
         move |steam_path| {
             let stats = crate::steam::acf::clear_download_staging_for_app(steam_path, app_id)?;
@@ -240,16 +191,11 @@ pub async fn clear_game_download_staging(
     )
     .await?;
 
-    let suffix = if steam_restarted {
-        " Steam is restarting."
-    } else {
-        ""
-    };
     let message = if stats.dirs_removed == 0 && stats.files_removed == 0 {
-        format!("No stuck download staging files were found for app {app_id}.{suffix}")
+        format!("No stuck download staging files were found for app {app_id}.")
     } else {
         format!(
-            "Cleared {} staging folder(s) and {} patch file(s) for app {app_id}.{suffix}",
+            "Cleared {} staging folder(s) and {} patch file(s) for app {app_id}.",
             stats.dirs_removed, stats.files_removed
         )
     };
@@ -258,7 +204,6 @@ pub async fn clear_game_download_staging(
         app_id,
         dirs_removed: stats.dirs_removed,
         files_removed: stats.files_removed,
-        steam_restarted,
         message,
     })
 }
@@ -713,12 +658,24 @@ fn repair_appinfo_cache_in_dir(
 /// library. Steam rewrites the cache on exit and at startup, so this refuses to
 /// run while Steam is open: the rename must happen with the cache quiescent.
 #[tauri::command]
-pub fn repair_appinfo_cache(app: tauri::AppHandle) -> Result<AppInfoRepair, String> {
-    if crate::core::steam_monitor::is_steam_running() {
-        return Err("Close Steam before repairing its metadata cache.".to_string());
-    }
+pub async fn repair_appinfo_cache(
+    app: tauri::AppHandle,
+    allow_steam_kill: bool,
+) -> Result<AppInfoRepair, String> {
+    ensure_no_active_update("repair_appinfo_cache")?;
     let steam_path = command_steam_path(&app)?;
-    repair_appinfo_cache_in_dir(std::path::Path::new(&steam_path), &backup_timestamp())
+    let steam_dir = PathBuf::from(&steam_path);
+    tokio::task::spawn_blocking(move || {
+        crate::core::steam_process::ensure_steam_closed_with_message(
+            &steam_dir,
+            allow_steam_kill,
+            STEAM_APPINFO_RUNNING_ERROR,
+            "a Steam metadata cache repair",
+        )?;
+        repair_appinfo_cache_in_dir(&steam_dir, &backup_timestamp())
+    })
+    .await
+    .map_err(|e| format!("repair_appinfo_cache task failed: {e}"))?
 }
 
 /// True when the game is in AetherOnline mode (480 masking + payload).

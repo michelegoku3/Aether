@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { SteamCheckStatus } from './types';
 import type { AppInfoRepair } from '../../types/steam';
 import { toErrorMessage } from '../../util/errors';
 import { FolderIcon } from '../../ui/icons';
+import { SteamCloseConfirmModal } from '../../modals/SteamCloseConfirmModal';
 import { SettingsLibrarySection } from './SettingsLibrarySection';
 import type { SteamAccount } from './libraryBanner';
 
@@ -58,21 +59,26 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
   steamAccountsError,
   showStatus,
 }) => {
+  const [confirmSteamClose, setConfirmSteamClose] = useState(false);
+
   // Steam owns its appinfo cache while it runs and rewrites it on exit, so the
-  // rename only makes sense with the client closed; the backend refuses
-  // otherwise, and this asks first.
-  const repairAppInfoCache = async () => {
-    if (!window.confirm('Close Steam before repairing its metadata cache. Continue?')) {
-      return;
-    }
+  // rename runs with Steam closed: if Steam is open, the backend refuses with
+  // STEAM_RUNNING: and we ask via SteamCloseConfirmModal before closing it.
+  const repairAppInfoCache = async (allowSteamKill = false) => {
+    setConfirmSteamClose(false);
     try {
-      const result = await invoke<AppInfoRepair>('repair_appinfo_cache');
+      const result = await invoke<AppInfoRepair>('repair_appinfo_cache', { allowSteamKill });
       showStatus(
         `Steam metadata cache moved to ${result.backupPath} (${result.bytes} bytes). Steam rebuilds it on the next start.`,
         'success'
       );
     } catch (err: unknown) {
-      showStatus(`Failed to repair the Steam metadata cache: ${toErrorMessage(err)}`, 'error');
+      const msg = toErrorMessage(err);
+      if (!allowSteamKill && msg.startsWith('STEAM_RUNNING:')) {
+        setConfirmSteamClose(true);
+      } else {
+        showStatus(`Failed to repair the Steam metadata cache: ${msg}`, 'error');
+      }
     }
   };
 
@@ -120,8 +126,8 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
         <button
           type="button"
           className="settings-small-btn settings-action-btn"
-          title="Close Steam first: the cache is rebuilt on the next start and the old file is kept as a backup."
-          onClick={() => void repairAppInfoCache()}
+          title="Closes Steam if running; the cache is rebuilt on the next start and the old file is kept as a backup."
+          onClick={() => void repairAppInfoCache(false)}
         >
           Repair Cache
         </button>
@@ -190,6 +196,13 @@ export const SettingsSteamSection: React.FC<SettingsSteamSectionProps> = ({
           <span></span>
         </label>
       </div>
+
+      {confirmSteamClose && (
+        <SteamCloseConfirmModal
+          onConfirm={() => void repairAppInfoCache(true)}
+          onCancel={() => setConfirmSteamClose(false)}
+        />
+      )}
     </div>
   );
 };

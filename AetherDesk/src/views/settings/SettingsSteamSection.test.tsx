@@ -180,22 +180,8 @@ describe('SettingsSteamSection', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('repairs the metadata cache only after the confirmation', async () => {
+  it('repairs the metadata cache immediately when Steam is already closed', async () => {
     const props = baseProps();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    vi.mocked(invoke).mockReset();
-    render(<SettingsSteamSection {...props} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Repair Cache' }));
-    expect(confirm).toHaveBeenCalled();
-    expect(invoke).not.toHaveBeenCalled();
-    expect(props.showStatus).not.toHaveBeenCalled();
-    confirm.mockRestore();
-  });
-
-  it('reports where the repaired cache was moved', async () => {
-    const props = baseProps();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     vi.mocked(invoke).mockResolvedValue({
       backupPath: 'C:/Steam/appcache/appinfo.vdf.bak-20261026-120000',
       bytes: 4096,
@@ -210,21 +196,47 @@ describe('SettingsSteamSection', () => {
         'success'
       )
     );
-    expect(invoke).toHaveBeenCalledWith('repair_appinfo_cache');
-    confirm.mockRestore();
+    expect(invoke).toHaveBeenCalledWith('repair_appinfo_cache', { allowSteamKill: false });
+    expect(screen.queryByText('Close Steam?')).toBeNull();
   });
 
-  it('surfaces the backend refusal when Steam is running', async () => {
+  it('prompts Close Steam on STEAM_RUNNING and retries repair_appinfo_cache with allowSteamKill=true', async () => {
     const props = baseProps();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    vi.mocked(invoke).mockRejectedValue('Close Steam before repairing its metadata cache.');
+    vi.mocked(invoke)
+      .mockRejectedValueOnce('STEAM_RUNNING: Close Steam before repairing its metadata cache.')
+      .mockResolvedValueOnce({
+        backupPath: 'C:/Steam/appcache/appinfo.vdf.bak-20261026-120000',
+        bytes: 4096,
+      });
     render(<SettingsSteamSection {...props} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Repair Cache' }));
 
+    await screen.findByText('Close Steam?');
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+
     await vi.waitFor(() =>
-      expect(props.showStatus).toHaveBeenCalledWith(expect.stringContaining('Close Steam before repairing'), 'error')
+      expect(props.showStatus).toHaveBeenCalledWith(
+        expect.stringContaining('appinfo.vdf.bak-20261026-120000'),
+        'success'
+      )
     );
-    confirm.mockRestore();
+    expect(invoke).toHaveBeenLastCalledWith('repair_appinfo_cache', { allowSteamKill: true });
+  });
+
+  it('does not retry repair_appinfo_cache when the user cancels Close Steam', async () => {
+    const props = baseProps();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockRejectedValueOnce('STEAM_RUNNING: Close Steam before repairing its metadata cache.');
+    render(<SettingsSteamSection {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repair Cache' }));
+
+    await screen.findByText('Close Steam?');
+    fireEvent.click(screen.getByRole('button', { name: 'No' }));
+
+    expect(screen.queryByText('Close Steam?')).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(props.showStatus).not.toHaveBeenCalled();
   });
 });

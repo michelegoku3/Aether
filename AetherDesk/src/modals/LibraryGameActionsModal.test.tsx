@@ -463,14 +463,23 @@ describe('Repair popup flow', () => {
     expect(screen.getByRole('button', { name: /Clear Staging/i })).not.toHaveAttribute('title');
   });
 
-  it('confirms before restarting Steam for Fix Stuck Update and invokes reset_game_update_state', async () => {
-    mockInvokeCommands({
-      reset_game_update_state: {
-        appId: 100,
-        filesUpdated: 1,
-        steamRestarted: true,
-        message: 'Reset Steam update state for app 100. Steam is restarting.',
-      },
+  it('prompts Close Steam when Fix Stuck Update hits STEAM_RUNNING and retries with allowSteamKill=true', async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'reset_game_update_state') {
+        const payload = args as { appId: number; allowSteamKill: boolean };
+        if (!payload.allowSteamKill) {
+          throw 'STEAM_RUNNING: Steam is currently running. Close Steam before running this repair.';
+        }
+        return {
+          appId: 100,
+          filesUpdated: 1,
+          message: 'Reset Steam update state for app 100. Start Steam to see the update.',
+        };
+      }
+      if (cmd === 'get_game_presence_state') return { mode: 'none', aetherOnline: false };
+      if (cmd === 'get_lua_game_update_state') return { updatesEnabled: true, available: true };
+      if (cmd === 'get_installed_lua_manifest_rows') return [];
+      return undefined;
     });
     const onStatus = renderModal(game(100, { installed: true }), [game(100, { installed: true })]);
     const user = userEvent.setup();
@@ -478,23 +487,27 @@ describe('Repair popup flow', () => {
     await user.click(wrenchButton());
     await user.click(screen.getByRole('button', { name: /Fix Stuck Update/i }));
 
-    expect(invokeMock).not.toHaveBeenCalledWith('reset_game_update_state', expect.anything());
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByText('Close Steam?');
+    await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('reset_game_update_state', { appId: 100 }));
     await waitFor(() =>
-      expect(onStatus).toHaveBeenCalledWith('Reset Steam update state for app 100. Steam is restarting.', 'success')
+      expect(invokeMock).toHaveBeenCalledWith('reset_game_update_state', { appId: 100, allowSteamKill: true })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'Reset Steam update state for app 100. Start Steam to see the update.',
+        'success'
+      )
     );
   });
 
-  it('confirms before restarting Steam for Clear Staging and invokes clear_game_download_staging', async () => {
+  it('runs Clear Staging immediately without popup when Steam is already closed', async () => {
     mockInvokeCommands({
       clear_game_download_staging: {
         appId: 100,
         dirsRemoved: 2,
         filesRemoved: 1,
-        steamRestarted: true,
-        message: 'Cleared 2 staging folder(s) and 1 patch file(s) for app 100. Steam is restarting.',
+        message: 'Cleared 2 staging folder(s) and 1 patch file(s) for app 100.',
       },
     });
     const onStatus = renderModal(game(100, { installed: true }), [game(100, { installed: true })]);
@@ -503,15 +516,12 @@ describe('Repair popup flow', () => {
     await user.click(wrenchButton());
     await user.click(screen.getByRole('button', { name: /Clear Staging/i }));
 
-    expect(invokeMock).not.toHaveBeenCalledWith('clear_game_download_staging', expect.anything());
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
-
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('clear_game_download_staging', { appId: 100 }));
+    expect(screen.queryByText('Close Steam?')).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(onStatus).toHaveBeenCalledWith(
-        'Cleared 2 staging folder(s) and 1 patch file(s) for app 100. Steam is restarting.',
-        'success'
-      )
+      expect(invokeMock).toHaveBeenCalledWith('clear_game_download_staging', { appId: 100, allowSteamKill: false })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith('Cleared 2 staging folder(s) and 1 patch file(s) for app 100.', 'success')
     );
   });
 });

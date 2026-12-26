@@ -64,8 +64,8 @@ export const GameRepairModal = ({
             >
               <span className="repair-option__title">Fix Stuck Update</span>
               <span className="online-choice-option__hint">
-                Close Steam, reset stuck update flags (TargetBuildID and StateFlags), and restart Steam so UPDATE
-                appears.
+                Closes Steam if running and resets stuck update flags (TargetBuildID and StateFlags) so UPDATE appears
+                on next start.
               </span>
             </button>
 
@@ -80,8 +80,8 @@ export const GameRepairModal = ({
             >
               <span className="repair-option__title">Clear Staging</span>
               <span className="online-choice-option__hint">
-                Close Steam and remove leftover downloading/temp staging files for this game without touching installed
-                files.
+                Closes Steam if running and removes leftover downloading/temp staging files for this game without
+                touching installed files.
               </span>
             </button>
           </div>
