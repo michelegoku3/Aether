@@ -151,3 +151,4 @@ void StoreUiPolicyTest();
 void TicketReplyPolicyTest();
 void TicketWarmupPolicyTest();
 void WorkshopAcfTest();
+void PayloadConfigTest();

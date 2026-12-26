@@ -2,9 +2,13 @@
 #include <psapi.h>
 #include <windows.h>
 
+#include <charconv>
+#include <cstring>
+#include <iterator>
 #include <string>
 
 #include "core/Constants.h"
+#include "core/PayloadConfig.h"
 #include "eos/EpicOnlineBridge.h"
 #include "log/PayloadLog.h"
 #include "propagate/PayloadPropagator.h"
@@ -12,9 +16,66 @@
 namespace {
 
 // Set on DETACH so the worker wakes immediately instead of sleeping out the
-// full EOS poll budget. Plain event (not atomic): created before the thread,
+// full poll budget. Plain event (not atomic): created before the thread,
 // signaled on detach, never waited on under the loader lock.
 HANDLE g_stopEvent = nullptr;
+
+bool ReadMappedConfig(ac::payloadcfg::LaunchConfig& out) {
+    const std::wstring name = ac::payloadcfg::ConfigMappingName(GetCurrentProcessId());
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
+    if (!hMap)
+        return false;
+    bool ok = false;
+    if (const void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(ac::payloadcfg::LaunchConfig))) {
+        std::memcpy(&out, view, sizeof(out));
+        UnmapViewOfFile(view);
+        ok = true;
+    }
+    CloseHandle(hMap);
+    return ok;
+}
+
+bool ReadEnvUtf8(const wchar_t* name, std::string& out) {
+    wchar_t buf[128] = {};
+    const DWORD n = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (n == 0 || n >= std::size(buf))
+        return false;
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0)
+        return false;
+    out.resize(static_cast<std::size_t>(needed));
+    WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(n), out.data(), needed, nullptr, nullptr);
+    return true;
+}
+
+ac::payloadcfg::ResolvedConfig LoadLaunchConfig() {
+    ac::payloadcfg::LaunchConfig mapped{};
+    const bool hasMapping = ReadMappedConfig(mapped);
+
+    std::string envFeatStr;
+    const bool hasEnvFeat = ReadEnvUtf8(ac::payloadcfg::kEnvFeatures, envFeatStr);
+    const std::uint32_t envFeatures = hasEnvFeat ? ac::payloadcfg::ParseFeatures(envFeatStr) : 0u;
+
+    std::uint32_t envAppId = 0;
+    std::string envAppStr;
+    if (ReadEnvUtf8(ac::payloadcfg::kEnvAppId, envAppStr)) {
+        std::from_chars(envAppStr.data(), envAppStr.data() + envAppStr.size(), envAppId);
+    }
+
+    const auto resolved = ac::payloadcfg::ResolveConfig(hasMapping, mapped, hasEnvFeat, envFeatures, envAppId);
+
+    // Mirror resolved config into this process's environment so any child
+    // spawned through PayloadPropagator inherits the exact feature mask and
+    // appId without needing another shared-memory mapping from AetherCore.
+    const std::string featText = ac::payloadcfg::FormatFeatures(resolved.config.features);
+    std::wstring featWide(featText.begin(), featText.end());
+    SetEnvironmentVariableW(ac::payloadcfg::kEnvFeatures, featWide.c_str());
+    if (resolved.config.appId != 0u) {
+        const std::wstring appWide = std::to_wstring(resolved.config.appId);
+        SetEnvironmentVariableW(ac::payloadcfg::kEnvAppId, appWide.c_str());
+    }
+    return resolved;
+}
 
 void TryInstallIfPresent() {
     if (HMODULE eos = GetModuleHandleW(L"EOSSDK-Win64-Shipping.dll")) {
@@ -24,8 +85,31 @@ void TryInstallIfPresent() {
 
 DWORD WINAPI PayloadMain(LPVOID self) {
     ac::payloadlog::Init(static_cast<HMODULE>(self));
-    ac::payloadlog::Write("Payload attached to game process.");
+    const auto resolved = LoadLaunchConfig();
+    const std::uint32_t features = resolved.config.features;
+    const std::uint32_t appId = resolved.config.appId;
+
+    ac::payloadlog::Write("Payload attached to game process (appId=" + std::to_string(appId) + " features=" +
+                          ac::payloadcfg::FormatFeatures(features) + " source=" + resolved.source + ").");
+
+    if (features == ac::payloadcfg::kFeatureNone) {
+        ac::payloadlog::Write("No payload features enabled; worker exiting cleanly.");
+        return 0;
+    }
+
     ac::payloadprop::Install(static_cast<HMODULE>(self));
+
+    const bool wantEos = (features & ac::payloadcfg::kFeatureEos) != 0u;
+    const bool wantAchievements = (features & ac::payloadcfg::kFeatureAchievements) != 0u;
+
+    if (wantAchievements) {
+        ac::payloadlog::Write("Achievement feature armed for appId=" + std::to_string(appId) + ".");
+    }
+
+    if (!wantEos) {
+        ac::payloadlog::Write("EOS bridge disabled by feature flags; skipping EOSSDK polling.");
+        return 0;
+    }
 
     // 60 s budget (attempts x interval), event-driven: detach wakes the wait
     // immediately instead of sleeping out the remainder. Budget lives in
