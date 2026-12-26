@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
 import { CloudSavesProvider, useCloudSaves } from './useCloudSaves';
 import * as cloudApi from '../util/cloudApi';
-import { CLOUD_TRANSFER_PROGRESS_EVENT, type CloudTransferProgress, type RemoteAppStatus } from '../types/cloud';
+import {
+  CLOUD_TRANSFER_PROGRESS_EVENT,
+  type CloudTransferProgress,
+  type RemoteAppStatus,
+  type SyncRunResult,
+} from '../types/cloud';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(),
@@ -221,12 +226,12 @@ describe('useCloudSaves', () => {
   });
 
   it('rejects re-entrant cloud operations without clobbering activeAppId or busy', async () => {
-    let resolveRestore!: (value: unknown) => void;
+    let resolveRestore!: (value: SyncRunResult) => void;
     vi.spyOn(cloudApi, 'cloudRestoreGame').mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise<SyncRunResult>((resolve) => {
           resolveRestore = resolve;
-        }) as ReturnType<typeof cloudApi.cloudRestoreGame>
+        })
     );
     const backupSpy = vi.spyOn(cloudApi, 'cloudBackupGame').mockResolvedValue({
       appId: 730,
@@ -269,12 +274,12 @@ describe('useCloudSaves', () => {
   });
 
   it('preserves live sync state across consumer unmount/remount under CloudSavesProvider', async () => {
-    let resolveBackup!: (value: unknown) => void;
+    let resolveBackup!: (value: SyncRunResult) => void;
     vi.spyOn(cloudApi, 'cloudBackupGame').mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise<SyncRunResult>((resolve) => {
           resolveBackup = resolve;
-        }) as ReturnType<typeof cloudApi.cloudBackupGame>
+        })
     );
 
     const wrapper = ({ children }: { children: ReactNode }) => createElement(CloudSavesProvider, null, children);
