@@ -154,11 +154,12 @@ void UnappliedRefreshRetriesWithinBudgetAndRechecksOnlyWhenApplied() {
     CHECK(!q.MaybeQueuePendingRetry(/*nowMs=*/2500, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
     CHECK(!q.HasPendingWork());
 
-    // Once the interval elapses, queues a coalesced refresh retry.
+    // Once the interval elapses, queues a coalesced poll-only refresh retry.
     CHECK(q.MaybeQueuePendingRetry(/*nowMs=*/3000, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
     CHECK(q.HasPendingWork());
     const auto retry1 = q.TakeBatch();
-    CHECK(retry1.refresh);
+    CHECK(retry1.retryPoll);
+    CHECK(!retry1.refresh);
 
     // Failing again bumps attempt count; reaching maxAttempts stops polling.
     q.NoteRefreshResult(false, 3000, cleared);
@@ -242,11 +243,12 @@ void DefersUpdateChecksWhileRebuildPendingUntilResolved() {
     CHECK(!q.HasPendingWork());
     CHECK(q.TakeBatch().Empty());
 
-    // Even when a retry refresh is queued, TakeBatch drains only the refresh
+    // Even when a retry refresh is queued, TakeBatch drains only the retry poll
     // while keeping updateCheckApps parked until rebuildPending clears.
     CHECK(q.MaybeQueuePendingRetry(/*nowMs=*/3000, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
     const auto retryBatch = q.TakeBatch();
-    CHECK(retryBatch.refresh);
+    CHECK(retryBatch.retryPoll);
+    CHECK(!retryBatch.refresh);
     CHECK(retryBatch.updateCheckApps.empty());
 
     // Once Steam applies the license rebuild, HasPendingWork wakes up and
@@ -296,6 +298,36 @@ void RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks() {
     CHECK(batch.updateCheckApps == (std::vector<AppId>{2868840}));
 }
 
+void PendingRetryPollsWithoutReMarkingLicense() {
+    using ac::hooks::license::policy::ShouldMarkLicenseAsChanged;
+
+    // A pure pending-retry polls ProcessPendingLicenseUpdates without calling
+    // MarkLicenseAsChanged(0, true) again, which would re-dirty package 0 and
+    // restart Steam's PICS round-trip.
+    CHECK(!ShouldMarkLicenseAsChanged(/*didMutate=*/false, /*explicitRefresh=*/false, /*retryPoll=*/false));
+    CHECK(!ShouldMarkLicenseAsChanged(/*didMutate=*/false, /*explicitRefresh=*/false, /*retryPoll=*/true));
+    CHECK(ShouldMarkLicenseAsChanged(/*didMutate=*/true, /*explicitRefresh=*/false, /*retryPoll=*/false));
+    CHECK(ShouldMarkLicenseAsChanged(/*didMutate=*/false, /*explicitRefresh=*/true, /*retryPoll=*/false));
+    CHECK(ShouldMarkLicenseAsChanged(/*didMutate=*/true, /*explicitRefresh=*/false, /*retryPoll=*/true));
+    CHECK(ShouldMarkLicenseAsChanged(/*didMutate=*/false, /*explicitRefresh=*/true, /*retryPoll=*/true));
+
+    LicenseDispatchQueue q;
+    bool cleared = false;
+    q.NoteRefreshResult(/*applied=*/false, /*nowMs=*/1000, cleared);
+    CHECK(q.MaybeQueuePendingRetry(/*nowMs=*/3000, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
+    CHECK(q.HasPendingWork());
+    CHECK(q.HasPendingLicenseState());
+    CHECK(!q.MaybeQueuePendingRetry(/*nowMs=*/5000, /*retryIntervalMs=*/2000, /*maxAttempts=*/3));
+
+    // Coalescing an explicit RequestRefresh() with a queued retryPoll upgrades
+    // the batch to mark license 0 changed.
+    q.RequestRefresh();
+    const auto coalesced = q.TakeBatch();
+    CHECK(coalesced.refresh);
+    CHECK(coalesced.retryPoll);
+    CHECK(ShouldMarkLicenseAsChanged(false, coalesced.refresh, coalesced.retryPoll));
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -309,4 +341,5 @@ void LicenseDispatchTest() {
     HotReloadPruneIdsSkipsStillSeedableIds();
     DefersUpdateChecksWhileRebuildPendingUntilResolved();
     RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks();
+    PendingRetryPollsWithoutReMarkingLicense();
 }

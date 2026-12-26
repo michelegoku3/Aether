@@ -292,7 +292,7 @@ void TriggerLibraryRecheck() {
 // Asks Steam to re-evaluate licenses. Must run on `BMainLoop` (`t_draining ==
 // true`) so Steam's `BCheckUserLicensesUpdate` and `CPackageInfo` RB-tree are
 // never mutated concurrently by two threads.
-bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
+bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false, bool markChanged = true) {
     const bool pkgSeeded = g_state.package0Seeded.load(std::memory_order_acquire);
     const bool pkgPublished = g_state.package0Published.load(std::memory_order_acquire);
     if (!policy::ShouldRunLicenseRefresh(pkgSeeded, pkgPublished, didMutate)) {
@@ -316,8 +316,10 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
             InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(true, std::memory_order_release); }
             ~InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(false, std::memory_order_release); }
         } inFlightGuard;
-        ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
-        ++g_state.licenseReloadDirectCount;
+        if (markChanged) {
+            ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
+            ++g_state.licenseReloadDirectCount;
+        }
         applied = ac::hooks::ProcessPendingLicenseUpdatesOnSteamThread(cUser);
     }
     const std::uint64_t nowMs = GetTickCount64();
@@ -789,7 +791,8 @@ void TryDrainOnSteamThread() {
             releasedUpdateChecks = g_state.licenseQueue.updateCheckApps.size();
             g_state.licenseRebuildPending.store(false, std::memory_order_release);
             g_state.nextLicenseRetryMs.store(0, std::memory_order_relaxed);
-        } else if (g_state.licenseQueue.rebuildPending && !g_state.licenseQueue.refresh) {
+        } else if (g_state.licenseQueue.rebuildPending && !g_state.licenseQueue.refresh &&
+                   !g_state.licenseQueue.retryPoll) {
             g_state.nextLicenseRetryMs.store(g_state.licenseQueue.lastRefreshMs + kRebuildRetryIntervalMs,
                                              std::memory_order_relaxed);
         }
@@ -813,7 +816,7 @@ void TryDrainOnSteamThread() {
     bool didMutate = false;
     bool publishAttempted = false;
     bool publishSeedChanged = false;
-    bool needRefresh = batch.refresh;
+    bool needRefresh = batch.refresh || batch.retryPoll;
     const char* refreshReason =
         batch.hotReload ? "hotreload"
                         : (batch.acquirePackage0
@@ -867,7 +870,8 @@ void TryDrainOnSteamThread() {
 
     bool refreshed = true;
     if (needRefresh) {
-        refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate);
+        const bool markChanged = policy::ShouldMarkLicenseAsChanged(didMutate, batch.refresh, batch.retryPoll);
+        refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate, markChanged);
     }
 
     if (publishAttempted) {

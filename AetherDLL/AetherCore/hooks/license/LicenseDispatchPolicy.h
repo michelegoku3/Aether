@@ -37,6 +37,15 @@ constexpr bool ShouldRunLicenseRefresh(bool package0Seeded, bool package0Publish
     return package0Seeded || package0Published || didMutate;
 }
 
+// Calling MarkLicenseAsChanged(0, true) dirties package 0 and triggers a fresh
+// CM PICS round-trip. Dirty package 0 only when this drain actually mutated it
+// or an explicit refresh was requested; a pending-retry polls
+// ProcessPendingLicenseUpdates alone so an in-flight PICS cycle can settle.
+constexpr bool ShouldMarkLicenseAsChanged(bool didMutate, bool explicitRefresh, bool retryPoll) noexcept {
+    (void)retryPoll;
+    return didMutate || explicitRefresh;
+}
+
 // SteamUI cards must only be asked to rebuild after ProcessPendingLicenseUpdates
 // actually rebuilt Steam's appToLicenses cache (`applied == true`) and package 0
 // has been seeded or published.
@@ -89,14 +98,15 @@ struct LicenseDispatchBatch {
     bool acquirePackage0 = false;
     bool hotReload = false;
     bool refresh = false;
+    bool retryPoll = false;
     std::vector<steam::AppId> apps;
     std::vector<steam::AppId> removeApps;
     std::vector<steam::AppId> retireApps;
     std::vector<steam::AppId> updateCheckApps;
 
     [[nodiscard]] bool Empty() const noexcept {
-        return !acquirePackage0 && !hotReload && !refresh && apps.empty() && removeApps.empty() && retireApps.empty() &&
-               updateCheckApps.empty();
+        return !acquirePackage0 && !hotReload && !refresh && !retryPoll && apps.empty() && removeApps.empty() &&
+               retireApps.empty() && updateCheckApps.empty();
     }
 };
 
@@ -104,6 +114,7 @@ struct LicenseDispatchQueue {
     bool acquirePackage0 = false;
     bool hotReload = false;
     bool refresh = false;
+    bool retryPoll = false;
     std::vector<steam::AppId> apps;
     std::vector<steam::AppId> removeApps;
     std::vector<steam::AppId> retireApps;
@@ -162,15 +173,15 @@ struct LicenseDispatchQueue {
         return true;
     }
 
-    // Queues one coalesced refresh retry after `retryIntervalMs`, bounded by
-    // `maxAttempts` so an offline client never spins endlessly.
+    // Queues one coalesced poll-only refresh retry after `retryIntervalMs`,
+    // bounded by `maxAttempts` so an offline client never spins endlessly.
     [[nodiscard]] bool MaybeQueuePendingRetry(std::uint64_t nowMs, std::uint64_t retryIntervalMs,
                                               std::uint32_t maxAttempts) noexcept {
-        if (!rebuildPending || refresh || refreshRetryCount >= maxAttempts)
+        if (!rebuildPending || refresh || retryPoll || refreshRetryCount >= maxAttempts)
             return false;
         if (nowMs < lastRefreshMs || (nowMs - lastRefreshMs) < retryIntervalMs)
             return false;
-        refresh = true;
+        retryPoll = true;
         return true;
     }
 
@@ -179,7 +190,7 @@ struct LicenseDispatchQueue {
     // permanently for installed apps when Steam has no PICS license rebuild
     // pending. Returns true on the transition from pending -> settled.
     [[nodiscard]] bool NoteRetryBudgetExhausted(std::uint32_t maxAttempts) noexcept {
-        if (!rebuildPending || refresh || refreshRetryCount < maxAttempts)
+        if (!rebuildPending || refresh || retryPoll || refreshRetryCount < maxAttempts)
             return false;
         rebuildPending = false;
         lastRefreshMs = 0;
@@ -188,15 +199,16 @@ struct LicenseDispatchQueue {
     }
 
     [[nodiscard]] bool HasPendingWork() const noexcept {
-        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() || !retireApps.empty() ||
-               (!rebuildPending && !updateCheckApps.empty());
+        return acquirePackage0 || hotReload || refresh || retryPoll || !apps.empty() || !removeApps.empty() ||
+               !retireApps.empty() || (!rebuildPending && !updateCheckApps.empty());
     }
 
     // State changes that alter package 0 or trigger a Steam license evaluation
     // must settle before SteamUI rebuilds an overview card for the same reload.
     // Standalone `updateCheckApps` follow that rebuild and never block it.
     [[nodiscard]] bool HasPendingLicenseState() const noexcept {
-        return acquirePackage0 || hotReload || refresh || !apps.empty() || !removeApps.empty() || !retireApps.empty();
+        return acquirePackage0 || hotReload || refresh || retryPoll || !apps.empty() || !removeApps.empty() ||
+               !retireApps.empty();
     }
 
     LicenseDispatchBatch TakeBatch() {
@@ -204,6 +216,7 @@ struct LicenseDispatchQueue {
         out.acquirePackage0 = acquirePackage0;
         out.hotReload = hotReload;
         out.refresh = refresh;
+        out.retryPoll = retryPoll;
         out.apps = std::move(apps);
         out.removeApps = std::move(removeApps);
         out.retireApps = std::move(retireApps);
@@ -219,6 +232,7 @@ struct LicenseDispatchQueue {
         acquirePackage0 = false;
         hotReload = false;
         refresh = false;
+        retryPoll = false;
         apps.clear();
         removeApps.clear();
         retireApps.clear();
