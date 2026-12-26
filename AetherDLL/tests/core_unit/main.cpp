@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
         {"ticket_warmup_policy", TicketWarmupPolicyTest},
         {"workshop_acf", WorkshopAcfTest},
         {"payload_config", PayloadConfigTest},
+        {"crack_emu_parsers", CrackEmuParsersTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

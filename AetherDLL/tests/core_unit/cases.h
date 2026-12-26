@@ -152,3 +152,4 @@ void TicketReplyPolicyTest();
 void TicketWarmupPolicyTest();
 void WorkshopAcfTest();
 void PayloadConfigTest();
+void CrackEmuParsersTest();

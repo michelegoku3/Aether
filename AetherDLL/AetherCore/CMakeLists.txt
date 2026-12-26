@@ -107,6 +107,7 @@ add_library(AetherCore SHARED
     hooks/wire/AchievementBackup.cpp
     hooks/wire/AchievementUserState.cpp
     hooks/wire/AchievementStatsSchema.cpp
+    hooks/wire/CrackEmuParsers.cpp
     hooks/wire/AchievementUi.cpp
     hooks/wire/DonorPool.cpp
     hooks/wire/DonorProbe.cpp
