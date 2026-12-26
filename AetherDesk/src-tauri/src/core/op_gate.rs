@@ -91,6 +91,7 @@ impl GlobalOpGate {
         GlobalOp::from_code(self.state.load(Ordering::Acquire))
     }
 
+    #[cfg(test)]
     pub fn is_active(&self, op: GlobalOp) -> bool {
         self.active() == Some(op)
     }
@@ -192,6 +193,7 @@ pub(crate) fn active() -> Option<GlobalOp> {
     GLOBAL_OP_GATE.active()
 }
 
+#[cfg(test)]
 pub(crate) fn is_active(op: GlobalOp) -> bool {
     GLOBAL_OP_GATE.is_active(op)
 }

@@ -190,7 +190,7 @@ describe('ChangeVersionModal status banner and error toast', () => {
   });
 
   it('disables and ignores the close X button while Apply Edits is in flight', async () => {
-    let resolveApply: ((value: unknown) => void) | null = null;
+    let resolveApply!: (value: unknown) => void;
     vi.mocked(invoke).mockImplementation((cmd: string) => {
       if (cmd === 'apply_specific_version_edits') {
         return new Promise((resolve) => {
@@ -212,7 +212,7 @@ describe('ChangeVersionModal status banner and error toast', () => {
     fireEvent.click(closeBtn);
     expect(onClose).not.toHaveBeenCalled();
 
-    resolveApply?.({ updated: true });
+    resolveApply({ updated: true });
     await waitFor(() => expect(closeBtn).not.toBeDisabled());
   });
 });

@@ -126,6 +126,7 @@ impl SteamSyncDirection {
 }
 
 /// Returns `true` while a Steam client update/downgrade sync is active.
+#[cfg(test)]
 pub fn is_in_progress() -> bool {
     crate::core::op_gate::is_active(crate::core::op_gate::GlobalOp::SteamSync)
 }
