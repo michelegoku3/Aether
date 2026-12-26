@@ -38,6 +38,7 @@ pub enum DlcLocalStatus {
     Disabled,
     NeedsManifest,
     Missing,
+    Unreleased,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,17 +599,22 @@ pub fn build_dlc_entries(
         let in_lua_disabled = lua_state.disabled_app_ids.contains(&dlc_id);
         let disabled_in_steam_acf = acf_disabled_dlcs.contains(&dlc_id);
 
-        // Filter out unreleased/phantom entries absent from the Store list:
-        // - Explicitly rejected by SteamCMD (`!is_released_non_empty_dlc`) are
-        //   hidden even when they have a depot with a public GID (internal/test
-        //   DLCs), unless already present in local Lua so the user can remove them.
-        // - Unprobed/unreachable entries without a real depot are also hidden.
-        if !store_set.is_empty()
+        let is_unreleased_extra = !store_set.is_empty()
             && !store_set.contains(&dlc_id)
             && !in_lua_active
             && !in_lua_disabled
-            && (rejected_extra_dlcs.contains(&dlc_id)
-                || (!verified_extra_dlcs.contains(&dlc_id) && !has_real_depot))
+            && rejected_extra_dlcs.contains(&dlc_id);
+
+        // Filter out unverified/phantom entries absent from the Store list when
+        // they have no real depot and are not already in Lua. Rejected entries
+        // backed by a real depot stay visible as `Unreleased` ("No Release") so
+        // the list has no silent omissions while keeping them unselectable.
+        if !store_set.is_empty()
+            && !store_set.contains(&dlc_id)
+            && !verified_extra_dlcs.contains(&dlc_id)
+            && !has_real_depot
+            && !in_lua_active
+            && !in_lua_disabled
         {
             continue;
         }
@@ -647,7 +653,9 @@ pub fn build_dlc_entries(
 
         let size_bytes = compute_windows_size(&depots);
 
-        let status = if in_lua_disabled || disabled_in_steam_acf {
+        let status = if is_unreleased_extra {
+            DlcLocalStatus::Unreleased
+        } else if in_lua_disabled || disabled_in_steam_acf {
             DlcLocalStatus::Disabled
         } else if kind == DlcKind::Entitlement {
             if in_lua_active {
@@ -885,6 +893,9 @@ pub async fn discover_game_dlcs(
                 } else {
                     filtered_count += 1;
                     rejected_extra_dlcs.insert(id);
+                    if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
+                        extra_names.insert(id, n.clone());
+                    }
                     let has_real_depot = steamcmd.as_ref().is_some_and(|sc| {
                         sc.dlc_depots
                             .get(&id)
@@ -892,7 +903,7 @@ pub async fn discover_game_dlcs(
                     });
                     crate::desk_log_info!(
                         "dlc",
-                        "Extra listofdlc filtered: app={} dlc={} name={:?} release_state={:?} has_real_depot={}",
+                        "Extra listofdlc unreleased: app={} dlc={} name={:?} release_state={:?} has_real_depot={}",
                         base_app_id,
                         id,
                         dlc_info.name,
@@ -1638,7 +1649,7 @@ mod tests {
     }
 
     #[test]
-    fn build_entries_filters_rejected_unreleased_depot_dlc_unless_already_in_lua() {
+    fn build_entries_marks_rejected_unreleased_depot_dlc_as_unreleased_unless_in_lua() {
         let mut dlc_depots = HashMap::new();
         dlc_depots.insert(
             1340390,
@@ -1666,7 +1677,7 @@ mod tests {
         };
         let rejected: HashSet<u32> = [1340390].into_iter().collect();
 
-        // Not in Lua -> rejected unreleased depot DLC must be hidden.
+        // Not in Lua -> rejected unreleased depot DLC stays visible as Unreleased.
         let entries = build_dlc_entries(
             529340,
             Some(&sc),
@@ -1681,10 +1692,18 @@ mod tests {
             &HashSet::new(),
             &BTreeSet::new(),
         );
-        let ids: Vec<u32> = entries.iter().map(|e| e.app_id).collect();
-        assert_eq!(ids, vec![2071471]);
+        let e1340390 = entries
+            .iter()
+            .find(|e| e.app_id == 1340390)
+            .expect("unreleased depot DLC should remain visible");
+        assert_eq!(e1340390.status, DlcLocalStatus::Unreleased);
+        let e2071471 = entries
+            .iter()
+            .find(|e| e.app_id == 2071471)
+            .expect("store DLC should remain visible");
+        assert_eq!(e2071471.status, DlcLocalStatus::Missing);
 
-        // Already in local Lua -> must remain visible so the user can disable/remove it.
+        // Already in local Lua -> keeps its actionable Lua status so the user can remove it.
         let lua_state = inspect_dlc_lua("addappid(1340390)\n", 529340);
         let entries_with_lua = build_dlc_entries(
             529340,
@@ -1700,8 +1719,10 @@ mod tests {
             &HashSet::new(),
             &BTreeSet::new(),
         );
-        let ids_with_lua: Vec<u32> = entries_with_lua.iter().map(|e| e.app_id).collect();
-        assert!(ids_with_lua.contains(&1340390));
-        assert!(ids_with_lua.contains(&2071471));
+        let e1340390_lua = entries_with_lua
+            .iter()
+            .find(|e| e.app_id == 1340390)
+            .expect("existing Lua DLC must remain visible");
+        assert_eq!(e1340390_lua.status, DlcLocalStatus::NeedsManifest);
     }
 }
