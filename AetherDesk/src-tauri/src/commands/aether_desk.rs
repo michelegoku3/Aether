@@ -262,16 +262,7 @@ pub async fn check_aether_desk_update(app: tauri::AppHandle) -> Result<serde_jso
 /// apply it. The running instance exits so the swap can take place.
 #[tauri::command]
 pub async fn install_aether_desk_update(app: tauri::AppHandle) -> Result<String, String> {
-    // One update at a time: a second click before the UI disables the button
-    // would write the same temp ZIP from two downloads. The slot is released
-    // when it goes out of scope, on every return path.
-    let Some(_slot) = desk::claim_update_slot() else {
-        crate::desk_log_warn!(
-            "updater",
-            "AetherDesk update refused: another update is already running"
-        );
-        return Err("AetherDesk update is already running".to_string());
-    };
+    let _slot = desk::claim_update_slot_for("install_aether_desk_update")?;
 
     let location = crate::updater::desk_uninstall::check_install_location();
     if !location.valid {
@@ -330,15 +321,7 @@ pub async fn install_aether_desk_update(app: tauri::AppHandle) -> Result<String,
 /// the switch and button stay consistent (switch OFF → Uninstall button).
 #[tauri::command]
 pub async fn restore_stable_desk(app: tauri::AppHandle) -> Result<String, String> {
-    // Restore downloads into the same workdir as the update: without the slot,
-    // two runs would truncate each other's ZIP and staging tree.
-    let Some(_slot) = desk::claim_update_slot() else {
-        crate::desk_log_warn!(
-            "updater",
-            "Stable restore refused: another update is already running"
-        );
-        return Err("AetherDesk update is already running".to_string());
-    };
+    let _slot = desk::claim_update_slot_for("restore_stable_desk")?;
 
     let location = crate::updater::desk_uninstall::check_install_location();
     if !location.valid {

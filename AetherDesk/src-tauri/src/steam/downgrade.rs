@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -125,36 +125,22 @@ impl SteamSyncDirection {
     }
 }
 
-static DOWNGRADE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
 /// Returns `true` while a Steam client update/downgrade sync is active.
 pub fn is_in_progress() -> bool {
-    DOWNGRADE_IN_PROGRESS.load(Ordering::Acquire)
+    crate::core::op_gate::is_active(crate::core::op_gate::GlobalOp::SteamSync)
 }
 
 /// Process-wide mutual exclusion guard preventing concurrent downgrade runs.
 #[derive(Debug)]
-pub struct DowngradeGuard;
+pub struct DowngradeGuard(#[allow(dead_code)] crate::core::op_gate::GlobalOpGuard<'static>);
 
 impl DowngradeGuard {
     pub fn try_acquire() -> Result<Self, String> {
-        if DOWNGRADE_IN_PROGRESS
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            crate::desk_log_warn!(
-                "steam_sync",
-                "Refusing concurrent Steam client sync: another update/downgrade is already in progress"
-            );
-            return Err("A Steam client update/downgrade is already in progress.".to_string());
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for DowngradeGuard {
-    fn drop(&mut self) {
-        DOWNGRADE_IN_PROGRESS.store(false, Ordering::Release);
+        crate::core::op_gate::try_acquire(
+            crate::core::op_gate::GlobalOp::SteamSync,
+            "steam_downgrade",
+        )
+        .map(Self)
     }
 }
 
@@ -1566,6 +1552,9 @@ mod tests {
 
     #[test]
     fn downgrade_guard_prevents_concurrent_runs_and_releases_on_drop() {
+        let _serial = crate::core::op_gate::TEST_GLOBAL_OP_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let first = DowngradeGuard::try_acquire().expect("first acquire");
         assert!(DowngradeGuard::try_acquire().is_err());
         drop(first);
@@ -1575,6 +1564,9 @@ mod tests {
 
     #[test]
     fn is_in_progress_reflects_guard_lifecycle() {
+        let _serial = crate::core::op_gate::TEST_GLOBAL_OP_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(!is_in_progress());
         let guard = DowngradeGuard::try_acquire().expect("acquire guard");
         assert!(is_in_progress());

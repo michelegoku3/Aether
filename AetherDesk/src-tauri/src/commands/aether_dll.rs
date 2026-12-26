@@ -5,63 +5,10 @@ use crate::updater::dll::DllInstaller;
 use crate::updater::dll_version::read_installed_dll_version;
 use crate::updater::github::{self, GithubReleaseManager, TestChannel};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::core::op_gate::{self, GlobalOp, GlobalOpGuard};
 
-static DLL_OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-
-/// Returns `true` while an AetherDLL install or uninstall operation is active.
-pub(crate) fn is_dll_op_in_flight() -> bool {
-    DLL_OP_IN_FLIGHT.load(Ordering::Acquire)
-}
-
-struct DllOpGuard;
-
-impl DllOpGuard {
-    fn try_acquire(op_name: &str) -> Result<Self, String> {
-        if DLL_OP_IN_FLIGHT
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            crate::desk_log_warn!(
-                "updater",
-                "Refusing {}: another AetherDLL operation is already in progress",
-                op_name
-            );
-            return Err("An AetherDLL operation is already in progress.".to_string());
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for DllOpGuard {
-    fn drop(&mut self) {
-        DLL_OP_IN_FLIGHT.store(false, Ordering::Release);
-    }
-}
-
-fn ensure_no_conflicting_update(op_name: &str) -> Result<(), String> {
-    if crate::steam::downgrade::is_in_progress() {
-        crate::desk_log_warn!(
-            "updater",
-            "Refusing {} while a Steam client update/downgrade is in progress",
-            op_name
-        );
-        return Err(
-            "A Steam client update/downgrade is in progress. Wait for it to finish first."
-                .to_string(),
-        );
-    }
-    if crate::updater::desk::is_update_in_flight() {
-        crate::desk_log_warn!(
-            "updater",
-            "Refusing {} while an AetherDesk update is in progress",
-            op_name
-        );
-        return Err(
-            "An AetherDesk update is in progress. Wait for it to finish first.".to_string(),
-        );
-    }
-    Ok(())
+fn acquire_dll_op(op_name: &'static str) -> Result<GlobalOpGuard<'static>, String> {
+    op_gate::try_acquire(GlobalOp::DllOp, op_name)
 }
 
 #[tauri::command]
@@ -229,8 +176,7 @@ pub async fn install_aether_dll(
     origin: Option<String>,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
-    ensure_no_conflicting_update("install_aether_dll")?;
-    let _dll_guard = DllOpGuard::try_acquire("install_aether_dll")?;
+    let _dll_guard = acquire_dll_op("install_aether_dll")?;
     let origin = origin.unwrap_or_else(|| "dll-install".to_string());
     // Strict validation first: fail fast before any download or Steam-side write.
     // The path comes from settings and is already validated in here.
@@ -413,8 +359,7 @@ pub async fn uninstall_aether_dll(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
-    ensure_no_conflicting_update("uninstall_aether_dll")?;
-    let _dll_guard = DllOpGuard::try_acquire("uninstall_aether_dll")?;
+    let _dll_guard = acquire_dll_op("uninstall_aether_dll")?;
     let steam_path = command_steam_path(&app)?;
 
     // Killing Steam and replacing files in its folder is blocking work: keep
