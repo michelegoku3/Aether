@@ -223,6 +223,10 @@ inline std::uint64_t ReadTopLevelDecimal(std::string_view content, std::string_v
 // has since rewritten (for example after a real family license changed hands).
 inline std::uint64_t ReadLastOwner(std::string_view content) { return ReadTopLevelDecimal(content, "LastOwner"); }
 
+// Steam's EAppState FullyInstalled bit. An app whose StateFlags equals this
+// value alone has no update, validation, or staging bits set.
+inline constexpr std::uint32_t kAppStateFullyInstalled = 4u;
+
 // Steam's EAppState bits set while it is updating an app:
 // UpdateRunning | UpdatePaused | UpdateStarted. Steam rewrites the manifest at
 // the start and at the end of an update, so a write of ours in between

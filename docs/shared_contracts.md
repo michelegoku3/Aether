@@ -383,7 +383,9 @@ fields:
 | Field | Writer | When |
 |---|---|---|
 | `InstalledDepots.*.manifest`, `InstalledDepots.*.size` | the installed-depot **repair** only (both halves, same rule) | Desk: after the user's install/version/Repair acts on that app. DLL: once per process at Steam startup, managed apps only |
-| `buildid`, `TargetBuildID`, `StateFlags`, `BytesToDownload`, `BytesDownloaded`, `UpdateResult`, `SizeOnDisk` | Steam itself | on its own updates |
+| `TargetBuildID` | Steam; DLL boot repair (`"0"` only when `StateFlags == 4` and `TargetBuildID != 0 && TargetBuildID != buildid`); Desk explicit offline Repair (`"0"` after Steam has exited) | DLL: once per process at boot, managed apps only. Desk: user-triggered Repair → Fix Stuck Update |
+| `StateFlags` | Steam; Desk explicit offline Repair (`"6"` = `FullyInstalled \| UpdateRequired`, only after Steam has exited) | Desk: user-triggered Repair → Fix Stuck Update |
+| `buildid`, `BytesToDownload`, `BytesDownloaded`, `UpdateResult`, `SizeOnDisk` | Steam itself | on its own updates |
 | `LastOwner` | DLL `core/AppManifestOwner.cpp` (§ family sharing) | after login / boot |
 | everything else | Steam | — |
 

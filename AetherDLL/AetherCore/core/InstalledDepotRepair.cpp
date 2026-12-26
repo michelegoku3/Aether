@@ -195,8 +195,13 @@ RepairStats ApplyInstalledDepotRepairs() {
                 continue;
             }
 
+            if (!IsOwnRecord(content, appId)) {
+                AC_LOG_DEBUG(kModule, "App %u: appmanifest names another app; leaving it untouched.", appId);
+                continue;
+            }
+
             const RepairPlan plan = PlanInstalledDepotRepairs(content, isBacked, candidates);
-            if (plan.repairs.empty())
+            if (!plan.HasChanges())
                 continue;
             // Steam rewrites the ACF itself at the start and at the end of an
             // update, and our write replaces the whole file: skipping an app
@@ -204,8 +209,7 @@ RepairStats ApplyInstalledDepotRepairs() {
             // The entry stays broken only until the next start, when the
             // update has settled.
             if ((ReadStateFlags(content) & kAppStateUpdatingMask) != 0) {
-                AC_LOG_DEBUG(kModule, "App %u is updating; its InstalledDepots entry is left for the next start.",
-                             appId);
+                AC_LOG_DEBUG(kModule, "App %u is updating; its ACF repair is left for the next start.", appId);
                 continue;
             }
             if (!winfile::WriteTextAtomically(path, plan.content)) {
@@ -222,16 +226,24 @@ RepairStats ApplyInstalledDepotRepairs() {
                             "App %u: depot %u installed manifest %s -> %s (the declared GID has no local manifest).",
                             appId, repair.depotId, repair.declaredGid.c_str(), repair.restoredGid.c_str());
             }
+            if (plan.targetBuildReset.applied) {
+                ++stats.targetBuildResets;
+                AC_LOG_INFO(kModule, "App %u: reset stuck TargetBuildID %s -> 0 (StateFlags=4, buildid=%s).", appId,
+                            plan.targetBuildReset.previousTargetBuildId.c_str(),
+                            plan.targetBuildReset.installedBuildId.c_str());
+            }
         }
     }
 
     if (stats.errors != 0)
-        AC_LOG_WARN(kModule, "Repair pass: scanned=%zu repaired=%zu errors=%zu.", stats.scanned, stats.repaired,
-                    stats.errors);
-    else if (stats.repaired != 0)
-        AC_LOG_INFO(kModule, "Repair pass: scanned=%zu repaired=%zu.", stats.scanned, stats.repaired);
+        AC_LOG_WARN(kModule, "Repair pass: scanned=%zu repaired=%zu target_build_resets=%zu errors=%zu.", stats.scanned,
+                    stats.repaired, stats.targetBuildResets, stats.errors);
+    else if (stats.repaired != 0 || stats.targetBuildResets != 0)
+        AC_LOG_INFO(kModule, "Repair pass: scanned=%zu repaired=%zu target_build_resets=%zu.", stats.scanned,
+                    stats.repaired, stats.targetBuildResets);
     else
-        AC_LOG_DEBUG(kModule, "Repair pass: scanned=%zu, every installed depot manifest is on disk.", stats.scanned);
+        AC_LOG_DEBUG(kModule, "Repair pass: scanned=%zu, every installed depot manifest and build state is healthy.",
+                     stats.scanned);
     return stats;
 }
 

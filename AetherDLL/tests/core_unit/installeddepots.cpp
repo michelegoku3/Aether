@@ -317,6 +317,91 @@ void InstalledDepotsTest() {
         const RepairPlan plan = PlanInstalledDepotRepairs(
             torn, Backed({}), Candidates({{4656002, {Local("5722240766019054112", 20, true, 1779867546ull)}}}));
         CHECK(plan.repairs.empty());
+        CHECK(!plan.targetBuildReset.applied);
+        CHECK(!plan.HasChanges());
         CHECK(plan.content == torn);
+    }
+
+    // ---- stuck TargetBuildID auto-repair -----------------------------------
+
+    // StateFlags == 4 (Fully Installed only) with TargetBuildID != buildid:
+    // Steam thinks TargetBuildID was already evaluated and CheckAppForUpdate
+    // returns up-to-date. Resetting TargetBuildID to "0" unblocks the check
+    // without forcing an update when pins still lock the older build.
+    {
+        const std::string stuckAcf = "\"AppState\"\r\n"
+                                     "{\r\n"
+                                     "\t\"appid\"\t\t\"1643320\"\r\n"
+                                     "\t\"StateFlags\"\t\t\"4\"\r\n"
+                                     "\t\"buildid\"\t\t\"27328483\"\r\n"
+                                     "\t\"TargetBuildID\"\t\t\"27465765\"\r\n"
+                                     "\t\"InstalledDepots\"\r\n"
+                                     "\t{\r\n"
+                                     "\t\t\"1643321\"\r\n"
+                                     "\t\t{\r\n"
+                                     "\t\t\t\"manifest\"\t\t\"3209184840178594215\"\r\n"
+                                     "\t\t\t\"size\"\t\t\"100\"\r\n"
+                                     "\t\t}\r\n"
+                                     "\t}\r\n"
+                                     "}\r\n";
+        const RepairPlan plan =
+            PlanInstalledDepotRepairs(stuckAcf, Backed({"1643321:3209184840178594215"}), Candidates({}));
+        CHECK(plan.repairs.empty());
+        CHECK(plan.targetBuildReset.applied);
+        CHECK(plan.HasChanges());
+        CHECK(plan.targetBuildReset.installedBuildId == "27328483");
+        CHECK(plan.targetBuildReset.previousTargetBuildId == "27465765");
+        CHECK(plan.content.find("\t\"TargetBuildID\"\t\t\"0\"\r\n") != std::string::npos);
+        CHECK(plan.content.find("\t\"buildid\"\t\t\"27328483\"\r\n") != std::string::npos);
+        CHECK(plan.content.find("\t\"StateFlags\"\t\t\"4\"\r\n") != std::string::npos);
+    }
+
+    // Healthy TargetBuildID ("0" or equal to buildid) is a byte-for-byte no-op.
+    for (const char* target : {"0", "27328483"}) {
+        const std::string healthyAcf =
+            std::string("\"AppState\"\n{\n\t\"appid\"\t\t\"1643320\"\n\t\"StateFlags\"\t\t\"4\"\n"
+                        "\t\"buildid\"\t\t\"27328483\"\n\t\"TargetBuildID\"\t\t\"") +
+            target + "\"\n}\n";
+        const RepairPlan plan = PlanInstalledDepotRepairs(healthyAcf, Backed({}), Candidates({}));
+        CHECK(!plan.targetBuildReset.applied);
+        CHECK(!plan.HasChanges());
+        CHECK(plan.content == healthyAcf);
+    }
+
+    // Non-4 StateFlags (UpdateRequired=6, UpdateRunning=1026) must never be touched.
+    for (const char* flags : {"6", "1026", "0"}) {
+        const std::string activeAcf =
+            std::string("\"AppState\"\n{\n\t\"appid\"\t\t\"1643320\"\n\t\"StateFlags\"\t\t\"") + flags +
+            "\"\n\t\"buildid\"\t\t\"27328483\"\n\t\"TargetBuildID\"\t\t\"27465765\"\n}\n";
+        const RepairPlan plan = PlanInstalledDepotRepairs(activeAcf, Backed({}), Candidates({}));
+        CHECK(!plan.targetBuildReset.applied);
+        CHECK(!plan.HasChanges());
+        CHECK(plan.content == activeAcf);
+    }
+
+    // Combined: phantom InstalledDepots GID + stuck TargetBuildID in one pass.
+    {
+        const std::string bothAcf = "\"AppState\"\n"
+                                    "{\n"
+                                    "\t\"appid\"\t\t\"1643320\"\n"
+                                    "\t\"StateFlags\"\t\t\"4\"\n"
+                                    "\t\"buildid\"\t\t\"27328483\"\n"
+                                    "\t\"TargetBuildID\"\t\t\"27465765\"\n"
+                                    "\t\"InstalledDepots\"\n"
+                                    "\t{\n"
+                                    "\t\t\"1643321\"\n"
+                                    "\t\t{\n"
+                                    "\t\t\t\"manifest\"\t\t\"999999\"\n"
+                                    "\t\t\t\"size\"\t\t\"100\"\n"
+                                    "\t\t}\n"
+                                    "\t}\n"
+                                    "}\n";
+        const RepairPlan plan = PlanInstalledDepotRepairs(
+            bothAcf, Backed({}), Candidates({{1643321, {Local("3209184840178594215", 10, true, 100ull)}}}));
+        CHECK_EQ(plan.repairs.size(), std::size_t{1});
+        CHECK(plan.targetBuildReset.applied);
+        CHECK(plan.HasChanges());
+        CHECK(plan.content.find("\"manifest\"\t\t\"3209184840178594215\"") != std::string::npos);
+        CHECK(plan.content.find("\"TargetBuildID\"\t\t\"0\"") != std::string::npos);
     }
 }

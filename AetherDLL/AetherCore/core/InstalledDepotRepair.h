@@ -70,10 +70,19 @@ struct Repair {
     std::string restoredGid;
 };
 
+struct TargetBuildReset {
+    bool applied = false;
+    std::string installedBuildId;
+    std::string previousTargetBuildId;
+};
+
 struct RepairPlan {
-    // The ACF body to publish. Equal to the input when `repairs` is empty.
+    // The ACF body to publish. Equal to the input when `HasChanges()` is false.
     std::string content;
     std::vector<Repair> repairs;
+    TargetBuildReset targetBuildReset;
+
+    [[nodiscard]] bool HasChanges() const { return !repairs.empty() || targetBuildReset.applied; }
 };
 
 // A manifest container split into lines without their endings, so a plan that
@@ -302,6 +311,63 @@ inline bool ReplaceLineValue(std::string& line, const std::string& value) {
     return true;
 }
 
+// Resets a desynced top-level `TargetBuildID` to `"0"` when the app is settled
+// (`StateFlags == 4` alone) yet `TargetBuildID` disagrees with `buildid`.
+// Steam's update check treats a matching `TargetBuildID` as already evaluated
+// and answers up-to-date even when `InstalledDepots` still holds older GIDs.
+inline TargetBuildReset ResetStuckTargetBuildIn(SplitContent& split) {
+    int depth = 0;
+    bool hasStateFlags = false;
+    std::uint64_t stateFlags = 0;
+    std::uint64_t buildId = 0;
+    std::string buildIdValue;
+    bool hasTargetBuild = false;
+    std::size_t targetBuildLine = 0;
+    std::uint64_t targetBuildId = 0;
+    std::string targetBuildValue;
+
+    for (std::size_t index = 0; index < split.lines.size(); ++index) {
+        const std::string& line = split.lines[index];
+        const std::string_view trimmed = TrimAscii(line);
+        if (trimmed == "{") {
+            ++depth;
+            continue;
+        }
+        if (trimmed == "}") {
+            --depth;
+            continue;
+        }
+        if (depth != 1)
+            continue;
+
+        std::string key;
+        std::string value;
+        if (vdf::ParseLine(line, key, value) != vdf::LineKind::KeyValue)
+            continue;
+
+        if (!hasStateFlags && ac::strings::EqualsIgnoreCase(key, "StateFlags")) {
+            hasStateFlags = true;
+            stateFlags = ParseGid(value);
+        } else if (buildId == 0 && ac::strings::EqualsIgnoreCase(key, "buildid")) {
+            buildId = ParseGid(value);
+            buildIdValue = value;
+        } else if (!hasTargetBuild && ac::strings::EqualsIgnoreCase(key, "TargetBuildID")) {
+            hasTargetBuild = true;
+            targetBuildLine = index;
+            targetBuildId = ParseGid(value);
+            targetBuildValue = value;
+        }
+    }
+
+    if (!hasStateFlags || stateFlags != kAppStateFullyInstalled)
+        return {};
+    if (buildId == 0 || !hasTargetBuild || targetBuildId == 0 || targetBuildId == buildId)
+        return {};
+    if (!ReplaceLineValue(split.lines[targetBuildLine], "0"))
+        return {};
+    return TargetBuildReset{true, std::move(buildIdValue), std::move(targetBuildValue)};
+}
+
 // `isBacked` answers "does <depot>_<gid>.manifest exist and is non-empty";
 // `candidates` lists what the depot does have. Both are callbacks so the
 // decision matrix is testable without a filesystem.
@@ -334,14 +400,16 @@ PlanInstalledDepotRepairs(const std::string& content,
 
         plan.repairs.push_back(Repair{entry.depotId, entry.manifestGid, chosen.gid});
     }
-    if (!plan.repairs.empty())
+    plan.targetBuildReset = ResetStuckTargetBuildIn(split);
+    if (plan.HasChanges())
         plan.content = JoinContentLines(split);
     return plan;
 }
 
 struct RepairStats {
-    std::size_t scanned = 0;  // managed ACFs read
-    std::size_t repaired = 0; // depot entries restored
+    std::size_t scanned = 0;           // managed ACFs read
+    std::size_t repaired = 0;          // depot entries restored
+    std::size_t targetBuildResets = 0; // stuck TargetBuildID values cleared
     std::size_t errors = 0;
 };
 
