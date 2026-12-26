@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace ac::achieve {
 
@@ -26,6 +28,7 @@ namespace ac::achieve {
 struct UserState {
     std::unordered_map<std::uint32_t, std::uint32_t> unlocked;
     std::unordered_map<std::uint32_t, float> values;
+    std::unordered_set<std::uint32_t> floatStats;
 
     bool empty() const { return unlocked.empty(); }
 };
@@ -33,6 +36,10 @@ struct UserState {
 // Parses a KV1 stats file. Returns false on a malformed stream; rows collected
 // before the error stay usable (partial file, partial state).
 bool ParseUserState(const std::uint8_t* data, std::size_t size, UserState& out);
+
+// Serializes `state` into Steam's binary KV1 UserGameStats_<account>_<appid>.bin
+// format with deterministic ascending bucket/bit order and PendingChanges = 1.
+std::vector<std::uint8_t> SerializeUserState(const UserState& state);
 
 // Adds to `into` the unlocks and stat values only `from` carries.
 //

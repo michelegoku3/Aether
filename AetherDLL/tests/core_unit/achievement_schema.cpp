@@ -129,6 +129,18 @@ void AchievementSchema() {
     CHECK(!parsed.progressStat.contains(Key(2, 4)));  // unknown stat
     CHECK(!parsed.progressStat.contains(Key(2, 33))); // bit >= 32
 
+    // Name maps: API achievement name -> internal_key and stat name -> stat id.
+    CHECK_EQ(parsed.achievementKeyByName.size(), 5u); // bits 0..4 (bit 33 ignored)
+    CHECK(parsed.achievementKeyByName.contains("ACH_00"));
+    CHECK_EQ(parsed.achievementKeyByName["ACH_00"], Key(2, 0));
+    CHECK_EQ(parsed.achievementKeyByName["ACH_01"], Key(2, 1));
+    CHECK_EQ(parsed.achievementKeyByName["ACH_04"], Key(2, 4));
+    CHECK(!parsed.achievementKeyByName.contains("ACH_33")); // bit >= 32
+    CHECK(parsed.statIdByName.contains("STAT_7"));
+    CHECK_EQ(parsed.statIdByName["STAT_7"], 8u);
+    CHECK(parsed.statIdByName.contains("STAT_2"));
+    CHECK_EQ(parsed.statIdByName["STAT_2"], 2u);
+
     // A schema that keeps "stats" at the top level parses the same way.
     Bin flat;
     flat.Dict("stats")

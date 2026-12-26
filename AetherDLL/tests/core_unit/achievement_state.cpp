@@ -207,4 +207,38 @@ void AchievementState() {
         ac::achieve::UserState empty;
         CHECK(!ac::achieve::HasUnlockMissingFrom(empty, live));
     }
+
+    // Round-trip binary KV1 serialization: unlocked bits + timestamps + int/float stats.
+    {
+        ac::achieve::UserState orig;
+        orig.unlocked = {{256u + 0u, 1700000100u}, {256u + 5u, 1700000200u}, {512u + 3u, 0u}};
+        orig.values = {{8u, 42.0f}, {9u, 2.5f}};
+        orig.floatStats.insert(9u);
+
+        const std::vector<std::uint8_t> bytes = ac::achieve::SerializeUserState(orig);
+        CHECK(!bytes.empty());
+
+        ac::achieve::UserState decoded;
+        CHECK(ac::achieve::ParseUserState(bytes.data(), bytes.size(), decoded));
+        CHECK_EQ(decoded.unlocked[256u + 0u], 1700000100u);
+        CHECK_EQ(decoded.unlocked[256u + 5u], 1700000200u);
+        CHECK_EQ(decoded.unlocked[512u + 3u], 0u);
+        CHECK(!decoded.unlocked.contains(256u + 1u));
+        CHECK(!decoded.unlocked.contains(512u + 0u));
+        CHECK(decoded.values[8u] == 42.0f);
+        CHECK(decoded.values[9u] == 2.5f);
+        CHECK(decoded.floatStats.contains(9u));
+        CHECK(!decoded.floatStats.contains(8u));
+
+        // Achievement-only state round-trips with exact unlock count.
+        ac::achieve::UserState achOnly;
+        achOnly.unlocked = orig.unlocked;
+        const std::vector<std::uint8_t> achBytes = ac::achieve::SerializeUserState(achOnly);
+        ac::achieve::UserState achDecoded;
+        CHECK(ac::achieve::ParseUserState(achBytes.data(), achBytes.size(), achDecoded));
+        CHECK_EQ(achDecoded.unlocked.size(), 3u);
+
+        // Deterministic output: serializing twice produces identical bytes.
+        CHECK(bytes == ac::achieve::SerializeUserState(orig));
+    }
 }

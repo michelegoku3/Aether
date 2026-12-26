@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 
 namespace ac::achieve {
@@ -36,6 +37,10 @@ namespace ac::achieve {
 struct StatsSchema {
     // internal_key = bucket * 256 + bit  ->  stat id holding the current value
     std::unordered_map<std::uint32_t, std::uint32_t> progressStat;
+    // achievement API name ("ACH_...")  ->  internal_key = bucket * 256 + bit
+    std::unordered_map<std::string, std::uint32_t> achievementKeyByName;
+    // stat API name ("STAT_...")        ->  stat id (bucket)
+    std::unordered_map<std::string, std::uint32_t> statIdByName;
 };
 
 // Parses a KV1 stats schema. Rows collected before a malformed entry stay

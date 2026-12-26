@@ -119,7 +119,13 @@ struct Walker final : kv1::Visitor {
         if (!inStats)
             return;
         if (depth == base + 2 && haveBucket && key == "name") {
-            idByName[value] = bucket;
+            if (!value.empty())
+                idByName[value] = bucket;
+            return;
+        }
+        if (depth == base + 4 && inBits && haveBit && key == "name") {
+            if (!value.empty())
+                out.achievementKeyByName[value] = bucket * 256u + bit;
             return;
         }
         if (depth == base + 6 && inValue) {
@@ -138,6 +144,7 @@ struct Walker final : kv1::Visitor {
             if (it != idByName.end())
                 out.progressStat[entry.key] = it->second;
         }
+        out.statIdByName = std::move(idByName);
     }
 };
 
