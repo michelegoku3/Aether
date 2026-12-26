@@ -56,6 +56,14 @@ pub struct StuckUpdateReset {
     pub changed: bool,
 }
 
+/// Pure output of [`SteamAcfEditor::reset_stuck_update_state_in`].
+pub(crate) struct ResetUpdateStateOutcome {
+    pub lines: Vec<String>,
+    pub previous_state_flags: Option<String>,
+    pub previous_target_build_id: Option<String>,
+    pub changed: bool,
+}
+
 /// Counts of Steam download staging artifacts removed for one app.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,16 +523,15 @@ impl SteamAcfEditor {
     ) -> Result<StuckUpdateReset, String> {
         let content = self.read_raw()?;
         let lines: Vec<String> = content.lines().map(str::to_string).collect();
-        let (updated_lines, previous_state_flags, previous_target_build_id, changed) =
-            Self::reset_stuck_update_state_in(&lines, expected_app_id)?;
+        let outcome = Self::reset_stuck_update_state_in(&lines, expected_app_id)?;
 
-        if changed {
+        if outcome.changed {
             let line_ending = if content.contains("\r\n") {
                 "\r\n"
             } else {
                 "\n"
             };
-            let mut next = updated_lines.join(line_ending);
+            let mut next = outcome.lines.join(line_ending);
             if content.ends_with('\n') {
                 next.push_str(line_ending);
             }
@@ -534,9 +541,9 @@ impl SteamAcfEditor {
         Ok(StuckUpdateReset {
             app_id: expected_app_id,
             acf_path: self.path.clone(),
-            previous_state_flags,
-            previous_target_build_id,
-            changed,
+            previous_state_flags: outcome.previous_state_flags,
+            previous_target_build_id: outcome.previous_target_build_id,
+            changed: outcome.changed,
         })
     }
 
@@ -547,7 +554,7 @@ impl SteamAcfEditor {
     pub(crate) fn reset_stuck_update_state_in(
         lines: &[String],
         expected_app_id: u32,
-    ) -> Result<(Vec<String>, Option<String>, Option<String>, bool), String> {
+    ) -> Result<ResetUpdateStateOutcome, String> {
         let mut depth: i32 = 0;
         let mut saw_section = false;
         let mut state_flags_line: Option<(usize, String)> = None;
@@ -615,7 +622,12 @@ impl SteamAcfEditor {
             None
         };
 
-        Ok((out, Some(prev_state), prev_target, changed))
+        Ok(ResetUpdateStateOutcome {
+            lines: out,
+            previous_state_flags: Some(prev_state),
+            previous_target_build_id: prev_target,
+            changed,
+        })
     }
 
     fn depot_cache_dirs(steam_path: &str) -> Vec<PathBuf> {
