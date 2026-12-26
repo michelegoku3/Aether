@@ -175,4 +175,8 @@ void RestoreTranscribedSchemas();
 void PrefetchMissingSchemas();
 void PrefetchApps(const std::vector<steam::AppId>& appIds, const char* source);
 
+// Drops the cached UserState for (appId, accountId) so the next library page
+// open re-reads UserGameStats_<account>_<appid>.bin from disk immediately.
+void InvalidateCachedState(std::uint32_t appId, std::uint32_t accountId);
+
 } // namespace ac::achieve

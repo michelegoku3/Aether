@@ -21,6 +21,7 @@
 #include "hooks/wire/AchievementSchemaExport.h"
 #include "hooks/wire/AchievementUserState.h"
 #include "hooks/wire/BackupIo.h"
+#include "hooks/wire/CrackAchievementIngest.h"
 #include "hooks/wire/PacketRouter.h"
 #include "hooks/wire/SchemaCache.h"
 #include "scripting/LuaData.h"
@@ -460,14 +461,17 @@ void PublishSchemaFile(std::uint32_t appId, CapturedSchema schema) {
         AC_LOG_WARN(kModule, "App %u: failed to write transcribed schema into %s.", appId, StatsDir().c_str());
         return;
     }
-    if (applied != ac::hooks::wire::schemacache::SchemaWrite::Write)
+    if (applied != ac::hooks::wire::schemacache::SchemaWrite::Write) {
+        ac::hooks::CrackAchievementIngest::OnSchemaReady(appId);
         return; // already current, or the file is Steam's and not ours to touch
+    }
     S().schemaFilesWritten.fetch_add(1, std::memory_order_relaxed);
     ac::status::Write();
     AC_LOG_INFO(kModule,
                 "App %u: achievement schema %s in appcache\\stats (%zu achievement(s), v%d, %zu byte): "
                 "the overlay reads it at game start.",
                 appId, existed ? "rewritten" : "transcribed", count, in.version, bytes.size());
+    ac::hooks::CrackAchievementIngest::OnSchemaReady(appId);
 }
 
 // Worker body: read the stats file and the schema that names its counters,
@@ -920,6 +924,13 @@ void PrefetchApps(const std::vector<steam::AppId>& appIds, const char* source) {
 }
 
 void PrefetchMissingSchemas() { PrefetchApps(ac::luadata::LibraryAppIds(), "startup"); }
+
+void InvalidateCachedState(std::uint32_t appId, std::uint32_t accountId) {
+    if (appId == 0u || accountId == 0u)
+        return;
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().states.erase(StateKey(appId, accountId));
+}
 
 bool OnSendSchema(std::uint64_t jobId, const std::uint8_t* body, std::uint32_t len) {
     if (!Enabled())

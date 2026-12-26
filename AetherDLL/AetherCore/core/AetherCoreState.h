@@ -21,6 +21,7 @@
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
 #include "hooks/wire/AchievementUi.h"
+#include "hooks/wire/CrackAchievementPolicy.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
 #include "hooks/wire/TicketWarmupPolicy.h"
@@ -74,6 +75,20 @@ struct AchievementStore {
     // Client achievement page (service path): captured schemas, the local
     // .bin state read on workers, job correlation and the rewrite counters.
     achieve::State ui;
+    // Crack/emulator external achievement ingestion: bounded schema-wait buffer,
+    // committed-unlock dedup cache, serialized file-commit mutex, and counters.
+    struct CrackAchievementState {
+        mutable std::mutex mutex;
+        mutable std::mutex commitMutex;
+        achieve::crack::PendingIngestBuffer pending;
+        std::unordered_map<std::uint64_t, std::uint32_t> committedUnlocks; // (appId<<32)|internalKey -> time
+        std::atomic<std::uint64_t> ingestedUnlocks{0};
+        std::atomic<std::uint64_t> ingestedStats{0};
+        std::atomic<std::uint64_t> bufferedCount{0};
+        std::atomic<std::uint64_t> dedupSkipped{0};
+        std::atomic<std::uint64_t> pipeEvents{0};
+    };
+    CrackAchievementState crack;
 };
 
 struct AetherCoreState {

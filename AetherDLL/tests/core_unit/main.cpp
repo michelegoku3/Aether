@@ -87,6 +87,7 @@ int main(int argc, char** argv) {
         {"workshop_acf", WorkshopAcfTest},
         {"payload_config", PayloadConfigTest},
         {"crack_emu_parsers", CrackEmuParsersTest},
+        {"crack_achievement_policy", CrackAchievementPolicyTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},

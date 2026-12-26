@@ -18,6 +18,7 @@
 #include "hooks/wire/AchievementBackup.h"
 #include "hooks/wire/AchievementBitfield.h"
 #include "hooks/wire/BackupIo.h"
+#include "hooks/wire/CrackAchievementIngest.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
 #include "hooks/wire/SchemaCache.h"
@@ -829,6 +830,9 @@ void InstallDonorProbe() {
 }
 
 void Shutdown() {
+    // Stop external crack-achievement bridge before draining AchievementBackup
+    // so any final unlocks flush cleanly to disk.
+    CrackAchievementIngest::Shutdown();
     // Backup teardown (queue drain + final .bin copies + worker join) lives in
     // the dedicated module: here we only delegate it.
     AchievementBackup::FlushOnShutdown();
