@@ -4,8 +4,11 @@
 // inventory, applying) lives in the Tauri-agnostic engine `crate::crack`.
 // This file only resolves the installed game, builds the per-game backup, and
 // calls the engine.
+use crate::application::store::installation;
 use crate::core::backup::GameBackup;
 use crate::crack;
+use crate::manifest::package::ManifestPackageExtractor;
+use crate::providers::luatools::{LuaToolsClient, LuaToolsFixesResponse};
 use crate::util::dialog::file_path_to_string;
 use crate::util::game_resolver::resolve_installed_game;
 use std::path::{Path, PathBuf};
@@ -183,6 +186,171 @@ pub async fn remove_applied_crack(
     );
 
     Ok(removal_outcome(summary))
+}
+
+/// Fetch the public LuaTools Fixes list for a Steam AppID (`None` on 404).
+#[tauri::command]
+pub async fn fetch_luatools_fixes(app_id: u32) -> Result<Option<LuaToolsFixesResponse>, String> {
+    LuaToolsClient::new().fetch_denuvo_fixes(app_id).await
+}
+
+/// Download a LuaTools fix archive (`slot = "fix"`) and apply it through
+/// AetherDesk's crack pipeline so backups, recovery, and Manage Crack stay in
+/// sync.
+///
+/// Pre-flight checks run BEFORE hitting `/api/denuvo/download` so an
+/// uninstalled, running, UCO2-active, or already-cracked game never spends a
+/// daily LuaTools download slot; the same checks are re-verified under the
+/// per-game mutation lock after download to prevent TOCTOU races.
+#[tauri::command]
+pub async fn apply_luatools_fix(
+    app: tauri::AppHandle,
+    app_id: u32,
+    fix_id: String,
+    fix_filename: Option<String>,
+) -> Result<String, String> {
+    let steam_root = crate::commands::command_steam_path(&app)?;
+    let preflight_game = resolve_installed_game(&app, app_id)?;
+    let preflight_root = PathBuf::from(&preflight_game.game_path);
+    if crack::has_active_uco2(&preflight_root) {
+        return Err(crack::UCO2_ACTIVE_ERROR.to_string());
+    }
+    if crack::crack_status(app_id).has_applied_crack {
+        return Err(
+            "A crack is already applied to this game. Remove it via Manage Crack before applying \
+             a LuaTools fix."
+                .to_string(),
+        );
+    }
+    {
+        let steam_root_check = steam_root.clone();
+        let game_name_check = preflight_game.name.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::steam_process::ensure_game_not_running(
+                Path::new(&steam_root_check),
+                app_id,
+                Some(&game_name_check),
+            )
+        })
+        .await
+        .map_err(|e| format!("Failed to check running game state: {e}"))??;
+    }
+
+    crate::desk_log_info!(
+        "luatools_fixes",
+        "Pre-flight passed for {} (fix_id='{}'); downloading fix archive",
+        crate::core::logger::format_appid(app_id),
+        fix_id
+    );
+    let bytes = LuaToolsClient::new()
+        .download_denuvo_slot(&fix_id, "fix")
+        .await?;
+    let staged = StagedFixTempFile::write(app_id, fix_filename.as_deref(), &bytes)?;
+
+    let _mutation =
+        crate::core::game_mutations::acquire(Path::new(&steam_root), app_id, "apply_luatools_fix")
+            .await?;
+    crate::core::game_mutations::ensure_current_root(&app, Path::new(&steam_root))?;
+    let game = resolve_installed_game(&app, app_id)?;
+    let game_root = PathBuf::from(&game.game_path);
+    if crack::has_active_uco2(&game_root) {
+        return Err(crack::UCO2_ACTIVE_ERROR.to_string());
+    }
+    if crack::crack_status(app_id).has_applied_crack {
+        return Err(
+            "A crack is already applied to this game. Remove it via Manage Crack before applying \
+             a LuaTools fix."
+                .to_string(),
+        );
+    }
+    let backup = GameBackup::for_app(app_id)?;
+    let staged_source = staged.path().to_string_lossy().to_string();
+
+    crate::desk_log_info!(
+        "luatools_fixes",
+        "Applying staged LuaTools fix '{}' for {}",
+        staged_source,
+        crate::core::logger::format_appid(app_id)
+    );
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        // Move `staged` into the blocking task so RAII cleanup runs only after
+        // the crack pipeline finishes reading the archive.
+        let _staged_guard = staged;
+        crate::core::steam_process::ensure_game_not_running(
+            Path::new(&steam_root),
+            app_id,
+            Some(&game.name),
+        )?;
+        crack::apply_crack_pipeline(app_id, &game_root, &backup, &[staged_source], false)
+    })
+    .await
+    .map_err(|e| {
+        crate::desk_log_error!("luatools_fixes", "apply_luatools_fix task failed: {e}");
+        "Could not apply the LuaTools fix.".to_string()
+    })??;
+
+    crate::desk_log_info!(
+        "luatools_fixes",
+        "Applied LuaTools fix for {}: {} files applied, {} replaced",
+        crate::core::logger::format_appid(app_id),
+        report.applied,
+        report.replaced
+    );
+    apply_outcome(
+        "LuaTools fix applied",
+        report.applied,
+        report.replaced,
+        &report.files,
+        &report.failures,
+    )
+}
+
+/// Download a LuaTools fix's paired manifest (`slot = "manifest"`), complete
+/// any missing pinned manifests, and publish it with updates force-locked.
+#[tauri::command]
+pub async fn install_luatools_fix_manifest(
+    app: tauri::AppHandle,
+    app_id: u32,
+    fix_id: String,
+) -> Result<String, String> {
+    let steam_root = crate::commands::command_steam_path(&app)?;
+    crate::desk_log_info!(
+        "luatools_fixes",
+        "Downloading LuaTools fix manifest for {} (fix_id='{}')",
+        crate::core::logger::format_appid(app_id),
+        fix_id
+    );
+    let client = LuaToolsClient::new();
+    let bytes = client.download_denuvo_slot(&fix_id, "manifest").await?;
+    let mut package = ManifestPackageExtractor::from_provider_bytes(app_id, &bytes)?;
+
+    let missing = installation::missing_pins_for_package(
+        &steam_root,
+        app_id,
+        &package.lua_content,
+        &package.manifest_files,
+    );
+    if !missing.is_empty() {
+        crate::desk_log_info!(
+            "luatools_fixes",
+            "Completing {} missing pinned manifest(s) for {} before locked fix commit",
+            missing.len(),
+            crate::core::logger::format_appid(app_id)
+        );
+        let completion = client.complete_manifests(app_id, &missing).await;
+        if !completion.failed.is_empty() {
+            crate::desk_log_warn!(
+                "luatools_fixes",
+                "Failed to fetch {} manifest(s) while completing fix manifest for {}",
+                completion.failed.len(),
+                crate::core::logger::format_appid(app_id)
+            );
+        }
+        package.manifest_files.extend(completion.fetched);
+    }
+
+    installation::install_locked_fix_manifest(&app, app_id, &steam_root, package, "LuaTools fix")
+        .await
 }
 
 fn missing_originals_warning(paths: &[PathBuf]) -> Option<String> {

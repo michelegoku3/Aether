@@ -1,7 +1,7 @@
 import React from 'react';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 
-type FindCrackResource = 'ofme' | 'gcw' | 'csrinru';
+export type FindCrackResource = 'ofme' | 'gcw' | 'csrinru' | 'luatools';
 
 interface FindCrackModalProps {
   onClose: () => void;
@@ -28,7 +28,7 @@ export const FindCrackModal: React.FC<FindCrackModalProps> = ({ onClose, onSelec
 
         <div className="modal-body">
           <p className="settings-desc" style={{ textAlign: 'center', marginBottom: '4px' }}>
-            Choose a crack source to open in your browser.
+            Choose a crack source to open in your browser, or browse LuaTools Fixes.
           </p>
 
           <div
@@ -44,8 +44,8 @@ export const FindCrackModal: React.FC<FindCrackModalProps> = ({ onClose, onSelec
             <button className="game-action-btn" onClick={() => onSelect('csrinru')} title="cs.rin.ru">
               CSRINRU
             </button>
-            <button className="game-action-btn" disabled title="XATAB is not available yet">
-              XATAB
+            <button className="game-action-btn" onClick={() => onSelect('luatools')} title="LuaTools Fixes">
+              LuaTools
             </button>
           </div>
         </div>

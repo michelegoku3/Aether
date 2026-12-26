@@ -156,9 +156,11 @@ describe('HomeView game actions', () => {
     await user.click(screen.getByRole('button', { name: 'Steamless' }));
     expect(screen.queryByText(/Install Steamless/i)).not.toBeInTheDocument();
 
-    // Find Crack only opens a browser link, so it remains usable.
+    // Find Crack only opens a browser link or browses LuaTools Fixes, so it remains usable.
     await user.click(screen.getByRole('button', { name: 'Find Crack' }));
-    expect(await screen.findByText('Choose a crack source to open in your browser.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Choose a crack source to open in your browser, or browse LuaTools Fixes.')
+    ).toBeInTheDocument();
   });
 
   it('shows Manage Crack for an installed game with an applied crack and removes it cleanly', async () => {
@@ -342,6 +344,66 @@ describe('HomeView game actions', () => {
 
     await waitFor(() => expect(screen.getByText('Crack applied (1 file, 1 replaced).')).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: '×' }));
+    expect(await screen.findByRole('button', { name: 'Manage Crack' })).toBeInTheDocument();
+  });
+
+  it('opens LuaToolsFixesModal from Find Crack and refreshes Home to Manage Crack after applying a fix', async () => {
+    let status = { hasAppliedCrack: false };
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: () => status,
+      get_luatools_auth_status: { signedIn: true, displayName: 'Roberto', email: null },
+      get_luatools_usage: { signedIn: true, usage: 1, limit: 25, isSupporter: false },
+      is_game_running: false,
+      fetch_luatools_fixes: {
+        appid: '100',
+        name: 'Alpha',
+        headerImage: null,
+        fixes: [
+          {
+            id: 'lt-fix-1',
+            title: 'Alpha Bypass',
+            description: 'Bypass files',
+            tags: [],
+            hasManifest: false,
+            hasFix: true,
+            manifestFilename: null,
+            fixFilename: 'alpha_fix.zip',
+            createdAt: null,
+          },
+        ],
+      },
+      apply_luatools_fix: () => {
+        status = { hasAppliedCrack: true };
+        return 'LuaTools fix applied: 2 files applied (1 replaced).';
+      },
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(screen.getByRole('button', { name: 'Find Crack' }));
+
+    expect(screen.queryByRole('button', { name: 'XATAB' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'LuaTools' }));
+
+    expect(await screen.findByText('Alpha Bypass')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Apply Fix' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('LuaTools fix applied: 2 files applied (1 replaced).')).toBeInTheDocument()
+    );
+    await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(await screen.findByRole('button', { name: 'Manage Crack' })).toBeInTheDocument();
   });
 });

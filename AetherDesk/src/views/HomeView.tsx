@@ -4,6 +4,7 @@ import { InstalledGame, useLibraryGames } from '../hooks/useLibraryGames';
 import { AddDlcModal } from '../modals/AddDlcModal';
 import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
+import { LuaToolsFixesModal } from '../modals/LuaToolsFixesModal';
 import { ManageCrackModal } from '../modals/ManageCrackModal';
 import { CleanupModal } from '../modals/CleanupModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
@@ -92,6 +93,7 @@ export const HomeView = memo(function HomeView() {
   const [crackStatus, setCrackStatus] = useState<CrackStatus>(EMPTY_CRACK_STATUS);
   const crackProbeSeqRef = useRef(0);
   const [showFindCrack, setShowFindCrack] = useState(false);
+  const [showLuaToolsFixes, setShowLuaToolsFixes] = useState(false);
   const [steamlessInstallStatus, setSteamlessInstallStatus] = useState<ExternalToolStatus | null>(null);
   const [showAddDlc, setShowAddDlc] = useState(false);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
@@ -430,8 +432,25 @@ export const HomeView = memo(function HomeView() {
           onClose={() => setShowFindCrack(false)}
           onSelect={(site) => {
             setShowFindCrack(false);
+            if (site === 'luatools') {
+              setShowLuaToolsFixes(true);
+              return;
+            }
             void openResource(site);
           }}
+        />
+      )}
+
+      {showLuaToolsFixes && selectedGame && (
+        <LuaToolsFixesModal
+          appId={(liveGame ?? selectedGame).id}
+          gameName={(liveGame ?? selectedGame).name}
+          installed={Boolean(liveGame?.installed)}
+          hasAppliedCrack={crackStatus.hasAppliedCrack}
+          onFixApplied={() => {
+            void refreshCrackStatus((liveGame ?? selectedGame).id);
+          }}
+          onClose={() => setShowLuaToolsFixes(false)}
         />
       )}
 
