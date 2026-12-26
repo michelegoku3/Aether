@@ -83,6 +83,15 @@ pub fn deploy(
     let backup_dir = backup_dir_for(backup_root, app_id);
 
     // ---- Phase 0: pre-flight ----
+    if request.deploy_photon
+        && detection.backends.has_photon_bolt()
+        && !request.photon.keep_game_app
+    {
+        return Err(
+            "Photon Bolt detected: enable KeepGameApp because Bolt AppId replacement is unsupported."
+                .to_string(),
+        );
+    }
     let steam_api_dir = detection
         .steam_api_dir
         .as_deref()
@@ -93,6 +102,20 @@ pub fn deploy(
         vec![steam_api_path.clone()]
     } else {
         detection.steam_api_paths.clone()
+    };
+    let x86_bundle_dll = bundle.steam_api_dll(crate::online::types::GameArch::X86);
+    let x86_steam_api_paths: Vec<PathBuf> = if detection.x86_steam_api_paths.is_empty() {
+        Vec::new()
+    } else if x86_bundle_dll.is_file() {
+        detection.x86_steam_api_paths.clone()
+    } else {
+        crate::desk_log_warn!(
+            "online",
+            "sm=uco2_deploy app={} phase=preflight x86_copies_skipped={} reason=missing_x86_bundle_dll",
+            app_id,
+            detection.x86_steam_api_paths.len()
+        );
+        Vec::new()
     };
     let ini_path = ini_dir.join("union-crax.ini");
     let plugins_dir = ini_dir.join("plugins");
@@ -123,13 +146,14 @@ pub fn deploy(
     };
     crate::desk_log_info!(
         "online",
-        "sm=uco2_deploy app={} phase=start mode={} bundle={:?} prev_bundle={:?} arch={:?} steam_api_copies={} conflicts={} overlay_requested={}",
+        "sm=uco2_deploy app={} phase=start mode={} bundle={:?} prev_bundle={:?} arch={:?} steam_api_copies={} x86_extra_copies={} conflicts={} overlay_requested={}",
         app_id,
         mode,
         bundle.version(),
         previous_record.as_ref().and_then(|r| r.bundle_version.as_deref()),
         detection.arch,
         steam_api_paths.len(),
+        x86_steam_api_paths.len(),
         detection.conflicts.len(),
         request.deploy_overlay_proxy
     );
@@ -150,6 +174,17 @@ pub fn deploy(
                     });
                     // Persist each move: a cross-volume fallback is not atomic, so a
                     // crash must leave a journal entry that Disable can reconcile.
+                    journal.save(&backup_dir)?;
+                }
+            }
+            for dll_path in &x86_steam_api_paths {
+                if dll_path.is_file() && !preexisting_uco2 {
+                    let target = unique_backup_path(&backup_dir, "steam_api_x86");
+                    move_path(dll_path, &target)?;
+                    journal.entries.push(JournalEntry::BackedUp {
+                        original: dll_path.clone(),
+                        backup: target,
+                    });
                     journal.save(&backup_dir)?;
                 }
             }
@@ -224,6 +259,24 @@ pub fn deploy(
                     );
                 }
             }
+            for dll_path in &x86_steam_api_paths {
+                if !is_tracked_in_journal(&journal, dll_path) && dll_path.is_file() {
+                    let target = unique_backup_path(&backup_dir, "steam_api_x86");
+                    move_path(dll_path, &target)?;
+                    journal.entries.push(JournalEntry::BackedUp {
+                        original: dll_path.clone(),
+                        backup: target.clone(),
+                    });
+                    journal.save(&backup_dir)?;
+                    crate::desk_log_debug!(
+                        "online",
+                        "Backed up unbacked x86 original {} for app {} to {} (refresh/upgrade)",
+                        dll_path.display(),
+                        app_id,
+                        target.display()
+                    );
+                }
+            }
         }
 
         // ---- Phase 3: UCOnline2 DLL copy (every copy; also on refresh: bundle bump) ----
@@ -249,6 +302,27 @@ pub fn deploy(
                 dll_path.display()
             );
         }
+        for dll_path in &x86_steam_api_paths {
+            if let Some(parent) = dll_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            copy_atomic(&x86_bundle_dll, dll_path).map_err(|e| {
+                format!(
+                    "Failed to copy {} -> {}: {}",
+                    x86_bundle_dll.display(),
+                    dll_path.display(),
+                    e
+                )
+            })?;
+            journal_deployed(&mut journal, dll_path);
+            journal.save(&backup_dir)?;
+            crate::desk_log_debug!(
+                "online",
+                "sm=uco2_deploy app={} phase=steam_api_x86 copied={}",
+                app_id,
+                dll_path.display()
+            );
+        }
 
         // ---- Phase 4: early overlay proxy (retiring any legacy proxy path) ----
         let overlay_proxy_path = deploy_overlay_proxy(
@@ -269,7 +343,7 @@ pub fn deploy(
         journal.save(&backup_dir)?;
         crate::desk_log_info!(
             "online",
-            "sm=uco2_deploy app={} phase=ini path={} local_saves={} force_ownership={} passthrough_ticket={} emulate_ticket={} sdr={} load_overlay={} get_stubbed_lol={} dlc_harvested={} load_dlls_early={:?} require_steam={} eos_keep_app={} photon_keep_app={} playfab_keep_title={}",
+            "sm=uco2_deploy app={} phase=ini path={} local_saves={} force_ownership={} passthrough_ticket={} emulate_ticket={} sdr={} load_overlay={} get_stubbed_lol={} real_friend_game={} dlc_harvested={} load_dlls_early={:?} require_steam={} eos_keep_app={} photon_keep_app={} playfab_keep_title={}",
             app_id,
             ini_path.display(),
             request.local_saves,
@@ -279,6 +353,7 @@ pub fn deploy(
             request.sdr,
             request.load_overlay,
             request.get_stubbed_lol,
+            request.real_friend_game,
             dlc_entries.len(),
             request.load_dlls_early,
             request.require_steam,
@@ -319,6 +394,7 @@ pub fn deploy(
             ini_path: ini_path.clone(),
             steam_api_path: steam_api_path.clone(),
             steam_api_paths: steam_api_paths.clone(),
+            x86_steam_api_paths: x86_steam_api_paths.clone(),
             arch: detection.arch,
             backends_deployed,
             backup_dir: backup_dir.clone(),
@@ -333,10 +409,11 @@ pub fn deploy(
         Ok(record) => {
             crate::desk_log_info!(
                 "online",
-                "sm=uco2_deploy app={} phase=commit bundle={:?} steam_api_copies={} overlay_proxy={:?}",
+                "sm=uco2_deploy app={} phase=commit bundle={:?} steam_api_copies={} x86_extra_copies={} overlay_proxy={:?}",
                 app_id,
                 record.bundle_version,
                 record.steam_api_paths.len(),
+                record.x86_steam_api_paths.len(),
                 record.overlay_proxy_path
             );
             Ok(record)

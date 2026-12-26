@@ -116,6 +116,7 @@ LogOverlay=false\r\n\
 GetStubbedLol=false\r\n\
 InventoryAutoGrant=false\r\n\
 RealAppIdEnv=false\r\n\
+RealFriendGame=false\r\n\
 LocalSaves=true\r\n\
 \r\n\
 [DLC]\r\n\
@@ -1080,6 +1081,7 @@ fn upgrade_from_v119_retires_legacy_xinput_proxy_and_backs_up_second_dll() {
                 ini_path,
                 steam_api_path: primary_dll.clone(),
                 steam_api_paths: vec![],
+                x86_steam_api_paths: vec![],
                 arch: crate::online::types::GameArch::X64,
                 backends_deployed: vec![],
                 backup_dir,
@@ -1120,4 +1122,141 @@ fn upgrade_from_v119_retires_legacy_xinput_proxy_and_backs_up_second_dll() {
     assert_eq!(fs::read(&xinput_path).unwrap(), b"orig-xinput");
     assert_eq!(fs::read(&primary_dll).unwrap(), b"orig-primary-dll");
     assert_eq!(fs::read(&second_dll).unwrap(), b"untouched-second-dll");
+}
+
+#[test]
+fn ini_real_friend_game_and_multi_section_photon_keep_game_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "BoltGame.exe", b"MZ");
+    write(tmp.path(), "BoltGame_Data/Managed/Photon.Bolt.dll", b"bolt");
+    write(
+        tmp.path(),
+        "BoltGame_Data/Managed/PhotonRealtime.dll",
+        b"realtime",
+    );
+    let detection = GameInspector::inspect(tmp.path()).unwrap();
+
+    let mut req = base_request();
+    req.real_friend_game = true;
+    req.deploy_photon = true;
+    req.photon.keep_game_app = true;
+    req.photon.verbose_log = true;
+
+    let ini = build_ini(&detection, &req, &[]);
+    assert!(
+        ini.contains("RealFriendGame=true\r\n"),
+        "expected RealFriendGame=true in ini:\n{ini}"
+    );
+    assert!(
+        ini.contains("[Realtime]\r\nKeepGameApp=1\r\nVerboseLog=1\r\n"),
+        "expected [Realtime] KeepGameApp section:\n{ini}"
+    );
+    assert!(
+        ini.contains("[Bolt]\r\nKeepGameApp=1\r\nVerboseLog=1\r\n"),
+        "expected [Bolt] KeepGameApp section:\n{ini}"
+    );
+}
+
+#[test]
+fn deploy_rejects_photon_bolt_without_keep_game_app() {
+    let game = tempfile::tempdir().unwrap();
+    write(game.path(), "BoltGame.exe", b"MZ");
+    write(game.path(), "BoltGame_Data/Managed/bolt.dll", b"bolt");
+    write(
+        game.path(),
+        "BoltGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"orig-x64",
+    );
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_fixture(bundle_dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let backup_root = data.path().join("backup");
+    let state_path = data.path().join("state/uc_online2.json");
+
+    let mut req = base_request();
+    req.deploy_photon = true;
+    req.photon.keep_game_app = false;
+
+    let err = OnlineEngine::enable(
+        1144200,
+        game.path(),
+        &bundle,
+        &req,
+        &backup_root,
+        &state_path,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("KeepGameApp") && err.contains("Bolt"),
+        "expected Bolt KeepGameApp validation error, got: {err}"
+    );
+    // Original DLL must remain untouched.
+    assert_eq!(
+        fs::read(
+            game.path()
+                .join("BoltGame_Data/Plugins/x86_64/steam_api64.dll")
+        )
+        .unwrap(),
+        b"orig-x64"
+    );
+    assert!(!game.path().join("union-crax.ini").exists());
+}
+
+#[test]
+fn deploy_replaces_extra_x86_steam_api_in_x64_game_and_disable_restores_it() {
+    let game = tempfile::tempdir().unwrap();
+    write(game.path(), "MyGame.exe", b"MZthis-is-the-main-game");
+    write(game.path(), "MyGame_Data/Managed/Assembly-CSharp.dll", b"a");
+    write(
+        game.path(),
+        "MyGame_Data/Plugins/x86_64/steam_api64.dll",
+        b"orig-x64",
+    );
+    write(
+        game.path(),
+        "MyGame_Data/Plugins/x86/steam_api.dll",
+        b"orig-x86",
+    );
+
+    let bundle_dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_fixture(bundle_dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let backup_root = data.path().join("backup");
+    let state_path = data.path().join("state/uc_online2.json");
+
+    let res = OnlineEngine::enable(
+        1144200,
+        game.path(),
+        &bundle,
+        &base_request(),
+        &backup_root,
+        &state_path,
+    )
+    .expect("enable must succeed");
+    let record = res.record.expect("record");
+    assert_eq!(record.x86_steam_api_paths.len(), 1);
+
+    let x64_path = game
+        .path()
+        .join("MyGame_Data/Plugins/x86_64/steam_api64.dll");
+    let x86_path = game.path().join("MyGame_Data/Plugins/x86/steam_api.dll");
+    assert_eq!(fs::read(&x64_path).unwrap(), b"uco2-x64");
+    assert_eq!(fs::read(&x86_path).unwrap(), b"uco2-x86");
+    assert_eq!(
+        OnlineEngine::status(1144200, &state_path).state,
+        crate::online::types::OnlineStateKind::Enabled
+    );
+
+    // Deleting the x86 copy makes reconciled status Broken.
+    fs::remove_file(&x86_path).unwrap();
+    assert_eq!(
+        OnlineEngine::status(1144200, &state_path).state,
+        crate::online::types::OnlineStateKind::Broken
+    );
+
+    // Disable restores both originals cleanly.
+    OnlineEngine::disable(1144200, &backup_root, &state_path, Some(game.path()), false)
+        .expect("disable must succeed");
+    assert_eq!(fs::read(&x64_path).unwrap(), b"orig-x64");
+    assert_eq!(fs::read(&x86_path).unwrap(), b"orig-x86");
 }

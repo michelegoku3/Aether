@@ -231,6 +231,7 @@ fn uco2_targets(root: &Path, report: &crate::online::foreign::ForeignOnlineRepor
         } else {
             targets.extend(detection.steam_api_paths.iter().cloned());
         }
+        targets.extend(detection.x86_steam_api_paths.iter().cloned());
         if let Ok(target) = crate::online::detect::overlay_target(&detection) {
             targets.push(target.path);
         }
@@ -763,6 +764,7 @@ mod tests {
                     ini_path: temp.path().join("missing/union-crax.ini"),
                     steam_api_path: temp.path().join("missing/steam_api64.dll"),
                     steam_api_paths: vec![],
+                    x86_steam_api_paths: vec![],
                     arch: crate::online::types::GameArch::X64,
                     backends_deployed: vec![],
                     backup_dir: backup_root.join("4242"),

@@ -13,7 +13,7 @@
 use crate::external_tools::fs::walk_files;
 use crate::online::deploy::required_plugins;
 use crate::online::types::{
-    CoherenceOptions, DetectionReport, OnlineEnableRequest, PhotonFlavor, PlayfabOptions,
+    CoherenceOptions, DetectionReport, OnlineEnableRequest, PlayfabOptions,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -88,6 +88,10 @@ pub fn build_ini(
     );
     push_line(
         &mut out,
+        &format!("RealFriendGame={}", bool_str(request.real_friend_game)),
+    );
+    push_line(
+        &mut out,
         &format!("LocalSaves={}", bool_str(request.local_saves)),
     );
     let client = normalize_client(&request.client);
@@ -138,79 +142,81 @@ pub fn build_ini(
     }
 
     // Photon — only when the plugin was requested (deploy_photon).
-    if request.deploy_photon {
-        match detection.backends.photon {
-            PhotonFlavor::None => {}
-            PhotonFlavor::Bolt => {
+    if request.deploy_photon && detection.backends.has_photon() {
+        let has_realtime = detection.backends.has_photon_realtime();
+        let has_fusion = detection.backends.has_photon_fusion();
+        let has_bolt = detection.backends.has_photon_bolt();
+
+        if request.photon.keep_game_app {
+            // Preserve a KeepGameApp section for each detected Photon layer.
+            // Bolt games can also ship Realtime assemblies for Bolt's cloud path.
+            let mut sections: Vec<&str> = Vec::new();
+            if has_realtime {
+                sections.push("Realtime");
+            }
+            if has_fusion {
+                sections.push("Fusion");
+            }
+            if has_bolt {
+                sections.push("Bolt");
+            }
+            if sections.is_empty() {
+                sections.push(if has_fusion { "Fusion" } else { "Realtime" });
+            }
+            for section in sections {
                 push_line(&mut out, "");
-                push_line(&mut out, "[Bolt]");
-                if request.photon.keep_game_app {
-                    push_line(&mut out, "KeepGameApp=1");
-                } else {
-                    push_line(&mut out, "ForcedAuthType=0");
-                }
+                push_line(&mut out, &format!("[{section}]"));
+                push_line(&mut out, "KeepGameApp=1");
                 if request.photon.verbose_log {
                     push_line(&mut out, "VerboseLog=1");
                 }
             }
-            PhotonFlavor::Fusion => {
-                push_line(&mut out, "");
-                push_line(&mut out, "[Fusion]");
-                if request.photon.keep_game_app {
-                    push_line(&mut out, "KeepGameApp=1");
-                } else {
-                    push_line(
-                        &mut out,
-                        &format!(
-                            "PhotonAppIdFusion={}",
-                            single_line(&request.photon.fusion_guid)
-                        ),
-                    );
-                    if !request.photon.nickname.trim().is_empty() {
-                        push_line(
-                            &mut out,
-                            &format!("Nickname={}", single_line(&request.photon.nickname)),
-                        );
-                    }
-                    push_line(&mut out, "ForcedAuthType=0");
-                }
-                if request.photon.verbose_log {
-                    push_line(&mut out, "VerboseLog=1");
-                }
+        } else {
+            push_line(&mut out, "");
+            let bolt_pass_through = has_bolt && !has_fusion;
+            let section = if has_fusion {
+                "[Fusion]"
+            } else if bolt_pass_through {
+                "[Bolt]"
+            } else {
+                "[Realtime]"
+            };
+            push_line(&mut out, section);
+            if has_fusion {
+                push_line(
+                    &mut out,
+                    &format!(
+                        "PhotonAppIdFusion={}",
+                        single_line(&request.photon.fusion_guid)
+                    ),
+                );
+            } else if !bolt_pass_through {
+                push_line(
+                    &mut out,
+                    &format!(
+                        "PhotonAppIdRealtime={}",
+                        single_line(&request.photon.realtime_guid)
+                    ),
+                );
             }
-            PhotonFlavor::Realtime => {
-                push_line(&mut out, "");
-                push_line(&mut out, "[Realtime]");
-                if request.photon.keep_game_app {
-                    push_line(&mut out, "KeepGameApp=1");
-                } else {
-                    push_line(
-                        &mut out,
-                        &format!(
-                            "PhotonAppIdRealtime={}",
-                            single_line(&request.photon.realtime_guid)
-                        ),
-                    );
-                    if detection.backends.photon_voice {
-                        push_line(
-                            &mut out,
-                            &format!(
-                                "PhotonAppIdVoice={}",
-                                single_line(&request.photon.voice_guid)
-                            ),
-                        );
-                    }
-                    if !request.photon.nickname.trim().is_empty() {
-                        push_line(
-                            &mut out,
-                            &format!("Nickname={}", single_line(&request.photon.nickname)),
-                        );
-                    }
-                    push_line(&mut out, "ForcedAuthType=0");
-                }
-                if request.photon.verbose_log {
-                    push_line(&mut out, "VerboseLog=1");
-                }
+            if detection.backends.photon_voice {
+                push_line(
+                    &mut out,
+                    &format!(
+                        "PhotonAppIdVoice={}",
+                        single_line(&request.photon.voice_guid)
+                    ),
+                );
+            }
+            if !request.photon.nickname.trim().is_empty() {
+                push_line(
+                    &mut out,
+                    &format!("Nickname={}", single_line(&request.photon.nickname)),
+                );
+            }
+            push_line(&mut out, "ForcedAuthType=0");
+            if request.photon.verbose_log {
+                push_line(&mut out, "VerboseLog=1");
             }
         }
     }

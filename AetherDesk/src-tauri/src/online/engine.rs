@@ -280,6 +280,20 @@ fn build_notices(
         Err(_) => {}
     }
 
+    if !detection.x86_steam_api_paths.is_empty()
+        && bundle.is_some_and(|item| {
+            !item
+                .steam_api_dll(crate::online::types::GameArch::X86)
+                .is_file()
+        })
+    {
+        notices.push(format!(
+            "{} 32-bit steam_api.dll file(s) were found, but the x86 UCOnline2 build is \
+             missing from the bundle, so they will be left untouched.",
+            detection.x86_steam_api_paths.len()
+        ));
+    }
+
     if let (Some(record), Some(active_bundle)) = (current, bundle) {
         if record.bundle_version.as_deref() != active_bundle.version().as_deref() {
             notices.push(format!(

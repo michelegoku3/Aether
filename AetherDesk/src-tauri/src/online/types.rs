@@ -286,6 +286,9 @@ pub struct OnlineEnableRequest {
     /// [Settings] RealAppIdEnv: expose real AppId in SteamAppId env var.
     #[serde(default)]
     pub real_app_id_env: bool,
+    /// [Settings] RealFriendGame: report friends on spoofAppId as playing ogAppId.
+    #[serde(default)]
+    pub real_friend_game: bool,
     /// [Settings] LocalSaves: isolate ISteamRemoteStorage into `<game>\uco_cloud\`.
     #[serde(default = "default_true")]
     pub local_saves: bool,
@@ -337,6 +340,7 @@ impl Default for OnlineEnableRequest {
             get_stubbed_lol: false,
             inventory_auto_grant: false,
             real_app_id_env: false,
+            real_friend_game: false,
             local_saves: true,
             client: String::new(),
             unlock_all_dlc: true,
@@ -378,6 +382,9 @@ pub struct OnlineRecord {
     /// records written before multi-copy deployment; use `effective_steam_api_paths`.
     #[serde(default)]
     pub steam_api_paths: Vec<PathBuf>,
+    /// Extra 32-bit `steam_api.dll` copies deployed inside a 64-bit game folder.
+    #[serde(default)]
+    pub x86_steam_api_paths: Vec<PathBuf>,
     pub arch: GameArch,
     /// Deployed plugins (file names, e.g. "photon_universal").
     pub backends_deployed: Vec<String>,
@@ -389,14 +396,17 @@ pub struct OnlineRecord {
 }
 
 impl OnlineRecord {
-    /// All Steamworks DLL paths tracked by this record, falling back to the
-    /// single `steam_api_path` for legacy records.
+    /// All Steamworks DLL paths tracked by this record (primary architecture +
+    /// any extra 32-bit copies in a 64-bit game), falling back to the single
+    /// `steam_api_path` for legacy records.
     pub fn effective_steam_api_paths(&self) -> Vec<&std::path::Path> {
-        if self.steam_api_paths.is_empty() {
+        let mut paths = if self.steam_api_paths.is_empty() {
             vec![self.steam_api_path.as_path()]
         } else {
             self.steam_api_paths.iter().map(PathBuf::as_path).collect()
-        }
+        };
+        paths.extend(self.x86_steam_api_paths.iter().map(PathBuf::as_path));
+        paths
     }
 }
 
