@@ -607,12 +607,10 @@ pub fn build_dlc_entries(
             && !store_set.contains(&dlc_id)
             && !in_lua_active
             && !in_lua_disabled
+            && (rejected_extra_dlcs.contains(&dlc_id)
+                || (!verified_extra_dlcs.contains(&dlc_id) && !has_real_depot))
         {
-            if rejected_extra_dlcs.contains(&dlc_id)
-                || (!verified_extra_dlcs.contains(&dlc_id) && !has_real_depot)
-            {
-                continue;
-            }
+            continue;
         }
 
         let depots: Vec<DlcDepotMeta> = raw_depots
