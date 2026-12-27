@@ -395,9 +395,10 @@ export function useDlcManager(appId: number) {
         toast.success(outcome.message);
         return outcome;
       } catch (err: unknown) {
-        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
         toast.error(toErrorMessage(err));
         throw err;
+      } finally {
+        dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
       }
     },
     [appId, reloadInPlace]
@@ -413,9 +414,10 @@ export function useDlcManager(appId: number) {
       toast.success(outcome.message);
       return outcome;
     } catch (err: unknown) {
-      dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
       toast.error(toErrorMessage(err));
       throw err;
+    } finally {
+      dispatch({ type: 'SET_BUSY', busy: { kind: 'idle' } });
     }
   }, [appId, reloadInPlace]);
 

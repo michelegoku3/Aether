@@ -140,6 +140,7 @@ export function useWindowCloseGuard(
   activeUpdateRef?: MutableRefObject<ActiveUpdateKind | null>
 ) {
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested((event) => {
@@ -156,8 +157,18 @@ export function useWindowCloseGuard(
         }
       })
       .then((off) => {
-        unlisten = off;
+        if (cancelled) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      })
+      .catch((error) => {
+        console.warn('[WindowCloseGuard] Failed to register close guard:', error);
       });
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, [activeUpdateRef, beginPendingClose, settingsGuardRef]);
 }

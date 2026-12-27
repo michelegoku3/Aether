@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { GameHeroImage } from '../ui/GameHeroImage';
 import { DownloadIcon, TrophyIcon, WrenchIcon } from '../ui/icons';
@@ -266,14 +266,31 @@ export const LibraryGameActionsModal = ({
     showRemoveConfirm ||
     uco2InstallStatus !== null;
 
+  const mountedRef = useRef(true);
+  const onlineOpenBusyRef = useRef(false);
+  const updateStateSeqRef = useRef(0);
+  const onlineStateSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refreshUpdateState = async () => {
+    const seq = ++updateStateSeqRef.current;
     try {
       // Served through the shared provider cache: the StrictMode double mount,
       // the actions popup and the version editor all share one backend read.
       const state = await queryGameState<boolean>(Number(game.appId), 'get_lua_game_update_state');
-      setUpdatesEnabled(Boolean(state));
+      if (mountedRef.current && seq === updateStateSeqRef.current) {
+        setUpdatesEnabled(Boolean(state));
+      }
     } catch {
-      setUpdatesEnabled(false);
+      if (mountedRef.current && seq === updateStateSeqRef.current) {
+        setUpdatesEnabled(false);
+      }
     }
   };
 
@@ -422,6 +439,7 @@ export const LibraryGameActionsModal = ({
   // as None through `currentPresenceMode`, while a change happens only when the
   // user picks a mode.
   const refreshOnlineStates = async () => {
+    const seq = ++onlineStateSeqRef.current;
     try {
       // Parallel checks. UCO2 is read from get_online_status — the state record
       // written by the panel (Engine::status: record present + ini/dll
@@ -437,6 +455,9 @@ export const LibraryGameActionsModal = ({
         invoke<boolean>('get_presence_default_mode'),
         invoke<{ ofme: boolean; uco2: boolean }>('inspect_foreign_online', { appId: Number(game.appId) }),
       ]);
+      if (!mountedRef.current || seq !== onlineStateSeqRef.current) {
+        return;
+      }
       const aetherOn = Boolean(aetherOnRaw);
       const ofme = Boolean(foreign?.ofme);
       const uco2Files = Boolean(foreign?.uco2);
@@ -458,15 +479,25 @@ export const LibraryGameActionsModal = ({
   };
 
   const handleOpenOnline = async () => {
+    if (onlineOpenBusyRef.current) {
+      return;
+    }
     if (!liveInstalled) {
       toast.error('Online requires the game to be installed in Steam first.');
       return;
     }
-    if (await checkGameRunning(game.appId, game.name)) {
-      return;
+    onlineOpenBusyRef.current = true;
+    try {
+      if (await checkGameRunning(game.appId, game.name)) {
+        return;
+      }
+      await refreshOnlineStates();
+      if (mountedRef.current) {
+        setShowOnlineChoice(true);
+      }
+    } finally {
+      onlineOpenBusyRef.current = false;
     }
-    await refreshOnlineStates();
-    setShowOnlineChoice(true);
   };
 
   const handleOpenVersionEditor = async () => {

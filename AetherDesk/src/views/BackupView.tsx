@@ -424,7 +424,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
           const current = await getSettings();
           const next: AppSettings = { ...current, ...patch };
           const saved = await invoke<AppSettings>('save_settings', { settings: next, base: current });
-          setSettings((prev) => (prev ? { ...saved, ...patch } : saved));
+          setSettings(saved);
           onSettingsUpdated?.(saved);
           const scopeChanged =
             'cloud_include_saves' in patch ||

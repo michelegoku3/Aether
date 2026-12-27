@@ -549,7 +549,7 @@ export const AetherView = memo(function AetherView({
           <div
             className="version-progress-bar"
             role="progressbar"
-            aria-label="Steam client downgrade"
+            aria-label={steamDowngradeLine}
             aria-describedby="steam-downgrade-label"
             aria-valuemin={0}
             aria-valuemax={100}

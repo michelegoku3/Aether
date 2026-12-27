@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -137,7 +138,18 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
 
   const queryGameState = useCallback(
     <T>(appId: number, command: string, args: Record<string, unknown> = {}): Promise<T> => {
-      const key = `${command}:${appId}`;
+      const serializedArgs =
+        Object.keys(args).length === 0
+          ? ''
+          : JSON.stringify(
+              Object.keys(args)
+                .sort()
+                .reduce<Record<string, unknown>>((acc, k) => {
+                  acc[k] = args[k];
+                  return acc;
+                }, {})
+            );
+      const key = `${command}:${serializedArgs}:${appId}`;
       const cache = gameStateCacheRef.current;
       const cached = cache.get(key);
       if (cached && cached.revision === gameStateRevisionRef.current) {
@@ -344,14 +356,19 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [invalidateGameState, scheduleRefresh]);
 
-  const value: LibraryGamesContextValue = {
-    games,
-    isLoading,
-    isRefreshing,
-    loadInstalledGames: () => scheduleRefresh('manual'),
-    queryGameState,
-    invalidateGameState,
-  };
+  const loadInstalledGames = useCallback(() => scheduleRefresh('manual'), [scheduleRefresh]);
+
+  const value = useMemo<LibraryGamesContextValue>(
+    () => ({
+      games,
+      isLoading,
+      isRefreshing,
+      loadInstalledGames,
+      queryGameState,
+      invalidateGameState,
+    }),
+    [games, invalidateGameState, isLoading, isRefreshing, loadInstalledGames, queryGameState]
+  );
 
   return createElement(LibraryGamesContext.Provider, { value }, children);
 };
