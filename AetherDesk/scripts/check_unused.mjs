@@ -1,16 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { runKnip } from './knip_runner.mjs';
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const knipCli = resolve(scriptDir, '..', 'node_modules', 'knip', 'bin', 'knip.js');
-
-// Oxc raw transfer reserves a 6 GiB virtual ArrayBuffer. That optimization can
-// fail in constrained CI/build environments even for this small project; the
-// regular parser path is deterministic and avoids the oversized reservation.
-const result = spawnSync(process.execPath, [knipCli, ...process.argv.slice(2)], {
+const result = runKnip({
+  args: process.argv.slice(2),
   stdio: 'inherit',
-  env: { ...process.env, KNIP_DISABLE_RAW_TRANSFER: '1' },
+  cwd: process.cwd(),
 });
 
 if (result.error) {

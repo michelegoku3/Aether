@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { runKnip } from './knip_runner.mjs';
 
 // Negative self-test for `check:unused` (Knip): proves the gate actually
 // detects dead code instead of passing blindly. Plants a file with an
@@ -10,15 +10,7 @@ import { dirname, resolve } from 'node:path';
 // run never poisons the working tree.
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDir, '..');
-const knipCli = resolve(root, 'node_modules', 'knip', 'bin', 'knip.js');
 const probe = resolve(root, 'src', '__knip_selftest__.ts');
-
-const runKnip = () =>
-  spawnSync(process.execPath, [knipCli], {
-    encoding: 'utf8',
-    cwd: root,
-    env: { ...process.env, KNIP_DISABLE_RAW_TRANSFER: '1' },
-  });
 
 let failures = 0;
 try {

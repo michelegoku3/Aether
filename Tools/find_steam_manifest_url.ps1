@@ -55,7 +55,12 @@ function Get-ManifestVersion {
     param([Parameter(Mandatory = $true)][string]$Sha)
 
     $url = "https://raw.githubusercontent.com/$repo/$Sha/$manifestPath"
-    $content = Invoke-RestMethod -Uri $url -Headers $rawHeaders -TimeoutSec 15
+    try {
+        $content = Invoke-RestMethod -Uri $url -Headers $rawHeaders -TimeoutSec 15
+    } catch {
+        Write-Warning "Skipping commit ${Sha}: $($_.Exception.Message)"
+        return $null
+    }
     if ($content -match '"version"\s+"(\d+)"') {
         return [PSCustomObject]@{
             Build = $Matches[1]

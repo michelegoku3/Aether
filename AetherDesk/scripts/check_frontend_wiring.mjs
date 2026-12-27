@@ -21,7 +21,7 @@
  * Not a type checker: it only resolves relative imports (`./`, `../`).
  * Aliases, dynamic imports with template strings and external modules are ignored.
  *
- * Usage: `npm run check:wiring` (run by build.cmd before the Rust tests).
+ * Usage: `npm run check:wiring` (run by build_desk.cmd before the Rust tests).
  */
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
@@ -81,6 +81,50 @@ function resolveSpecifier(fromFile, specifier) {
   return null;
 }
 
+/** Strip line and block comments while preserving string/template literals. */
+function stripComments(source) {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < source.length) {
+        const cur = source[i];
+        out += cur;
+        if (cur === '\\' && i + 1 < source.length) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (cur === quote) break;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 /**
  * Extract import/export specifiers from a source file.
  *
@@ -88,6 +132,7 @@ function resolveSpecifier(fromFile, specifier) {
  * `import type … from 'x'`, `export type … from 'x'`, `import('x')`.
  */
 function specifiersOf(source) {
+  const cleaned = stripComments(source);
   const found = [];
   const patterns = [
     /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?[\s\S]*?\sfrom\s*['"]([^'"]+)['"]/g,
@@ -95,7 +140,7 @@ function specifiersOf(source) {
     /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   ];
   for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) found.push(match[1]);
+    for (const match of cleaned.matchAll(pattern)) found.push(match[1]);
   }
   return found;
 }
