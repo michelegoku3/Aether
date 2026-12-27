@@ -35,7 +35,7 @@ Rust backend — `AetherDesk/src-tauri/src/`:
 
 - `commands/` — the `#[tauri::command]` IPC surface (one module per area).
 - `core/` — settings, paths, backups, state, game mutations, logger.
-- `manifest/`, `steam/`, `online/`, `providers/`, `versioning/`, `updater/`,
+- `manifest/`, `steam/`, `online/`, `providers/`, `updater/`,
   `store/`, `application/`, `crack/`, `steamless/`, `external_tools/`,
   `game_info/`, `util/`, `local/`.
 - `tests/` — Rust integration tests (see the module doc in `tests/mod.rs`).
@@ -65,7 +65,7 @@ the code that implements it and the check that proves it.
 |---|---|---|---|
 | Add or rename an IPC command | `docs/shared_contracts.md` §7 | `src-tauri/src/commands/<area>.rs`, `main.rs`, `src/types/` | `cargo test ipc_contract` |
 | Change a rule both halves must honor | `docs/shared_contracts.md` | the two "twins" listed in that section | `cargo test` + `build_dll.cmd` |
-| Touch Lua pins, versions or the manifest resolver | `docs/shared_contracts.md` §2, §3, §5 | `manifest/pins/`, `manifest/resolver.rs`, `versioning/` | `cargo test manifest` |
+| Touch Lua pins, versions or the manifest resolver | `docs/shared_contracts.md` §2, §3, §5 | `manifest/pins/`, `manifest/resolver.rs` | `cargo test manifest` |
 | Change install/publish order | `docs/shared_contracts.md` §3 | `steam/compat.rs`, `core/game_mutations.rs` | `cargo test` |
 | Change backups or restore | `docs/shared_contracts.md` §2 | `core/backup.rs`, `AetherCore/hooks/wire/ManifestRestore.cpp` | `cargo test backup` + `build_dll.cmd` |
 | Add a store provider or source | `AetherDesk/docs/ARCHITECTURE.md` | `providers/`, `application/store/` | `npm run verify` + `cargo test` |

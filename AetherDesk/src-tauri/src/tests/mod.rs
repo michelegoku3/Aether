@@ -10,7 +10,7 @@
 //!    (frontend, AetherDLL, on-disk format). They import via `crate::`.
 //! 2. **Inline unit tests** → `#[cfg(test)] mod tests` at the bottom of the file
 //!    implementing the logic. 38 files / 183 tests (e.g. `steam/resolve.rs`,
-//!    `core/backup.rs`, `versioning/sources/*`): they live next to the code they
+//!    `core/backup.rs`, `manifest/resolver.rs`): they live next to the code they
 //!    cover because they test private functions or local details.
 //!
 //! Total: 438 tests (`cargo test`, counting `#[test]` attributes). The rule of thumb for placing a new test:
