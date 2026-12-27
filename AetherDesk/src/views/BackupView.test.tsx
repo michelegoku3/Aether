@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { BackupView } from './BackupView';
+import { CloudSavesProvider } from '../hooks/useCloudSaves';
 import * as cloudApi from '../util/cloudApi';
 import type { BackupGameEntry, CloudStatusSnapshot, RemoteAppStatus } from '../types/cloud';
 import type { AppSettings } from '../hooks/useSettings';
@@ -155,6 +156,13 @@ const sampleRemoteStatuses: RemoteAppStatus[] = [
   },
 ];
 
+const renderBackupView = () =>
+  render(
+    <CloudSavesProvider onStatus={(message, type) => toast.show(message, type, { replaceKey: 'backup-status' })}>
+      <BackupView />
+    </CloudSavesProvider>
+  );
+
 describe('BackupView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -195,7 +203,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     // Gate card shows per-tool Install buttons and hides tabs while tools are missing.
     expect(await screen.findByText('Backup Tools required')).toBeTruthy();
@@ -244,7 +252,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    const { container } = render(<BackupView />);
+    const { container } = renderBackupView();
 
     expect(await screen.findByRole('tab', { name: 'Games', selected: true })).toBeTruthy();
     expect(screen.queryByLabelText('Cloud provider')).toBeNull();
@@ -302,7 +310,7 @@ describe('BackupView', () => {
     );
     const cancelSpy = vi.spyOn(cloudApi, 'cloudCancelAuth').mockResolvedValue(true);
 
-    render(<BackupView />);
+    renderBackupView();
 
     const connectBtn = await screen.findByRole('button', { name: 'Connect' });
     await waitFor(() => expect(connectBtn).toBeEnabled());
@@ -368,7 +376,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    const { container } = render(<BackupView />);
+    const { container } = renderBackupView();
 
     expect(await screen.findByText('Gamblers Table')).toBeTruthy();
     await waitFor(() => expect(fetchStatusSpy).toHaveBeenCalledOnce());
@@ -500,7 +508,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     const gamblersRow = (await screen.findByText('Gamblers Table')).closest('.dlc-row') as HTMLElement;
     await waitFor(() => expect(within(gamblersRow).getByRole('button', { name: 'Restore ↓' })).toBeTruthy());
@@ -536,7 +544,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     const indieRow = (await screen.findByText('Unknown Indie')).closest('.dlc-row') as HTMLElement;
     fireEvent.click(within(indieRow).getByRole('button', { name: 'More actions for Unknown Indie' }));
@@ -568,7 +576,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     const resolveBtn = await screen.findByRole('button', { name: 'Resolve !' });
     fireEvent.click(resolveBtn);
@@ -608,7 +616,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     expect(await screen.findByText(/Syncing 6\/18 — App 1091500 · Checking saves\.\.\./)).toBeTruthy();
     const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
@@ -651,7 +659,7 @@ describe('BackupView', () => {
       return undefined;
     });
 
-    render(<BackupView />);
+    renderBackupView();
 
     expect(await screen.findByText('Cyberpunk 2077')).toBeTruthy();
     const row = screen.getByText('Cyberpunk 2077').closest('.dlc-row') as HTMLElement;

@@ -28,7 +28,7 @@ vi.mock('../../hooks/useStoreSearch', () => ({
 vi.mock('./useTrendingStore', () => ({
   useTrendingStore: () => ({ loadNext: trendingLoad, reset: trendingReset, isLoading: false }),
 }));
-vi.mock('../../hooks/useDenuvoEnrichment', () => ({ enrichDenuvoFlags: enrich }));
+vi.mock('../../util/denuvoEnrichment', () => ({ enrichDenuvoFlags: enrich }));
 vi.mock('../../ui/GameCover', () => ({ preloadGameCovers: preload }));
 
 const games = (count: number): StoreGameResult[] =>

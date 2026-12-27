@@ -5,6 +5,7 @@ import { toast } from '../ui/toastStore';
 import { isDlcSelectable, useDlcManager, type DlcFilter } from '../hooks/useDlcManager';
 import { getSettings } from '../hooks/useSettings';
 import type { DlcBundleSource, DlcCatalogEntry, DlcLocalStatus, DlcUnlockerKind } from '../types/dlc';
+import { cycleFilter } from '../util/format';
 
 export interface AddDlcModalProps {
   appId: number;
@@ -15,11 +16,6 @@ export interface AddDlcModalProps {
 type DepotSourceOption = 'luaToolsSingle' | DlcBundleSource;
 
 const FILTER_CYCLE: DlcFilter[] = ['all', 'unlocked', 'locked'];
-
-function nextFilter(current: DlcFilter): DlcFilter {
-  const idx = FILTER_CYCLE.indexOf(current);
-  return FILTER_CYCLE[(idx + 1) % FILTER_CYCLE.length];
-}
 
 function filterLabel(filter: DlcFilter): string {
   switch (filter) {
@@ -263,7 +259,7 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
                     type="button"
                     className={`dlc-toolbar-btn ${state.filter !== 'all' ? 'dlc-toolbar-btn--active' : ''}`}
                     title={`Filter: ${filterLabel(state.filter)} (click to cycle)`}
-                    onClick={() => dispatch({ type: 'SET_FILTER', filter: nextFilter(state.filter) })}
+                    onClick={() => dispatch({ type: 'SET_FILTER', filter: cycleFilter(FILTER_CYCLE, state.filter) })}
                   >
                     {filterLabel(state.filter)}
                   </button>

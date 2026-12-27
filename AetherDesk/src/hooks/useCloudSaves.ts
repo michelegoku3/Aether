@@ -271,7 +271,7 @@ type StatusNotifier = (message: string, type: 'success' | 'error' | 'info') => v
 
 const CloudSavesContext = createContext<UseCloudSavesResult | null>(null);
 
-function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): UseCloudSavesResult {
+function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult {
   const [state, dispatch] = useReducer(cloudSavesReducer, INITIAL_STATE);
   const opFlight = useSingleFlight();
   const operationRef = useRef<CloudOperationState>(state.operation);
@@ -360,12 +360,10 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
   }, []);
 
   useEffect(() => {
-    if (disabled) return;
     void refresh();
-  }, [disabled, refresh]);
+  }, [refresh]);
 
   useEffect(() => {
-    if (disabled) return;
     let active = true;
     let unlisten: (() => void) | null = null;
     void listen<CloudTransferProgress>(CLOUD_TRANSFER_PROGRESS_EVENT, (event) => {
@@ -382,7 +380,7 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
       active = false;
       if (unlisten) unlisten();
     };
-  }, [disabled]);
+  }, []);
 
   const getAppState = useCallback(
     (appId: number) => state.status?.apps.find((entry) => entry.appId === appId),
@@ -803,12 +801,14 @@ function useCloudSavesController(onStatus?: StatusNotifier, disabled = false): U
  * switches so navigating away from BackupView never discards an in-flight sync.
  */
 export function CloudSavesProvider({ children, onStatus }: { children: ReactNode; onStatus?: StatusNotifier }) {
-  const value = useCloudSavesController(onStatus, false);
+  const value = useCloudSavesController(onStatus);
   return createElement(CloudSavesContext.Provider, { value }, children);
 }
 
-export function useCloudSaves(onStatus?: StatusNotifier): UseCloudSavesResult {
+export function useCloudSaves(): UseCloudSavesResult {
   const shared = useContext(CloudSavesContext);
-  const local = useCloudSavesController(onStatus, Boolean(shared));
-  return shared ?? local;
+  if (!shared) {
+    throw new Error('useCloudSaves must be used inside CloudSavesProvider');
+  }
+  return shared;
 }

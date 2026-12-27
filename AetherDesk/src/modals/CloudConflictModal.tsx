@@ -1,5 +1,6 @@
 import { ModalShell } from '../ui/ModalShell';
 import type { CloudConflictInfo, CloudConflictResolution, CloudTransferProgress } from '../types/cloud';
+import { formatMegabytes, formatSpeed } from '../util/format';
 
 export interface CloudConflictModalProps {
   gameName?: string;
@@ -45,20 +46,6 @@ function formatFileSummary(fileCount?: number | null, totalBytes?: number | null
     parts.push(formatCompactBytes(totalBytes));
   }
   return parts.length > 0 ? parts.join(' · ') : null;
-}
-
-function formatMegabytes(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatSpeed(bps: number): string {
-  if (bps >= 1024 * 1024) {
-    return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-  }
-  if (bps >= 1024) {
-    return `${(bps / 1024).toFixed(0)} KB/s`;
-  }
-  return `${bps} B/s`;
 }
 
 export const CloudConflictModal = ({

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import { useCloudSaves } from '../hooks/useCloudSaves';
+import { formatKilobytes, formatMegabytes, formatSpeed } from '../util/format';
 import { CloudConflictModal } from '../modals/CloudConflictModal';
 import { ExternalToolInstallModal } from '../modals/ExternalToolInstallModal';
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
@@ -157,26 +158,6 @@ function saveSourceMeta(source: SavePathSource): { label: string; className: str
   }
 }
 
-function formatMegabytes(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatKilobytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return formatMegabytes(bytes);
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-function formatSpeed(bps: number): string {
-  if (bps >= 1024 * 1024) {
-    return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-  }
-  if (bps >= 1024) {
-    return `${(bps / 1024).toFixed(0)} KB/s`;
-  }
-  return `${bps} B/s`;
-}
-
 function formatTimestamp(epochSecs: number | null): string {
   if (!epochSecs) return 'Never synced';
   return new Date(epochSecs * 1000).toLocaleString();
@@ -309,7 +290,7 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
     toast.show(message, type, { replaceKey: 'backup-status' });
   }, []);
 
-  const cloud = useCloudSaves(showToast);
+  const cloud = useCloudSaves();
 
   const refreshGames = useCallback(async () => {
     setLoadingGames(true);

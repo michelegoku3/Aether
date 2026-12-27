@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import type { LuaManifestIssue } from '../types/library';
 import { GameCover } from './GameCover';
 
 export interface GameCardModel {
@@ -24,13 +25,7 @@ export interface GameCardModel {
    * the game is installed and looks fine, but every depot override of it is
    * inactive until the Lua is repaired.
    */
-  luaIssues?: {
-    line: number;
-    depotId: number | null;
-    rawValue: string;
-    problem: string;
-    active?: boolean;
-  }[];
+  luaIssues?: LuaManifestIssue[];
 }
 
 export interface GameCardAction<T extends GameCardModel> {

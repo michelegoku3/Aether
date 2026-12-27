@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useLatestRequest } from './asyncState';
 import { toErrorMessage } from '../util/errors';
 import { logSm } from '../util/smLogger';
 
@@ -28,16 +29,16 @@ export const useStoreSearch = () => {
   const [hasSearched, setHasSearched] = useState(false);
   const [activeQuery, setActiveQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const requestId = useRef(0);
+  const requestGate = useLatestRequest();
 
   const clear = () => {
-    requestId.current += 1;
+    const next = requestGate.begin();
     setIsLoading(false);
     setResults([]);
     setHasSearched(false);
     setActiveQuery('');
     setError(null);
-    logSm('info', 'store_search', `event=cleared gen=${requestId.current}`, 'ui-store');
+    logSm('info', 'store_search', `event=cleared gen=${next}`, 'ui-store');
   };
 
   const applyResults = (query: string, games: StoreGameResult[]) => {
@@ -51,7 +52,7 @@ export const useStoreSearch = () => {
   const refreshInBackground = async (query: string, requestToken: number) => {
     try {
       const refreshedResults: StoreGameResult[] = await invoke('search_store', { query });
-      if (requestId.current !== requestToken) return;
+      if (!requestGate.isCurrent(requestToken)) return;
       applyResults(query, refreshedResults || []);
     } catch (err) {
       // Stale cache is already on screen; a refresh failure should not interrupt
@@ -66,8 +67,7 @@ export const useStoreSearch = () => {
       return;
     }
 
-    const currentRequest = requestId.current + 1;
-    requestId.current = currentRequest;
+    const currentRequest = requestGate.begin();
     setIsLoading(true);
     setHasSearched(true);
     // A new attempt starts without the failure message of the previous one.
@@ -75,13 +75,8 @@ export const useStoreSearch = () => {
 
     try {
       const cached: CachedStoreSearchResponse = await invoke('get_cached_store_search', { query });
-      if (requestId.current !== currentRequest) {
-        logSm(
-          'info',
-          'store_search',
-          `event=ignored_stale gen=${currentRequest} current=${requestId.current}`,
-          'ui-store'
-        );
+      if (!requestGate.isCurrent(currentRequest)) {
+        logSm('info', 'store_search', `event=ignored_stale gen=${currentRequest}`, 'ui-store');
         return;
       }
 
@@ -99,19 +94,14 @@ export const useStoreSearch = () => {
       }
 
       const initialResults: StoreGameResult[] = await invoke('search_store', { query });
-      if (requestId.current !== currentRequest) {
-        logSm(
-          'info',
-          'store_search',
-          `event=ignored_stale gen=${currentRequest} current=${requestId.current}`,
-          'ui-store'
-        );
+      if (!requestGate.isCurrent(currentRequest)) {
+        logSm('info', 'store_search', `event=ignored_stale gen=${currentRequest}`, 'ui-store');
         return;
       }
       applyResults(query, initialResults || []);
       setIsLoading(false);
     } catch (err) {
-      if (requestId.current !== currentRequest) return;
+      if (!requestGate.isCurrent(currentRequest)) return;
       setIsLoading(false);
       // The failed query leaves nothing behind: the cards of the previous
       // query would contradict the failure reported for this one. The error

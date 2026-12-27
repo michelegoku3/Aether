@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React from 'react';
+import { useModalDismiss } from '../hooks/useModalDismiss';
 
 export interface ModalShellProps {
   /** Dialog title shown in the header. */
@@ -36,17 +37,7 @@ export const ModalShell = ({
   bodyClassName = '',
   children,
 }: ModalShellProps) => {
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !closeDisabled && closeOnEscape) {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [closeDisabled, closeOnEscape, onClose]);
+  useModalDismiss(onClose, closeDisabled || !closeOnEscape);
 
   const requestClose = () => {
     if (!closeDisabled) onClose();

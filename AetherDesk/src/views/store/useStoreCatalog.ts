@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { CACHE_CLEARED_EVENT } from '../../constants/library';
-import { enrichDenuvoFlags } from '../../hooks/useDenuvoEnrichment';
+import { enrichDenuvoFlags } from '../../util/denuvoEnrichment';
 import { useStoreSearch } from '../../hooks/useStoreSearch';
 import { preloadGameCovers } from '../../ui/GameCover';
 import { useTrendingStore } from './useTrendingStore';

@@ -55,6 +55,8 @@ describe('useCloudSaves', () => {
     });
   });
 
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(CloudSavesProvider, null, children);
+
   it('prompts Steam close on STEAM_RUNNING and retries with allowSteamKill=true', async () => {
     const restoreSpy = vi
       .spyOn(cloudApi, 'cloudRestoreGame')
@@ -68,7 +70,7 @@ describe('useCloudSaves', () => {
         message: 'Cloud restore completed.',
       });
 
-    const { result } = renderHook(() => useCloudSaves());
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
     await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
 
     await act(async () => {
@@ -102,7 +104,7 @@ describe('useCloudSaves', () => {
   });
 
   it('updates live transfer progress from Tauri events', async () => {
-    const { result } = renderHook(() => useCloudSaves());
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
     await waitFor(() => expect(progressHandler).not.toBeNull());
 
     act(() => {
@@ -131,7 +133,7 @@ describe('useCloudSaves', () => {
         })
     );
 
-    const { result } = renderHook(() => useCloudSaves());
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
     await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
 
     act(() => {
@@ -186,7 +188,7 @@ describe('useCloudSaves', () => {
       message: 'Cloud backup completed.',
     });
 
-    const { result } = renderHook(() => useCloudSaves());
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
     await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
 
     let refreshPromise: Promise<unknown> | null = null;
@@ -242,7 +244,7 @@ describe('useCloudSaves', () => {
       message: 'ok',
     });
 
-    const { result } = renderHook(() => useCloudSaves());
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
     await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
 
     let restorePromise!: Promise<unknown>;
@@ -271,6 +273,15 @@ describe('useCloudSaves', () => {
 
     expect(result.current.busy).toBe(false);
     expect(result.current.activeAppId).toBeNull();
+  });
+
+  it('throws when called outside CloudSavesProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useCloudSaves())).toThrow('useCloudSaves must be used inside CloudSavesProvider');
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('preserves live sync state across consumer unmount/remount under CloudSavesProvider', async () => {

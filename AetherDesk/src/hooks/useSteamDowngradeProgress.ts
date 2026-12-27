@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { STEAM_DOWNGRADE_PROGRESS_EVENT, SteamDowngradePhase, SteamDowngradeProgress } from '../constants/updates';
+import { usePhaseProgressEvent } from './usePhaseProgressEvent';
 
 export interface SteamDowngradeState {
   phase: SteamDowngradePhase;
@@ -36,52 +35,13 @@ const overallProgress = ({ phase, completedPackages, totalPackages }: SteamDowng
  * `commands/steam.rs` while a native Steam client downgrade is running.
  */
 export const useSteamDowngradeProgress = (active: boolean): SteamDowngradeState | null => {
-  const [progress, setProgress] = useState<SteamDowngradeProgress | null>(null);
-  const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [now, setNow] = useState(0);
-
-  useEffect(() => {
-    if (!active) {
-      setProgress(null);
-      setStartedAt(null);
-      return;
-    }
-
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-
-    listen<SteamDowngradeProgress>(STEAM_DOWNGRADE_PROGRESS_EVENT, (event) => {
-      if (cancelled) return;
-      const payload = event.payload;
-      if (!payload) return;
-      setStartedAt((previous) => previous ?? Date.now());
-      setNow(Date.now());
-      setProgress(payload);
-    })
-      .then((off) => {
-        if (cancelled) {
-          off();
-          return;
-        }
-        unlisten = off;
-      })
-      .catch((error) => console.warn('Steam downgrade listener failed:', error));
-
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [active]);
-
-  useEffect(() => {
-    if (!active || startedAt === null) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [active, startedAt]);
+  const { payload: progress, elapsedSeconds } = usePhaseProgressEvent<SteamDowngradeProgress>(
+    STEAM_DOWNGRADE_PROGRESS_EVENT,
+    active,
+    'Steam downgrade'
+  );
 
   if (!progress) return null;
-
-  const elapsedSeconds = startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
 
   return {
     phase: progress.phase,

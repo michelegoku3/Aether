@@ -5,6 +5,7 @@ import { ModalShell } from '../ui/ModalShell';
 import { RefreshIcon } from '../ui/icons';
 import { StatusType } from '../types/ui';
 import { toErrorMessage } from '../util/errors';
+import { cycleFilter } from '../util/format';
 
 /** Minimal game shape for the updates manager (satisfied by InstalledGame). */
 export interface BulkUpdateGame {
@@ -34,11 +35,6 @@ export interface GameUpdatesModalProps {
 type UpdatesFilter = 'all' | 'enabled' | 'blocked';
 
 const FILTER_CYCLE: UpdatesFilter[] = ['all', 'enabled', 'blocked'];
-
-function nextFilter(current: UpdatesFilter): UpdatesFilter {
-  const idx = FILTER_CYCLE.indexOf(current);
-  return FILTER_CYCLE[(idx + 1) % FILTER_CYCLE.length];
-}
 
 function filterLabel(filter: UpdatesFilter): string {
   switch (filter) {
@@ -238,7 +234,7 @@ export const GameUpdatesModal = ({ games, onStatus, onRefresh, onClose }: GameUp
               className={`dlc-toolbar-btn ${filter !== 'all' ? 'dlc-toolbar-btn--active' : ''}`}
               title={`Filter: ${filterLabel(filter)} (click to cycle)`}
               disabled={isBusy}
-              onClick={() => setFilter((prev) => nextFilter(prev))}
+              onClick={() => setFilter((prev) => cycleFilter(FILTER_CYCLE, prev))}
             >
               {filterLabel(filter)}
             </button>

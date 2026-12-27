@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useLatestRequest } from './asyncState';
 import { SearchSuggestItem } from '../ui/SearchSuggest';
 
 const DEBOUNCE_MS = 220;
@@ -41,12 +42,12 @@ const lru = new SuggestLru();
 export const useSteamSuggest = (query: string, enabled: boolean) => {
   const [items, setItems] = useState<SearchSuggestItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const requestId = useRef(0);
+  const requestGate = useLatestRequest();
 
   useEffect(() => {
     const trimmed = query.trim();
     if (!enabled || trimmed.length < MIN_CHARS) {
-      requestId.current += 1;
+      requestGate.invalidate();
       setIsLoading(false);
       if (!enabled || trimmed.length === 0) {
         setItems([]);
@@ -57,28 +58,27 @@ export const useSteamSuggest = (query: string, enabled: boolean) => {
     const key = normalizeKey(trimmed);
     const cached = lru.get(key);
     if (cached) {
-      requestId.current += 1;
+      requestGate.invalidate();
       setItems(cached);
       setIsLoading(false);
       return;
     }
 
-    const current = requestId.current + 1;
-    requestId.current = current;
+    const current = requestGate.begin();
     setIsLoading(true);
 
     const timer = window.setTimeout(async () => {
       try {
         const results: SearchSuggestItem[] = await invoke('suggest_store_games', { query: trimmed });
-        if (requestId.current !== current) return;
+        if (!requestGate.isCurrent(current)) return;
         const next = results || [];
         lru.set(key, next);
         setItems(next);
       } catch (err) {
-        if (requestId.current !== current) return;
+        if (!requestGate.isCurrent(current)) return;
         console.warn('[store] suggest failed:', err);
       } finally {
-        if (requestId.current === current) {
+        if (requestGate.isCurrent(current)) {
           setIsLoading(false);
         }
       }
@@ -87,7 +87,7 @@ export const useSteamSuggest = (query: string, enabled: boolean) => {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [query, enabled]);
+  }, [query, enabled, requestGate]);
 
   return { items, isLoading };
 };

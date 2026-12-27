@@ -1,11 +1,21 @@
 import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useLatestRequest } from '../hooks/asyncState';
+import { useLatestRequest, type LatestRequestGate } from '../hooks/asyncState';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
 import type { SteamUpdateAdvisory } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
 import { logSm } from '../util/smLogger';
 import type { DeskUpdateInfo, DllUpdateInfo } from './types';
+
+interface LaneOptions<T> {
+  lane: string;
+  req: LatestRequestGate;
+  errorLevel: 'warn' | 'error';
+  logStaleError?: boolean;
+  run: () => Promise<T>;
+  onSuccess: (value: T, token: number) => void;
+  onError: () => void;
+}
 
 /** Owns Desk/DLL update availability, Steam client update advisory, and Desk version label. */
 export function useUpdateCoordinator() {
@@ -21,79 +31,102 @@ export function useUpdateCoordinator() {
   const dllUpdateReq = useLatestRequest();
   const steamAdvisoryReq = useLatestRequest();
 
-  const loadDeskVersion = useCallback(async () => {
-    const token = deskVersionReq.begin();
-    try {
-      const version = await invoke<string>('get_desk_version');
-      if (!deskVersionReq.isCurrent(token)) {
-        logSm('debug', 'update_coordinator', `lane=desk_version event=stale_discarded token=${token}`, 'ui-runtime');
-        return;
-      }
-      setDeskVersion(version || 'N/A');
-      logSm(
-        'debug',
-        'update_coordinator',
-        `lane=desk_version event=applied token=${token} version=${version || 'N/A'}`,
-        'ui-runtime'
-      );
-    } catch (error) {
-      if (!deskVersionReq.isCurrent(token)) return;
-      logSm(
-        'warn',
-        'update_coordinator',
-        `lane=desk_version event=error token=${token} message=${toErrorMessage(error)}`,
-        'ui-runtime'
-      );
-      setDeskVersion('N/A');
-    }
-  }, [deskVersionReq]);
-
-  const checkDeskUpdates = useCallback(async () => {
-    const token = deskUpdateReq.begin();
-    try {
-      const info = await invoke<DeskUpdateInfo>('check_aether_desk_update');
-      if (!deskUpdateReq.isCurrent(token)) {
-        logSm('debug', 'update_coordinator', `lane=desk_update event=stale_discarded token=${token}`, 'ui-runtime');
-        return;
-      }
-      logSm(
-        'info',
-        'update_coordinator',
-        `lane=desk_update event=applied token=${token} available=${Boolean(info.update_available)} is_test=${Boolean(info.is_test)}`,
-        'ui-runtime'
-      );
-      setDeskUpdateAvailable(Boolean(info.update_available));
-      setDeskUpdateIsTest(Boolean(info.is_test));
-      if (info.installed_version) setDeskVersion(info.installed_version);
-    } catch (error) {
-      if (!deskUpdateReq.isCurrent(token)) {
+  const runLane = useCallback(
+    async <T>({ lane, req, errorLevel, logStaleError = true, run, onSuccess, onError }: LaneOptions<T>) => {
+      const token = req.begin();
+      try {
+        const value = await run();
+        if (!req.isCurrent(token)) {
+          logSm('debug', 'update_coordinator', `lane=${lane} event=stale_discarded token=${token}`, 'ui-runtime');
+          return;
+        }
+        onSuccess(value, token);
+      } catch (error) {
+        if (!req.isCurrent(token)) {
+          if (logStaleError) {
+            logSm(
+              'debug',
+              'update_coordinator',
+              `lane=${lane} event=stale_error_discarded token=${token}`,
+              'ui-runtime'
+            );
+          }
+          return;
+        }
         logSm(
-          'debug',
+          errorLevel,
           'update_coordinator',
-          `lane=desk_update event=stale_error_discarded token=${token}`,
+          `lane=${lane} event=error token=${token} message=${toErrorMessage(error)}`,
           'ui-runtime'
         );
-        return;
+        onError();
       }
-      logSm(
-        'error',
-        'update_coordinator',
-        `lane=desk_update event=error token=${token} message=${toErrorMessage(error)}`,
-        'ui-runtime'
-      );
-      setDeskUpdateAvailable(false);
-      setDeskUpdateIsTest(false);
-    }
-  }, [deskUpdateReq]);
+    },
+    []
+  );
+
+  const loadDeskVersion = useCallback(
+    () =>
+      runLane({
+        lane: 'desk_version',
+        req: deskVersionReq,
+        errorLevel: 'warn',
+        logStaleError: false,
+        run: () => invoke<string>('get_desk_version'),
+        onSuccess: (version, token) => {
+          setDeskVersion(version || 'N/A');
+          logSm(
+            'debug',
+            'update_coordinator',
+            `lane=desk_version event=applied token=${token} version=${version || 'N/A'}`,
+            'ui-runtime'
+          );
+        },
+        onError: () => setDeskVersion('N/A'),
+      }),
+    [deskVersionReq, runLane]
+  );
+
+  const checkDeskUpdates = useCallback(
+    () =>
+      runLane({
+        lane: 'desk_update',
+        req: deskUpdateReq,
+        errorLevel: 'error',
+        run: () => invoke<DeskUpdateInfo>('check_aether_desk_update'),
+        onSuccess: (info, token) => {
+          logSm(
+            'info',
+            'update_coordinator',
+            `lane=desk_update event=applied token=${token} available=${Boolean(info.update_available)} is_test=${Boolean(info.is_test)}`,
+            'ui-runtime'
+          );
+          setDeskUpdateAvailable(Boolean(info.update_available));
+          setDeskUpdateIsTest(Boolean(info.is_test));
+          if (info.installed_version) setDeskVersion(info.installed_version);
+        },
+        onError: () => {
+          setDeskUpdateAvailable(false);
+          setDeskUpdateIsTest(false);
+        },
+      }),
+    [deskUpdateReq, runLane]
+  );
 
   const checkDllUpdates = useCallback(
-    async (settings: AppSettings) => {
-      const token = dllUpdateReq.begin();
-      try {
-        if (settings.steam_path?.trim()) {
-          const info = await invoke<DllUpdateInfo>('check_aether_dll_update');
-          if (!dllUpdateReq.isCurrent(token)) {
-            logSm('debug', 'update_coordinator', `lane=dll_update event=stale_discarded token=${token}`, 'ui-runtime');
+    (settings: AppSettings) =>
+      runLane({
+        lane: 'dll_update',
+        req: dllUpdateReq,
+        errorLevel: 'error',
+        run: () =>
+          settings.steam_path?.trim()
+            ? invoke<DllUpdateInfo>('check_aether_dll_update')
+            : Promise.resolve<DllUpdateInfo | null>(null),
+        onSuccess: (info, token) => {
+          if (!info) {
+            setDllUpdateAvailable(false);
+            setDllUpdateIsTest(false);
             return;
           }
           logSm(
@@ -104,75 +137,34 @@ export function useUpdateCoordinator() {
           );
           setDllUpdateAvailable(Boolean(info.update_available));
           setDllUpdateIsTest(Boolean(info.is_test));
-        } else {
-          if (!dllUpdateReq.isCurrent(token)) return;
+        },
+        onError: () => {
           setDllUpdateAvailable(false);
           setDllUpdateIsTest(false);
-        }
-      } catch (error) {
-        if (!dllUpdateReq.isCurrent(token)) {
-          logSm(
-            'debug',
-            'update_coordinator',
-            `lane=dll_update event=stale_error_discarded token=${token}`,
-            'ui-runtime'
-          );
-          return;
-        }
-        logSm(
-          'error',
-          'update_coordinator',
-          `lane=dll_update event=error token=${token} message=${toErrorMessage(error)}`,
-          'ui-runtime'
-        );
-        setDllUpdateAvailable(false);
-        setDllUpdateIsTest(false);
-      }
-    },
-    [dllUpdateReq]
+        },
+      }),
+    [dllUpdateReq, runLane]
   );
 
   const checkSteamClientUpdate = useCallback(
-    async (forceRefresh = false) => {
-      const token = steamAdvisoryReq.begin();
-      try {
-        const advisory = await invoke<SteamUpdateAdvisory>('check_steam_client_update', { forceRefresh });
-        if (!steamAdvisoryReq.isCurrent(token)) {
+    (forceRefresh = false) =>
+      runLane({
+        lane: 'steam_advisory',
+        req: steamAdvisoryReq,
+        errorLevel: 'warn',
+        run: () => invoke<SteamUpdateAdvisory>('check_steam_client_update', { forceRefresh }),
+        onSuccess: (advisory, token) => {
+          setSteamUpdateAdvisory(advisory ?? null);
           logSm(
             'debug',
             'update_coordinator',
-            `lane=steam_advisory event=stale_discarded token=${token}`,
+            `lane=steam_advisory event=applied token=${token} state=${advisory?.state ?? 'none'}`,
             'ui-runtime'
           );
-          return;
-        }
-        setSteamUpdateAdvisory(advisory ?? null);
-        logSm(
-          'debug',
-          'update_coordinator',
-          `lane=steam_advisory event=applied token=${token} state=${advisory?.state ?? 'none'}`,
-          'ui-runtime'
-        );
-      } catch (error) {
-        if (!steamAdvisoryReq.isCurrent(token)) {
-          logSm(
-            'debug',
-            'update_coordinator',
-            `lane=steam_advisory event=stale_error_discarded token=${token}`,
-            'ui-runtime'
-          );
-          return;
-        }
-        logSm(
-          'warn',
-          'update_coordinator',
-          `lane=steam_advisory event=error token=${token} message=${toErrorMessage(error)}`,
-          'ui-runtime'
-        );
-        setSteamUpdateAdvisory(null);
-      }
-    },
-    [steamAdvisoryReq]
+        },
+        onError: () => setSteamUpdateAdvisory(null),
+      }),
+    [steamAdvisoryReq, runLane]
   );
 
   const checkAllUpdates = useCallback(async () => {

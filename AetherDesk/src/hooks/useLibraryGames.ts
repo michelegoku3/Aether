@@ -13,32 +13,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from '../ui/toastStore';
 import { CACHE_CLEARED_EVENT, LUA_LIBRARY_EVENT, type LuaLibraryChange } from '../constants/library';
+import type { LuaManifestIssue } from '../types/library';
+import { useVisiblePolling } from './useVisiblePolling';
 
-/** Why one `setManifestid` line cannot be used (mirrors the Rust enum). */
-export type ManifestGidProblem = 'notDecimalUint64' | 'malformedCall';
-
-/**
- * One malformed `setManifestid` line found in a game's Lua.
- *
- * A single bad line makes AetherDLL reject the whole file, so the game
- * silently loses every depot override until it is repaired — which is why the
- * Library card is marked and the version editor has to stay openable.
- */
-export interface LuaManifestIssue {
-  /** 1-based line number in the Lua file, as Steam's own error reports it. */
-  line: number;
-  /** Depot id read from the call, when the call was readable. */
-  depotId: number | null;
-  /** Offending argument exactly as written in the file. */
-  rawValue: string;
-  problem: ManifestGidProblem;
-  /**
-   * True when the call is executed by the script engine, which is what makes
-   * AetherDLL reject the whole file. An inactive (commented) issue is a trap
-   * for the next "enable updates", not a broken load.
-   */
-  active: boolean;
-}
+export type { LuaManifestIssue };
 
 export interface InstalledGame {
   id: number;
@@ -110,6 +88,7 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
   const [games, setGames] = useState<InstalledGame[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [reconciliationReady, setReconciliationReady] = useState(false);
 
   const mountedRef = useRef(true);
   const hasCompletedInitialScanRef = useRef(false);
@@ -236,9 +215,38 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
       });
   }, []);
 
+  const reconcileRevision = useCallback(async () => {
+    try {
+      const revision = await invoke<number>('get_library_change_revision');
+      if (!mountedRef.current) return;
+
+      const previous = lastObservedLibraryRevisionRef.current;
+      if (previous === null) {
+        // The first baseline is covered by the initial complete scan below.
+        lastObservedLibraryRevisionRef.current = revision;
+        return;
+      }
+      if (revision > previous) {
+        lastObservedLibraryRevisionRef.current = revision;
+        console.warn('[library] recovered a missed change event at revision', revision);
+        scheduleRefresh('automatic');
+      }
+    } catch (error) {
+      // The pushed event path remains available if this optional safety net
+      // cannot be called (for example during application shutdown).
+      console.warn('[library] revision reconciliation unavailable:', error);
+    }
+  }, [scheduleRefresh]);
+
+  useVisiblePolling(reconcileRevision, {
+    intervalMs: REVISION_RECONCILIATION_INTERVAL_MS,
+    backoffMs: REVISION_RECONCILIATION_INTERVAL_MS * 4,
+    enabled: reconciliationReady,
+    immediate: false,
+  });
+
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
-    let reconciliationTimer: number | undefined;
     let cancelled = false;
 
     const acceptRevision = (revision: number | undefined): boolean => {
@@ -251,35 +259,6 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
       if (previous !== null && revision <= previous) return false;
       lastObservedLibraryRevisionRef.current = revision;
       return true;
-    };
-
-    const reconcileRevision = async () => {
-      try {
-        const revision = await invoke<number>('get_library_change_revision');
-        if (cancelled) return;
-
-        const previous = lastObservedLibraryRevisionRef.current;
-        if (previous === null) {
-          // The first baseline is covered by the initial complete scan below.
-          lastObservedLibraryRevisionRef.current = revision;
-          return;
-        }
-        if (revision > previous) {
-          lastObservedLibraryRevisionRef.current = revision;
-          console.warn('[library] recovered a missed change event at revision', revision);
-          scheduleRefresh('automatic');
-        }
-      } catch (error) {
-        // The pushed event path remains available if this optional safety net
-        // cannot be called (for example during application shutdown).
-        console.warn('[library] revision reconciliation unavailable:', error);
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void reconcileRevision();
-      }
     };
 
     const subscribeThenLoad = async () => {
@@ -306,25 +285,15 @@ export const LibraryGamesProvider = ({ children }: { children: ReactNode }) => {
       await reconcileRevision();
       if (cancelled) return;
       scheduleRefresh('initial');
-
-      reconciliationTimer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          void reconcileRevision();
-        }
-      }, REVISION_RECONCILIATION_INTERVAL_MS);
-      document.addEventListener('visibilitychange', onVisibilityChange);
+      setReconciliationReady(true);
     };
 
     void subscribeThenLoad();
     return () => {
       cancelled = true;
-      if (reconciliationTimer !== undefined) {
-        window.clearInterval(reconciliationTimer);
-      }
-      document.removeEventListener('visibilitychange', onVisibilityChange);
       unlisten?.();
     };
-  }, [scheduleRefresh]);
+  }, [reconcileRevision, scheduleRefresh]);
 
   useEffect(() => {
     mountedRef.current = true;
