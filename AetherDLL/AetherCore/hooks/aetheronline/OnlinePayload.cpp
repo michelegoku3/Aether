@@ -20,6 +20,66 @@ namespace {
 constexpr const char* kModule = "Online.Payload";
 } // namespace
 
+bool TryInjectProcess(HANDLE hProcess, DWORD pid, const char* logModule, bool releaseOnFailure, std::string* outSha) {
+    if (!winfile::Exists(g_state.payloadDllPath)) {
+        // Once per game session (logger dedup) instead of a module-local atomic.
+        AC_LOG_WARN_ONCE(logModule, "Payload DLL missing: %s", g_state.payloadDllPath.c_str());
+        return false;
+    }
+
+    // PID dedup: reserve `pid` before RemoteLoadDll so PipeWatch and
+    // CreateProcess hooks cannot race and double-inject the same process.
+    {
+        std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
+        if (!g_state.onlinePayload.injectedPids.insert(pid).second)
+            return false;
+    }
+    struct PidReservation {
+        DWORD pid;
+        bool release;
+        bool committed = false;
+        ~PidReservation() {
+            if (release && !committed) {
+                std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
+                g_state.onlinePayload.injectedPids.erase(pid);
+            }
+        }
+    } reservation{pid, releaseOnFailure};
+
+    // Attestation before touching the target: version pin (same release) plus
+    // optional SHA-256 for forensics.
+    if (!payloadattest::PayloadVersionMatches(g_state.selfModule, g_state.payloadDllPath)) {
+        ++g_state.onlinePayload.injectFailureCount;
+        AC_LOG_WARN(logModule, "Payload version mismatch for pid=%u; refusing injection.", pid);
+        return false;
+    }
+    if (outSha != nullptr) {
+        *outSha = hasher::ComputeFileSha256(g_state.payloadDllPath);
+    }
+
+    if (inject::IsWow64Target(hProcess)) {
+        ++g_state.onlinePayload.injectFailureCount;
+        AC_LOG_WARN(logModule, "Skipping x86 target pid=%u (payload is x64 only).", pid);
+        return false;
+    }
+
+    const std::wstring path = strings::Widen(g_state.payloadDllPath);
+    if (path.empty()) {
+        ++g_state.onlinePayload.injectFailureCount;
+        AC_LOG_WARN(logModule, "Payload path conversion failed pid=%u.", pid);
+        return false;
+    }
+
+    if (inject::RemoteLoadDll(hProcess, path)) {
+        reservation.committed = true;
+        ++g_state.onlinePayload.injectSuccessCount;
+        return true;
+    }
+
+    ++g_state.onlinePayload.injectFailureCount;
+    return false;
+}
+
 void MaybeInject(const pipewatch::ProcessSnapshot& snapshot) {
     if (!snapshot.likelyGame || snapshot.steamProcess)
         return;
@@ -32,31 +92,6 @@ void MaybeInject(const pipewatch::ProcessSnapshot& snapshot) {
     if (effectiveAppId != active)
         return;
 
-    if (!winfile::Exists(g_state.payloadDllPath)) {
-        // Once per game session (logger dedup) instead of a module-local atomic.
-        AC_LOG_WARN_ONCE(kModule, "Payload DLL missing: %s", g_state.payloadDllPath.c_str());
-        return;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
-        if (g_state.onlinePayload.injectedPids.count(snapshot.pid))
-            return;
-        g_state.onlinePayload.injectedPids.insert(snapshot.pid);
-    }
-
-    // Attestation before touching the target: version pin (same release) plus
-    // a SHA-256 line for forensics. Residual TOCTOU (replace between hash
-    // and remote LoadLibraryW) is documented; full mitigation would need
-    // Authenticode signature verification, out of scope for this batch.
-    if (!payloadattest::PayloadVersionMatches(g_state.selfModule, g_state.payloadDllPath)) {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Payload version mismatch for pid=%u image=%s; refusing injection.", snapshot.pid,
-                    snapshot.imageName.c_str());
-        return;
-    }
-    const std::string payloadSha = hasher::ComputeFileSha256(g_state.payloadDllPath);
-
     // Least privilege: QUERY_LIMITED_INFORMATION suffices for IsWow64Process;
     // VM_READ is not needed.
     HANDLE process =
@@ -68,24 +103,14 @@ void MaybeInject(const pipewatch::ProcessSnapshot& snapshot) {
         return;
     }
 
-    if (inject::IsWow64Target(process)) {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Skipping x86 target pid=%u image=%s (payload is x64 only).", snapshot.pid,
-                    snapshot.imageName.c_str());
-        CloseHandle(process);
-        return;
-    }
-
-    const std::wstring path = strings::Widen(g_state.payloadDllPath);
-    const bool ok = !path.empty() && inject::RemoteLoadDll(process, path);
+    std::string payloadSha;
+    const bool ok = TryInjectProcess(process, snapshot.pid, kModule, /*releaseOnFailure=*/false, &payloadSha);
     CloseHandle(process);
 
     if (ok) {
-        ++g_state.onlinePayload.injectSuccessCount;
         AC_LOG_INFO(kModule, "Injected payload into pid=%u image=%s appId=%u sha=%s.", snapshot.pid,
                     snapshot.imageName.c_str(), snapshot.appId, payloadSha.empty() ? "-" : payloadSha.c_str());
     } else {
-        ++g_state.onlinePayload.injectFailureCount;
         AC_LOG_WARN(kModule, "Payload injection failed pid=%u image=%s appId=%u.", snapshot.pid,
                     snapshot.imageName.c_str(), snapshot.appId);
     }

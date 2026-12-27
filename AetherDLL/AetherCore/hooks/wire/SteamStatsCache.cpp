@@ -151,7 +151,7 @@ constexpr auto kBinCopyMinInterval = std::chrono::seconds(60);
 std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> g_lastBinCopy;
 
 void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force = false) {
-    const std::string statsDir = g_state.steamInstallPath + "\\appcache\\stats";
+    const std::string statsDir = io::SteamStatsDir(g_state.steamInstallPath);
     const std::string dstDir = io::BackupDirForApp(appId);
     if (dstDir.empty())
         return; // backup unavailable (no AetherData)
@@ -166,12 +166,12 @@ void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force
         g_lastBinCopy[key] = now;
     }
 
-    const std::string userBin = "UserGameStats_" + std::to_string(accountId) + "_" + std::to_string(appId) + ".bin";
+    const std::string userBin = io::UserStatsBinFilename(accountId, appId);
     const std::string schemaBin = "UserGameStatsSchema_" + std::to_string(appId) + ".bin";
-    const std::string srcUserBin = statsDir + "\\" + userBin;
-    const std::string dstUserBin = dstDir + "\\" + userBin;
-    const std::string srcSchemaBin = statsDir + "\\" + schemaBin;
-    const std::string dstSchemaBin = dstDir + "\\" + schemaBin;
+    const std::string srcUserBin = io::UserStatsBinPath(statsDir, accountId, appId);
+    const std::string dstUserBin = io::UserStatsBinPath(dstDir, accountId, appId);
+    const std::string srcSchemaBin = io::StatsSchemaBinPath(statsDir, appId);
+    const std::string dstSchemaBin = io::StatsSchemaBinPath(dstDir, appId);
 
     // Sync the schema first so a corrupted Steam schema healed from backup is
     // immediately available to SchemaBucketsFor(appId) below.
@@ -313,8 +313,7 @@ void SyncDatesFromStatsBin(steam::AppId appId, std::uint32_t accountId, const st
 
     // Individual SteamID64 derived from the account id: the snapshot header
     // keeps the same identity the commit path writes.
-    constexpr std::uint64_t kIndividualBase = 76561197960265728ull;
-    snapshot::Save(snapshotPath, appId, accountId, kIndividualBase + accountId, snap);
+    snapshot::Save(snapshotPath, appId, accountId, steam::MakeSteamId64(accountId), snap);
     for (const std::uint32_t id : pending) {
         for (const auto& entry : snap.unlocks) {
             if (entry.id != id || entry.unlockTime == 0)
@@ -336,9 +335,7 @@ void BackupStatsBins(steam::AppId appId, std::uint32_t accountId, bool force) {
     const std::string dstDir = io::BackupDirForApp(appId);
     if (dstDir.empty())
         return;
-    SyncDatesFromStatsBin(appId, accountId,
-                          dstDir + "\\UserGameStats_" + std::to_string(accountId) + "_" + std::to_string(appId) +
-                              ".bin");
+    SyncDatesFromStatsBin(appId, accountId, io::UserStatsBinPath(dstDir, accountId, appId));
 }
 
 int CountAchievementsInBinFile(const std::string& path, const std::unordered_set<std::uint32_t>& schemaBuckets) {

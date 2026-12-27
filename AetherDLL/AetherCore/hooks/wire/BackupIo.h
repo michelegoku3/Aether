@@ -15,6 +15,26 @@
 // ============================================================================
 namespace ac::backup::io {
 
+// <steam>\appcache\stats ("" when steamInstallPath is empty).
+inline std::string SteamStatsDir(const std::string& steamInstallPath) {
+    return steamInstallPath.empty() ? std::string() : steamInstallPath + "\\appcache\\stats";
+}
+
+// Filename only: UserGameStats_<account>_<appid>.bin.
+inline std::string UserStatsBinFilename(std::uint32_t accountId, steam::AppId appId) {
+    return "UserGameStats_" + std::to_string(accountId) + "_" + std::to_string(appId) + ".bin";
+}
+
+// Full path: <dir>\UserGameStats_<account>_<appid>.bin.
+inline std::string UserStatsBinPath(const std::string& dir, std::uint32_t accountId, steam::AppId appId) {
+    return dir.empty() ? std::string() : dir + "\\" + UserStatsBinFilename(accountId, appId);
+}
+
+// Full path: <dir>\UserGameStatsSchema_<appid>.bin.
+inline std::string StatsSchemaBinPath(const std::string& dir, steam::AppId appId) {
+    return dir.empty() ? std::string() : dir + "\\UserGameStatsSchema_" + std::to_string(appId) + ".bin";
+}
+
 // "1787052569" -> "18/08/2026 13:29:29" (local time).
 std::string FormatUnixTime(std::uint64_t unixTime);
 

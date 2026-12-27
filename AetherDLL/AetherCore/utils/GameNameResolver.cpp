@@ -1,21 +1,18 @@
 #include "pch.h"
 #include "utils/GameNameResolver.h"
 
-#include <MinHook.h>
-
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <limits>
-#include <mutex>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 #include "core/AetherCoreState.h"
+#include "core/HookManager.h"
 #include "core/Logger.h"
 #include "hooks/steamclient/DepotPlanPolicy.h"
 #include "scripting/LuaData.h"
-#include "utils/PatternEngine.h"
 
 namespace ac::gamename {
 namespace {
@@ -36,12 +33,11 @@ std::string Fold(const std::string& in) {
 // int64 CAppInfoCache::GetAppDataFromAppInfo(this, appId, key, out, outSize)
 using GetAppDataFromAppInfo_t = std::int64_t (*)(void*, steam::AppId, const char*, std::uint8_t*, std::int32_t);
 
-// Init-time plumbing (trampoline + double-init guard): write-once, read-only
-// after Init — admitted module-local per the AetherCoreState.h rule.
-// The shared runtime state (captured object + name cache) lives in
+// Init-time plumbing (trampoline): write-once, read-only after HookManager
+// installation — admitted module-local per the AetherCoreState.h rule.
+// The shared runtime state (captured object + name caches) lives in
 // g_state.gameName.
 GetAppDataFromAppInfo_t o_GetAppDataFromAppInfo = nullptr;
-bool s_hookCreated = false;
 
 std::int64_t h_GetAppDataFromAppInfo(void* self, steam::AppId appId, const char* key, std::uint8_t* out,
                                      std::int32_t outSize) {
@@ -122,38 +118,12 @@ void Init(HMODULE steamclient) {
         AC_LOG_WARN(kModule, "No steamclient module; name resolver disabled.");
         return;
     }
-    if (s_hookCreated)
-        return;
-
-    void* target = pattern::ResolveAddress("GetAppDataFromAppInfo", "steamclient", steamclient);
-    if (!target) {
+    if (!g_state.hookManager.TryHook("GetAppDataFromAppInfo", "steamclient", steamclient, o_GetAppDataFromAppInfo,
+                                     h_GetAppDataFromAppInfo)) {
         AC_LOG_WARN_ONCE(kModule, "GetAppDataFromAppInfo unresolved; game titles stay empty "
                                   "(presence still works with app ids only).");
         diag::Record("gamename_miss", "pattern");
-        return;
     }
-
-    // MH_Initialize is also done by HookManager::InstallAll; tolerate already-init.
-    MH_STATUS init = MH_Initialize();
-    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
-        AC_LOG_ERROR(kModule, "MH_Initialize failed: %s", MH_StatusToString(init));
-        return;
-    }
-
-    MH_STATUS st = MH_CreateHook(target, reinterpret_cast<void*>(h_GetAppDataFromAppInfo),
-                                 reinterpret_cast<void**>(&o_GetAppDataFromAppInfo));
-    if (st != MH_OK && st != MH_ERROR_ALREADY_CREATED) {
-        AC_LOG_ERROR(kModule, "CreateHook GetAppDataFromAppInfo failed: %s", MH_StatusToString(st));
-        diag::Record("gamename_hook_fail", MH_StatusToString(st));
-        return;
-    }
-    st = MH_EnableHook(target);
-    if (st != MH_OK && st != MH_ERROR_ENABLED) {
-        AC_LOG_ERROR(kModule, "EnableHook GetAppDataFromAppInfo failed: %s", MH_StatusToString(st));
-        return;
-    }
-    s_hookCreated = true;
-    AC_LOG_INFO(kModule, "GetAppDataFromAppInfo hook armed at 0x%p.", target);
 }
 
 bool Ready() { return g_state.gameName.appInfoCacheObj.load() != nullptr && o_GetAppDataFromAppInfo != nullptr; }
@@ -169,17 +139,7 @@ bool HasPublicDepot(steam::AppId appId, steam::AppId depotId) {
     char key[64] = {};
     _snprintf_s(key, sizeof(key), _TRUNCATE, "depots/%u/manifests/public/gid", depotId);
     char buf[32] = {};
-#if defined(_MSC_VER)
-    const std::int64_t len =
-        ProbeAppInfoGuarded(g_state.gameName.appInfoCacheObj.load(), appId, key, reinterpret_cast<std::uint8_t*>(buf),
-                            static_cast<std::int32_t>(sizeof(buf)));
-    return len > 0;
-#else
-    const std::int64_t len =
-        o_GetAppDataFromAppInfo(g_state.gameName.appInfoCacheObj.load(), appId, key,
-                                reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
-    return len > 0;
-#endif
+    return ProbeAppInfoRaw(appId, key, buf, sizeof(buf)) > 0;
 }
 
 std::uint64_t PublicDepotSize(steam::AppId appId, steam::AppId depotId) {
@@ -191,15 +151,7 @@ std::uint64_t PublicDepotSize(steam::AppId appId, steam::AppId depotId) {
     char key[64] = {};
     _snprintf_s(key, sizeof(key), _TRUNCATE, "depots/%u/manifests/public/size", depotId);
     char buf[32] = {};
-#if defined(_MSC_VER)
-    const std::int64_t len =
-        ProbeAppInfoGuarded(g_state.gameName.appInfoCacheObj.load(), appId, key, reinterpret_cast<std::uint8_t*>(buf),
-                            static_cast<std::int32_t>(sizeof(buf)));
-#else
-    const std::int64_t len =
-        o_GetAppDataFromAppInfo(g_state.gameName.appInfoCacheObj.load(), appId, key,
-                                reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
-#endif
+    const std::int64_t len = ProbeAppInfoRaw(appId, key, buf, sizeof(buf));
     if (len <= 0)
         return 0;
     return ac::hooks::steamclient::policy::ParseSize(buf, static_cast<std::size_t>(len));
@@ -215,15 +167,7 @@ std::uint64_t PublicDepotGid(steam::AppId appId, steam::AppId depotId) {
     char key[64] = {};
     _snprintf_s(key, sizeof(key), _TRUNCATE, "depots/%u/manifests/public/gid", depotId);
     char buf[32] = {};
-#if defined(_MSC_VER)
-    const std::int64_t len =
-        ProbeAppInfoGuarded(g_state.gameName.appInfoCacheObj.load(), appId, key, reinterpret_cast<std::uint8_t*>(buf),
-                            static_cast<std::int32_t>(sizeof(buf)));
-#else
-    const std::int64_t len =
-        o_GetAppDataFromAppInfo(g_state.gameName.appInfoCacheObj.load(), appId, key,
-                                reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
-#endif
+    const std::int64_t len = ProbeAppInfoRaw(appId, key, buf, sizeof(buf));
     if (len <= 0)
         return 0;
     return ac::hooks::steamclient::policy::ParseSize(buf, static_cast<std::size_t>(len));
@@ -258,19 +202,14 @@ std::string ForApp(steam::AppId appId) {
     if (Ready()) {
         char buf[256] = {};
         // "common/name" triggers Steam's auto-localization path.
-        std::int64_t len = 0;
+        const std::int64_t len = ProbeAppInfoRaw(appId, "common/name", buf, sizeof(buf));
 #if defined(_MSC_VER)
-        len = ProbeAppInfoGuarded(g_state.gameName.appInfoCacheObj.load(), appId, "common/name",
-                                  reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
         if (len == kProbeFault) {
             AC_LOG_WARN(kModule, "appinfo probe for app %u faulted (SEH); name unknown.", appId);
             diag::Record("gamename_probe_fault", std::to_string(appId));
             g_state.gameName.nameCache.PutNegative(appId);
             return {};
         }
-#else
-        len = o_GetAppDataFromAppInfo(g_state.gameName.appInfoCacheObj.load(), appId, "common/name",
-                                      reinterpret_cast<std::uint8_t*>(buf), static_cast<std::int32_t>(sizeof(buf)));
 #endif
         // Return value is written size including trailing NUL when successful.
         // Clamp to sizeof(buf) in case Steam returns the required size on a
@@ -304,13 +243,8 @@ steam::AppId ResolveAppIdByName(const std::string& name) {
 
     // Cache holds negatives (0) too: a miss must not rescan the library on
     // every inbound PersonaState frame.
-    static std::mutex s_mutex;
-    static std::unordered_map<std::string, steam::AppId> s_cache;
-    {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        const auto it = s_cache.find(key);
-        if (it != s_cache.end())
-            return it->second;
+    if (auto cached = g_state.gameName.reverseNameCache.Get(key)) {
+        return *cached;
     }
 
     steam::AppId found = 0;
@@ -324,13 +258,11 @@ steam::AppId ResolveAppIdByName(const std::string& name) {
         }
     }
 
-    {
-        std::lock_guard<std::mutex> lock(s_mutex);
-        s_cache[key] = found;
-    }
     if (found != 0) {
+        g_state.gameName.reverseNameCache.Put(key, found);
         AC_LOG_INFO(kModule, "Reverse lookup '%s' -> app %u.", name.c_str(), found);
     } else {
+        g_state.gameName.reverseNameCache.PutNegative(key);
         AC_LOG_DEBUG_ONCE(kModule, "Reverse lookup '%s': no configured app matches.", name.c_str());
     }
     return found;

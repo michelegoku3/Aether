@@ -332,6 +332,7 @@ struct AetherCoreState {
         // Negative entries: appId -> "" (name not available)
         // Thread-safe via internal shared_mutex.
         utils::TtlCache<steam::AppId, std::string> nameCache{512, std::chrono::hours(6)};
+        utils::TtlCache<std::string, steam::AppId> reverseNameCache{512, std::chrono::hours(6)};
     };
     GameNameState gameName;
 

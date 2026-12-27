@@ -200,6 +200,8 @@ bool WriteAppSteamIdValue(steam::AppId appId, std::uint64_t steamId) {
 
 std::string ReadSteamPath() { return ReadRegString(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath"); }
 
+std::string ReadSteamLanguage() { return ReadRegString(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "Language"); }
+
 bool CacheConfigStoreAppOwnershipTicket(steam::AppId appId, const std::vector<std::uint8_t>& data) {
     if (data.empty()) {
         AC_LOG_WARN(kModule, "Attempted to cache empty ConfigStore ticket for app %u.", appId);

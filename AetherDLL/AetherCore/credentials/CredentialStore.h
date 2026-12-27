@@ -55,4 +55,8 @@ bool WriteAppSteamIdValue(steam::AppId appId, std::uint64_t steamId);
 // Reads the Steam installation path from the registry. Returns "" on failure.
 std::string ReadSteamPath();
 
+// Reads the configured Steam UI language from HKCU\Software\Valve\Steam\Language.
+// Returns "" if absent or unreadable.
+std::string ReadSteamLanguage();
+
 } // namespace ac::credential

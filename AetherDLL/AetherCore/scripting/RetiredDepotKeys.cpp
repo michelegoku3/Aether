@@ -20,6 +20,7 @@
 #include "hooks/wire/BackupIo.h"
 #include "scripting/LuaData.h"
 #include "scripting/RetiredDepotKeysCodec.h"
+#include "utils/StateFileLock.h"
 #include "utils/SteamLibraryPaths.h"
 #include "utils/Strings.h"
 #include "utils/WinFile.h"
@@ -40,26 +41,12 @@ std::string StorePath() {
 }
 
 bool AcquireStoreLock(winfile::ScopedFileLock& lock, const std::string& storePath) {
-    const std::string lockPath = winfile::LockPathFor(storePath);
-    bool brokeStale = false;
-    DWORD err = 0;
-    const auto status = lock.Acquire(lockPath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, &brokeStale, &err);
-    if (brokeStale)
-        AC_LOG_WARN(kModule, "Broke stale retired depot keys lock %s.", lockPath.c_str());
-    if (status == winfile::LockAcquireStatus::Acquired)
-        return true;
-    if (status == winfile::LockAcquireStatus::TimedOut) {
-        AC_LOG_ERROR(kModule, "Retired depot keys lock stayed busy for %d s: %s.", kLockTimeoutSec, lockPath.c_str());
-    } else {
-        AC_LOG_ERROR(kModule, "Retired keys lock create failed (error=%lu).", err);
-    }
-    return false;
+    return statefile::AcquireLock(lock, storePath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, kModule,
+                                  "retired depot keys");
 }
 
 void PreserveCorruptCopy(const std::string& path) {
-    std::string backup;
-    if (winfile::PreserveCorruptCopy(path, &backup))
-        AC_LOG_WARN(kModule, "Preserved corrupt retired depot keys store as %s.", backup.c_str());
+    statefile::PreserveCorruptCopy(path, kModule, "retired depot keys store");
 }
 
 // Reads the JSON store strictly for read-modify-write safety: missing file ->

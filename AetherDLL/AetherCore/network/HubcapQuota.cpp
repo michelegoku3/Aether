@@ -16,6 +16,7 @@
 #include "core/Logger.h"
 #include "hooks/wire/BackupIo.h"
 #include "utils/JsonStringField.h"
+#include "utils/StateFileLock.h"
 #include "utils/WinFile.h"
 
 namespace ac::hubcapquota {
@@ -116,9 +117,7 @@ std::optional<QuotaState> ReadQuota(const std::string& path) {
 }
 
 void PreserveCorruptCopy(const std::string& path) {
-    std::string backup;
-    if (winfile::PreserveCorruptCopy(path, &backup))
-        AC_LOG_WARN(kModule, "Preserved unreadable quota file as %s.", backup.c_str());
+    statefile::PreserveCorruptCopy(path, kModule, "Hubcap quota file");
 }
 
 bool WriteQuota(const std::string& path, const QuotaState& state) {
@@ -133,20 +132,8 @@ bool WriteQuota(const std::string& path, const QuotaState& state) {
 }
 
 bool AcquireQuotaLock(winfile::ScopedFileLock& lock, const std::string& quotaPath) {
-    const std::string lockPath = winfile::LockPathFor(quotaPath);
-    bool brokeStale = false;
-    DWORD err = 0;
-    const auto status = lock.Acquire(lockPath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, &brokeStale, &err);
-    if (brokeStale)
-        AC_LOG_WARN(kModule, "Broke stale Hubcap quota lock %s.", lockPath.c_str());
-    if (status == winfile::LockAcquireStatus::Acquired)
-        return true;
-    if (status == winfile::LockAcquireStatus::TimedOut) {
-        AC_LOG_ERROR(kModule, "Hubcap quota lock stayed busy for %d s: %s.", kLockTimeoutSec, lockPath.c_str());
-    } else {
-        AC_LOG_ERROR(kModule, "Quota lock create failed (error=%lu).", err);
-    }
-    return false;
+    return statefile::AcquireLock(lock, quotaPath, kLockTimeoutSec, kLockStaleAfterSec, kLockRetryMs, kModule,
+                                  "Hubcap quota");
 }
 
 } // namespace

@@ -166,7 +166,7 @@ void ProcessStatsUpdate(const BackupJob& job) {
 // process, right after Steam starts, to beat the client's login-reconcile
 // (which may discard local pending changes).
 void ProcessStartupScan() {
-    const std::string statsDir = g_state.steamInstallPath + "\\appcache\\stats";
+    const std::string statsDir = io::SteamStatsDir(g_state.steamInstallPath);
     const std::string pattern = statsDir + "\\UserGameStats_*_*.bin";
     WIN32_FIND_DATAA fd{};
     HANDLE find = FindFirstFileA(pattern.c_str(), &fd);

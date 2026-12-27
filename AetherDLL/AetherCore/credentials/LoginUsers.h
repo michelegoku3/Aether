@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 
+#include "core/SteamTypes.h"
 #include "utils/VdfText.h"
 
 namespace ac::steamid {
@@ -61,7 +62,7 @@ inline bool ParseSteamIdKey(std::string_view key, std::uint64_t& out) {
         return false;
     if (!ParseUnsigned(key, out))
         return false;
-    return out >= 76561197960265728ull;
+    return out >= ac::steam::kSteamId64IndividualBase;
 }
 
 } // namespace loginusers_detail

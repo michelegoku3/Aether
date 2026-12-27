@@ -16,6 +16,7 @@
 #include "core/Logger.h"
 #include "core/NetPacketAbi.h"
 #include "core/Workers.h"
+#include "credentials/CredentialStore.h"
 #include "diagnostics/StatusWriter.h"
 #include "hooks/wire/AchievementPrefetchPolicy.h"
 #include "hooks/wire/AchievementSchemaExport.h"
@@ -56,24 +57,19 @@ constexpr std::size_t kMaxOutbox = 16;
 State& S() { return g_state.achievements.ui; }
 
 std::uint32_t AccountIdFromSteamId(std::uint64_t steamId) {
-    constexpr std::uint64_t kIndividualBase = 76561197960265728ull;
-    if (steamId < kIndividualBase)
+    if (steamId < steam::kSteamId64IndividualBase)
         return 0;
-    const std::uint64_t id = steamId - kIndividualBase;
+    const std::uint64_t id = steamId - steam::kSteamId64IndividualBase;
     return id > 0xFFFFFFFFull ? 0 : static_cast<std::uint32_t>(id);
 }
 
-std::string StatsDir() {
-    return g_state.steamInstallPath.empty() ? std::string() : g_state.steamInstallPath + "\\appcache\\stats";
-}
+std::string StatsDir() { return backup::io::SteamStatsDir(g_state.steamInstallPath); }
 
 std::string UserBinPath(std::uint32_t accountId, std::uint32_t appId) {
-    return StatsDir() + "\\UserGameStats_" + std::to_string(accountId) + "_" + std::to_string(appId) + ".bin";
+    return backup::io::UserStatsBinPath(StatsDir(), accountId, appId);
 }
 
-std::string StatsSchemaPath(std::uint32_t appId) {
-    return StatsDir() + "\\UserGameStatsSchema_" + std::to_string(appId) + ".bin";
-}
+std::string StatsSchemaPath(std::uint32_t appId) { return backup::io::StatsSchemaBinPath(StatsDir(), appId); }
 
 // Size and write time of a stats file. The worker uses them to tell whether the
 // cached parse still matches the file Steam wrote.
@@ -637,13 +633,7 @@ void SavePrefetchMarkers(const prefetch::Markers& markers) {
 // A prefetch has no request to borrow the language from, so read the same
 // setting the client does; English is the safe fallback.
 std::string SteamLanguage() {
-    wchar_t buffer[64]{};
-    DWORD size = static_cast<DWORD>(sizeof(buffer));
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"Language", RRF_RT_REG_SZ, nullptr, buffer,
-                     &size) != ERROR_SUCCESS)
-        return "english";
-    const std::wstring text(buffer);
-    const std::string narrow = text.empty() ? std::string() : ac::strings::Narrow(text);
+    const std::string narrow = ac::credential::ReadSteamLanguage();
     return narrow.empty() ? "english" : narrow;
 }
 

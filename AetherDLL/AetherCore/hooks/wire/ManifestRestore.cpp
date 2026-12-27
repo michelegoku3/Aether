@@ -177,6 +177,37 @@ bool ParseNumericAppId(const std::string& stem, std::uint32_t& out) {
 // Lua and the manifest files referenced by it before the restore pass runs.
 // This is deliberately local-only: it never contacts a provider and never fabricates
 // a manifest that is not already present in Steam's depotcache.
+const std::regex& PinRegex() {
+    // Compiled once per process: std::regex construction is expensive and can
+    // throw regex_error on pathological patterns; ScanLuaPins guards usage.
+    // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+    static const std::regex kPinRegex(R"(setManifestid\s*\(\s*([0-9]+)\s*,\s*["']([0-9]+)["'])",
+                                      std::regex_constants::icase | std::regex_constants::optimize);
+    return kPinRegex;
+}
+
+std::vector<fs::path> CollectLuaRoots(const Settings& settings) {
+    std::vector<fs::path> luaRoots{winfile::ToPath(g_state.luaDir)};
+    for (const std::string& extra : settings.luaExtraPaths) {
+        luaRoots.emplace_back(winfile::ToPath(extra));
+    }
+    return luaRoots;
+}
+
+template <typename Fn> bool ScanLuaPins(const std::string& content, Fn&& onPin) {
+    try {
+        const std::regex& regex = PinRegex();
+        for (std::sregex_iterator match(content.begin(), content.end(), regex), end; match != end; ++match) {
+            if (!onPin((*match)[1].str(), (*match)[2].str()))
+                break;
+        }
+        return true;
+    } catch (const std::regex_error& e) {
+        AC_LOG_WARN(kModule, "Pin scan failed (%s); skipping manifest backup for this file.", e.what());
+        return false;
+    }
+}
+
 void BackupReferencedManifestsAtStartup() {
     const auto settings = Settings::Snapshot();
     const std::string deskData = backup::io::CachedDeskDataDir();
@@ -187,16 +218,7 @@ void BackupReferencedManifestsAtStartup() {
 
     const fs::path depotcache = winfile::ToPath(g_state.steamInstallPath) / "depotcache";
     const fs::path backupRoot = winfile::ToPath(deskData) / "backup";
-    // Compiled once per process: std::regex construction is expensive and can
-    // throw regex_error on pathological patterns; the scan below guards it.
-    // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
-    static const std::regex pinRegex(R"(setManifestid\s*\(\s*([0-9]+)\s*,\s*["']([0-9]+)["'])",
-                                     std::regex_constants::icase | std::regex_constants::optimize);
-
-    std::vector<fs::path> luaRoots{winfile::ToPath(g_state.luaDir)};
-    for (const std::string& extra : settings->luaExtraPaths) {
-        luaRoots.emplace_back(winfile::ToPath(extra));
-    }
+    const std::vector<fs::path> luaRoots = CollectLuaRoots(*settings);
 
     std::error_code ec;
     if (!fs::is_directory(depotcache, ec) || ec) {
@@ -252,10 +274,7 @@ void BackupReferencedManifestsAtStartup() {
             }
 
             std::set<std::string> filenames;
-            try {
-                for (std::sregex_iterator match(content.begin(), content.end(), pinRegex), end; match != end; ++match) {
-                    const std::string depot = (*match)[1].str();
-                    const std::string gid = (*match)[2].str();
+            if (!ScanLuaPins(content, [&](const std::string& depot, const std::string& gid) {
                     std::string key;
                     key.reserve(depot.size() + gid.size() + 10);
                     key += depot;
@@ -263,9 +282,8 @@ void BackupReferencedManifestsAtStartup() {
                     key += gid;
                     key += ".manifest";
                     filenames.insert(std::move(key));
-                }
-            } catch (const std::regex_error& e) {
-                AC_LOG_WARN(kModule, "Pin scan failed (%s); skipping manifest backup for this file.", e.what());
+                    return true;
+                })) {
                 continue;
             }
             referenced += filenames.size();
@@ -455,17 +473,7 @@ void BackupManifestAfterGeneration(std::uint32_t depotId, std::uint64_t gid) {
         const fs::path backupRoot = winfile::ToPath(deskData) / "backup";
         const std::string depotText = std::to_string(depotId);
         const std::string gidText = std::to_string(gid);
-        // Same regex as the startup backup: also catches commented pins
-        // (disabled setManifestid = game in update mode). Compiled once per
-        // process, like the startup path.
-        // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
-        static const std::regex pinRegex(R"(setManifestid\s*\(\s*([0-9]+)\s*,\s*["']([0-9]+)["'])",
-                                         std::regex_constants::icase | std::regex_constants::optimize);
-
-        std::vector<fs::path> luaRoots{winfile::ToPath(g_state.luaDir)};
-        for (const std::string& extra : settings->luaExtraPaths) {
-            luaRoots.emplace_back(winfile::ToPath(extra));
-        }
+        const std::vector<fs::path> luaRoots = CollectLuaRoots(*settings);
 
         std::size_t copied = 0;
         for (const fs::path& luaRoot : luaRoots) {
@@ -488,12 +496,13 @@ void BackupManifestAfterGeneration(std::uint32_t depotId, std::uint64_t gid) {
                     continue;
                 const std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
                 bool referenced = false;
-                for (std::sregex_iterator match(content.begin(), content.end(), pinRegex), end; match != end; ++match) {
-                    if ((*match)[1].str() == depotText && (*match)[2].str() == gidText) {
+                ScanLuaPins(content, [&](const std::string& depot, const std::string& matchedGid) {
+                    if (depot == depotText && matchedGid == gidText) {
                         referenced = true;
-                        break;
+                        return false;
                     }
-                }
+                    return true;
+                });
                 if (!referenced)
                     continue;
 

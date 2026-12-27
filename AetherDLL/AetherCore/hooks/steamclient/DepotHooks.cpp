@@ -17,6 +17,7 @@
 #include "core/Logger.h"
 #include "core/SteamTypes.h"
 #include "core/StructGuard.h"
+#include "credentials/CredentialStore.h"
 #include "credentials/HexCodec.h"
 #include "credentials/SteamId.h"
 #include "hooks/steamclient/DepotPlanPolicy.h"
@@ -369,13 +370,7 @@ std::string_view HostRealm() {
 bool HostAllowLowViolence() { return CommandLineContainsSwitch("-lowviolence"); }
 
 std::string HostSteamLanguage() {
-    wchar_t buffer[64]{};
-    DWORD size = static_cast<DWORD>(sizeof(buffer));
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"Language", RRF_RT_REG_SZ, nullptr, buffer,
-                     &size) != ERROR_SUCCESS) {
-        return {};
-    }
-    std::string out = ac::strings::Narrow(buffer);
+    std::string out = ac::credential::ReadSteamLanguage();
     for (char& c : out)
         c = policy::FoldAscii(c);
     return std::string(policy::TrimAsciiView(out));

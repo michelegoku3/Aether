@@ -8,10 +8,8 @@
 #include "core/AetherCoreState.h"
 #include "core/HookManager.h"
 #include "core/Logger.h"
-#include "hooks/aetheronline/PayloadAttest.h"
+#include "hooks/aetheronline/OnlinePayload.h"
 #include "hooks/aetheronline/PresenceSession.h"
-#include "utils/RemoteInject.h"
-#include "utils/WinFile.h"
 
 namespace ac::hooks {
 namespace {
@@ -31,60 +29,11 @@ CreateProcessAsUserW_t o_CreateProcessAsUserW = nullptr;
 // Injection helper — called after the child is created suspended.
 // ---------------------------------------------------------------------------
 void InjectIntoChild(HANDLE hProcess, DWORD pid) {
-    if (!winfile::Exists(g_state.payloadDllPath)) {
-        // Once per game session (logger dedup) instead of a module-local atomic.
-        AC_LOG_WARN_ONCE(kModule, "Payload DLL missing: %s", g_state.payloadDllPath.c_str());
-        return;
-    }
-
-    // PID dedup: reserve `pid` before RemoteLoadDll so PipeWatch cannot race
-    // and double-inject the same process. Release the reservation on any early
-    // exit or failure so PipeWatch fallback remains available.
-    {
-        std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
-        if (!g_state.onlinePayload.injectedPids.insert(pid).second)
-            return;
-    }
-    struct PidReservation {
-        DWORD pid;
-        bool committed = false;
-        ~PidReservation() {
-            if (!committed) {
-                std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
-                g_state.onlinePayload.injectedPids.erase(pid);
-            }
-        }
-    } reservation{pid};
-
-    // Same release requirement as MaybeInject: the payload is loaded into the
-    // child as code, so a stale or planted file must never be injected.
-    if (!payloadattest::PayloadVersionMatches(g_state.selfModule, g_state.payloadDllPath)) {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN_ONCE(kModule, "Payload version mismatch for pid=%u; refusing child injection.", pid);
-        return;
-    }
-
-    // x86 targets are skipped because the payload is x64-only for now.
-    if (inject::IsWow64Target(hProcess)) {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Skipping x86 target pid=%u (payload is x64 only).", pid);
-        return;
-    }
-
-    const std::wstring path = strings::Widen(g_state.payloadDllPath);
-    if (path.empty()) {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Payload path conversion failed pid=%u.", pid);
-        return;
-    }
-
-    if (inject::RemoteLoadDll(hProcess, path)) {
-        reservation.committed = true;
-        ++g_state.onlinePayload.injectSuccessCount;
+    if (onlinepayload::TryInjectProcess(hProcess, pid, kModule, /*releaseOnFailure=*/true)) {
         AC_LOG_INFO(kModule, "Pre-entry payload injected pid=%u.", pid);
     } else {
-        ++g_state.onlinePayload.injectFailureCount;
-        AC_LOG_WARN(kModule, "Pre-entry payload injection failed pid=%u; PipeWatch fallback remains available.", pid);
+        AC_LOG_WARN(kModule,
+                    "Pre-entry payload injection skipped or failed pid=%u; PipeWatch fallback remains available.", pid);
     }
 }
 
