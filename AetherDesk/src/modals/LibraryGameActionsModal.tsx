@@ -44,6 +44,11 @@ export interface LibraryActionGame {
   luaIssues?: LuaManifestIssue[];
 }
 
+const OFFLINE_REPAIR_META = {
+  'reset-update': { command: 'reset_game_update_state', label: 'reset update state' },
+  'clear-staging': { command: 'clear_game_download_staging', label: 'clear staging' },
+} as const satisfies Record<OfflineRepairAction, { command: string; label: string }>;
+
 interface LibraryGameActionsModalProps {
   game: LibraryActionGame;
   isProcessing: boolean;
@@ -124,25 +129,24 @@ export const LibraryGameActionsModal = ({
     showRemoveConfirm ||
     online.uco2InstallStatus !== null;
 
-  const refreshUpdateState = async () => {
-    const seq = ++updateStateSeqRef.current;
-    try {
-      // Served through the shared provider cache: the StrictMode double mount,
-      // the actions popup and the version editor all share one backend read.
-      const state = await queryGameState<boolean>(Number(game.appId), 'get_lua_game_update_state');
-      if (mountedRef.current && seq === updateStateSeqRef.current) {
-        setUpdatesEnabled(Boolean(state));
-      }
-    } catch {
-      if (mountedRef.current && seq === updateStateSeqRef.current) {
-        setUpdatesEnabled(false);
-      }
-    }
-  };
-
   useEffect(() => {
-    void refreshUpdateState();
-  }, [game.appId]);
+    const seq = ++updateStateSeqRef.current;
+    // Served through the shared provider cache: the StrictMode double mount,
+    // the actions popup and the version editor all share one backend read.
+    const loadUpdateState = async () => {
+      try {
+        const state = await queryGameState<boolean>(Number(game.appId), 'get_lua_game_update_state');
+        if (mountedRef.current && seq === updateStateSeqRef.current) {
+          setUpdatesEnabled(Boolean(state));
+        }
+      } catch {
+        if (mountedRef.current && seq === updateStateSeqRef.current) {
+          setUpdatesEnabled(false);
+        }
+      }
+    };
+    void loadUpdateState();
+  }, [game.appId, queryGameState]);
 
   useModalDismiss(onClose, disabled || childPopupOpen);
 
@@ -196,33 +200,24 @@ export const LibraryGameActionsModal = ({
   };
 
   const performOfflineRepair = async (action: OfflineRepairAction, allowSteamKill: boolean) => {
+    const meta = OFFLINE_REPAIR_META[action];
     setPendingOfflineRepair(null);
     setShowRepairModal(false);
     setIsBusy(true);
     try {
-      if (action === 'reset-update') {
-        const report = await invoke<GameUpdateStateRepairReport>('reset_game_update_state', {
-          appId: Number(game.appId),
-          allowSteamKill,
-        });
-        invalidateGameState(Number(game.appId));
-        onStatus(report.message, 'success');
-      } else {
-        const report = await invoke<GameDownloadStagingRepairReport>('clear_game_download_staging', {
-          appId: Number(game.appId),
-          allowSteamKill,
-        });
-        invalidateGameState(Number(game.appId));
-        onStatus(report.message, 'success');
-      }
+      const report = await invoke<GameUpdateStateRepairReport | GameDownloadStagingRepairReport>(meta.command, {
+        appId: Number(game.appId),
+        allowSteamKill,
+      });
+      invalidateGameState(Number(game.appId));
+      onStatus(report.message, 'success');
       onRefresh();
     } catch (err: unknown) {
       const msg = toErrorMessage(err);
       if (!allowSteamKill && msg.startsWith('STEAM_RUNNING:')) {
         setPendingOfflineRepair(action);
       } else {
-        const label = action === 'reset-update' ? 'reset update state' : 'clear staging';
-        onStatus(`Failed to ${label}: ${msg}`, 'error');
+        onStatus(`Failed to ${meta.label}: ${msg}`, 'error');
       }
     } finally {
       setIsBusy(false);

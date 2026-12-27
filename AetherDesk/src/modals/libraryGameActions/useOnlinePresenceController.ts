@@ -9,6 +9,26 @@ import { toErrorMessage } from '../../util/errors';
 import { checkGameRunning } from '../../util/gameGuard';
 import { toast } from '../../ui/toastStore';
 
+interface OnlinePresenceSnapshot {
+  aetherOnline: boolean;
+  uco2Online: boolean;
+  ofmePresent: boolean;
+  uco2FilesPresent: boolean;
+  showOnline: boolean;
+  aetherExcluded: boolean;
+  presenceDefaultShowOnline: boolean;
+}
+
+const INITIAL_PRESENCE: OnlinePresenceSnapshot = {
+  aetherOnline: false,
+  uco2Online: false,
+  ofmePresent: false,
+  uco2FilesPresent: false,
+  showOnline: false,
+  aetherExcluded: false,
+  presenceDefaultShowOnline: true,
+};
+
 interface UseOnlinePresenceControllerParams {
   appId: string;
   gameName: string;
@@ -27,13 +47,7 @@ export function useOnlinePresenceController({
   const [showOnlineChoice, setShowOnlineChoice] = useState(false);
   const [showOnlinePanel, setShowOnlinePanel] = useState(false);
   const [onlineBusy, setOnlineBusy] = useState(false);
-  const [aetherOnline, setAetherOnline] = useState(false);
-  const [uco2Online, setUco2Online] = useState(false);
-  const [ofmePresent, setOfmePresent] = useState(false);
-  const [uco2FilesPresent, setUco2FilesPresent] = useState(false);
-  const [showOnline, setShowOnline] = useState(false);
-  const [aetherExcluded, setAetherExcluded] = useState(false);
-  const [presenceDefaultShowOnline, setPresenceDefaultShowOnline] = useState(true);
+  const [presence, setPresence] = useState<OnlinePresenceSnapshot>(INITIAL_PRESENCE);
   // OFME "Clean" (removes the online-fix.me files AND the UCOnline2 files).
   const [cleanConfirm, setCleanConfirm] = useState<string | null>(null);
   const [cleanWarning, setCleanWarning] = useState<string | null>(null);
@@ -67,21 +81,16 @@ export function useOnlinePresenceController({
       if (!mountedRef.current || seq !== onlineStateSeqRef.current) {
         return;
       }
-      const aetherOn = Boolean(aetherOnRaw);
-      const ofme = Boolean(foreign?.ofme);
       const uco2Files = Boolean(foreign?.uco2);
-      const uco2On = uco2Status?.state === 'enabled' || uco2Files;
-      const defaultOn = defaultShowOnline !== false;
-      const showOn = Boolean(showOnRaw);
-      const excludedOn = Boolean(excludedOnRaw);
-
-      setAetherOnline(aetherOn);
-      setUco2Online(uco2On);
-      setOfmePresent(ofme);
-      setUco2FilesPresent(uco2Files);
-      setShowOnline(showOn);
-      setAetherExcluded(excludedOn);
-      setPresenceDefaultShowOnline(defaultOn);
+      setPresence({
+        aetherOnline: Boolean(aetherOnRaw),
+        uco2Online: uco2Status?.state === 'enabled' || uco2Files,
+        ofmePresent: Boolean(foreign?.ofme),
+        uco2FilesPresent: uco2Files,
+        showOnline: Boolean(showOnRaw),
+        aetherExcluded: Boolean(excludedOnRaw),
+        presenceDefaultShowOnline: defaultShowOnline !== false,
+      });
     } catch {
       // Keep the previous state on failure.
     }
@@ -110,11 +119,11 @@ export function useOnlinePresenceController({
   };
 
   const currentPresenceMode: AppPresenceMode = resolveEffectivePresenceMode(
-    aetherOnline,
-    showOnline,
-    aetherExcluded,
-    presenceDefaultShowOnline,
-    ofmePresent || uco2Online || uco2FilesPresent
+    presence.aetherOnline,
+    presence.showOnline,
+    presence.aetherExcluded,
+    presence.presenceDefaultShowOnline,
+    presence.ofmePresent || presence.uco2Online || presence.uco2FilesPresent
   );
 
   const handleSelectPresenceMode = async (next: AppPresenceMode) => {
@@ -166,7 +175,7 @@ export function useOnlinePresenceController({
     // When UCO2 is not yet active on this game, enforce tool install/update
     // before mutating presence mode or opening the panel. Games that already
     // have UCO2 active can still open the panel so Disable works offline.
-    if (!uco2Online && !uco2FilesPresent) {
+    if (!presence.uco2Online && !presence.uco2FilesPresent) {
       try {
         const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
           toolId: 'uco2',
@@ -222,9 +231,9 @@ export function useOnlinePresenceController({
     setShowOnlineChoice,
     showOnlinePanel,
     onlineBusy,
-    uco2Online,
-    ofmePresent,
-    uco2FilesPresent,
+    uco2Online: presence.uco2Online,
+    ofmePresent: presence.ofmePresent,
+    uco2FilesPresent: presence.uco2FilesPresent,
     cleanConfirm,
     setCleanConfirm,
     cleanWarning,
