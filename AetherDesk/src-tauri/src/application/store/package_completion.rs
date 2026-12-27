@@ -354,12 +354,13 @@ pub(super) async fn complete_third_party_package_with_hubcap_key(
     Ok(())
 }
 
-pub(super) async fn complete_hubcap_package(
+async fn complete_pinned_package(
     app_id: u32,
     steam_path: &str,
     package: &mut ManifestPackage,
     api_key: &str,
     cancel: &CancelToken,
+    missing_error: &str,
 ) -> Result<(), String> {
     let bundled = bundled_manifest_names(&package.manifest_files);
     let pins: Vec<DepotManifestPin> = enabled_pins_from_content(&package.lua_content)
@@ -382,10 +383,28 @@ pub(super) async fn complete_hubcap_package(
     )
     .await?;
     if !resolution.is_complete() {
-        return Err("This package needs manifest files that are not stored locally. Configure a valid Hubcap API key; the obsolete request-code path is not used.".to_string());
+        return Err(missing_error.to_string());
     }
     package.manifest_files.extend(resolution.generated);
     Ok(())
+}
+
+pub(super) async fn complete_hubcap_package(
+    app_id: u32,
+    steam_path: &str,
+    package: &mut ManifestPackage,
+    api_key: &str,
+    cancel: &CancelToken,
+) -> Result<(), String> {
+    complete_pinned_package(
+        app_id,
+        steam_path,
+        package,
+        api_key,
+        cancel,
+        "This package needs manifest files that are not stored locally. Configure a valid Hubcap API key; the obsolete request-code path is not used.",
+    )
+    .await
 }
 
 pub(super) async fn complete_specific_package(
@@ -395,31 +414,15 @@ pub(super) async fn complete_specific_package(
     api_key: &str,
     cancel: &CancelToken,
 ) -> Result<(), String> {
-    let bundled = bundled_manifest_names(&package.manifest_files);
-    let pins: Vec<DepotManifestPin> = enabled_pins_from_content(&package.lua_content)
-        .into_iter()
-        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin).to_ascii_lowercase()))
-        .collect();
-    let generation = if api_key.trim().is_empty() {
-        resolver::Generation::PublicMirrorOnly
-    } else {
-        resolver::Generation::PreValidatedKey(api_key.to_string())
-    };
-    let resolution = resolver::resolve_cancellable(
-        resolver::ManifestRequest {
-            steam_path: steam_path.to_string(),
-            app_id,
-            pins,
-            generation,
-        },
-        Some(cancel),
+    complete_pinned_package(
+        app_id,
+        steam_path,
+        package,
+        api_key,
+        cancel,
+        "This specific version includes manifests not present locally. Configure a valid Hubcap API key; the obsolete request-code path is not used.",
     )
-    .await?;
-    if !resolution.is_complete() {
-        return Err("This specific version includes manifests not present locally. Configure a valid Hubcap API key; the obsolete request-code path is not used.".to_string());
-    }
-    package.manifest_files.extend(resolution.generated);
-    Ok(())
+    .await
 }
 
 pub(super) fn enabled_pins_from_content(lua_content: &str) -> Vec<DepotManifestPin> {

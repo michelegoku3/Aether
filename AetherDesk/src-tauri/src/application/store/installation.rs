@@ -29,35 +29,38 @@ impl Default for SpecificInstallPolicy {
     }
 }
 
-pub(super) async fn install_standard_package(
-    app: &tauri::AppHandle,
+#[allow(clippy::too_many_arguments)]
+async fn commit_package_atomically(
+    app: Option<&tauri::AppHandle>,
     app_id: u32,
     steam_path: &str,
-    package: ManifestPackage,
-    source: &str,
+    package: &ManifestPackage,
+    updates_on: bool,
+    operation_name: &'static str,
+    clear_residual_download: bool,
     job: &mut AcquisitionJob,
-) -> Result<String, String> {
+) -> Result<(crate::core::game_mutations::MutationGuard, String), String> {
     job.transition(
         AcquisitionPhase::PreparingCommit,
         "Preparing atomic Steam commit...",
     )?;
-    let updates_on = load_settings(app).download_games_with_updates_on;
     let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
     // Prepare the mutation plan after network acquisition completes so long
     // downloads never race against background monitors or Steam ACF writes.
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(steam_path),
-        app_id,
-        "install_standard_package",
-    )?;
+    let plan = MutationPlan::prepare(std::path::Path::new(steam_path), app_id, operation_name)?;
 
     job.transition(
         AcquisitionPhase::Committing,
         "Installing manifests and Lua...",
     )?;
-    let mutation = plan.commit_for(app).await?;
+    let mutation = match app {
+        Some(handle) => plan.commit_for(handle).await?,
+        None => plan.commit().await?,
+    };
     let steam = SteamCompat::new(steam_path);
-    steam.clear_residual_download_state(app_id);
+    if clear_residual_download {
+        steam.clear_residual_download_state(app_id);
+    }
     // Contract §3 (manifest first, Lua last): publish any locally backed-up
     // manifests into depotcache and verify completeness BEFORE committing the
     // Lua hot-reload trigger.
@@ -71,6 +74,29 @@ pub(super) async fn install_standard_package(
     // Single atomic publish: update policy was already applied in memory so
     // AetherDLL observes one clean Lua write instead of a double hot-reload.
     steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+    Ok((mutation, published_lua))
+}
+
+pub(super) async fn install_standard_package(
+    app: &tauri::AppHandle,
+    app_id: u32,
+    steam_path: &str,
+    package: ManifestPackage,
+    source: &str,
+    job: &mut AcquisitionJob,
+) -> Result<String, String> {
+    let updates_on = load_settings(app).download_games_with_updates_on;
+    let (mutation, published_lua) = commit_package_atomically(
+        Some(app),
+        app_id,
+        steam_path,
+        &package,
+        updates_on,
+        "install_standard_package",
+        true,
+        job,
+    )
+    .await?;
 
     job.transition(
         AcquisitionPhase::PostCommit,
@@ -124,32 +150,17 @@ pub(super) async fn install_standard_package_headless(
     source: &str,
     job: &mut AcquisitionJob,
 ) -> Result<String, String> {
-    job.transition(
-        AcquisitionPhase::PreparingCommit,
-        "Preparing atomic Steam commit...",
-    )?;
-    let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(steam_path),
-        app_id,
-        "install_standard_package_headless",
-    )?;
-
-    job.transition(
-        AcquisitionPhase::Committing,
-        "Installing manifests and Lua...",
-    )?;
-    let mutation = plan.commit().await?;
-    let steam = SteamCompat::new(steam_path);
-    steam.clear_residual_download_state(app_id);
-    restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
-    verify_package_completeness_before_commit(
+    let (mutation, published_lua) = commit_package_atomically(
+        None,
         app_id,
         steam_path,
-        &package.lua_content,
-        &package.manifest_files,
-    )?;
-    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+        &package,
+        updates_on,
+        "install_standard_package_headless",
+        true,
+        job,
+    )
+    .await?;
 
     job.transition(
         AcquisitionPhase::PostCommit,
@@ -187,37 +198,18 @@ pub(super) async fn install_specific_package(
         ));
     }
 
-    job.transition(
-        AcquisitionPhase::PreparingCommit,
-        "Preparing atomic Steam commit...",
-    )?;
     let updates_on = load_settings(app).download_games_with_updates_on;
-    let published_lua = prepare_published_lua(&package.lua_content, updates_on)?;
-    let plan = MutationPlan::prepare(
-        std::path::Path::new(steam_path),
-        app_id,
-        "install_specific_package",
-    )?;
-
-    job.transition(
-        AcquisitionPhase::Committing,
-        "Installing manifests and Lua...",
-    )?;
-    let _mutation = plan.commit_for(app).await?;
-    let steam = SteamCompat::new(steam_path);
-    if policy.clear_residual_download {
-        steam.clear_residual_download_state(app_id);
-    }
-    // Contract §3 (manifest first, Lua last): restore backup manifests and
-    // verify completeness BEFORE committing the Lua trigger.
-    restore_local_manifests(app_id, steam_path, &package.lua_content).await?;
-    verify_package_completeness_before_commit(
+    let (_mutation, published_lua) = commit_package_atomically(
+        Some(app),
         app_id,
         steam_path,
-        &package.lua_content,
-        &package.manifest_files,
-    )?;
-    steam.install_lua_and_manifest_files(app_id, &published_lua, &package.manifest_files)?;
+        &package,
+        updates_on,
+        "install_specific_package",
+        policy.clear_residual_download,
+        job,
+    )
+    .await?;
 
     job.transition(
         AcquisitionPhase::PostCommit,

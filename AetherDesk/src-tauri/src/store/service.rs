@@ -162,6 +162,65 @@ impl StoreService {
     /// limit almost immediately. Rows therefore carry no availability badge;
     /// the search flow remains the single place where Hubcap contributes the
     /// `has_manifest` flag.
+    async fn fetch_steam_catalog(
+        &self,
+        query: &str,
+        variants: Vec<String>,
+        country_code: &str,
+    ) -> Result<Vec<crate::steam::store::SteamStoreItem>, String> {
+        let mut merged: Vec<crate::steam::store::SteamStoreItem> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut answered = false;
+        let mut first_error: Option<String> = None;
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, q) in variants.into_iter().enumerate() {
+            let s = self.steam_store.clone();
+            let country = country_code.to_string();
+            set.spawn(async move { (idx, s.search_catalog_for_country(&q, &country).await) });
+        }
+        let mut ordered: Vec<Option<Result<Vec<crate::steam::store::SteamStoreItem>, String>>> =
+            vec![None; set.len()];
+        while let Some(res) = set.join_next().await {
+            if let Ok((idx, batch)) = res {
+                ordered[idx] = Some(batch);
+            }
+        }
+        for res in ordered.into_iter().flatten() {
+            match res {
+                Ok(items) => {
+                    // Any Ok, even an empty one, proves Steam answered; an
+                    // empty merged list then means "no matches".
+                    answered = true;
+                    for it in items {
+                        if seen.insert(it.id) {
+                            merged.push(it);
+                        }
+                    }
+                }
+                Err(e) => {
+                    crate::desk_log_warn!(
+                        "store",
+                        "Steam catalog chunk failed for '{}': {}",
+                        query,
+                        e
+                    );
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        if answered {
+            Ok(merged)
+        } else if let Some(error) = first_error {
+            Err(error)
+        } else {
+            // No variant was attempted, so nothing failed: this is an empty
+            // answer, not a transport error.
+            Ok(merged)
+        }
+    }
+
     pub async fn trending_store(
         &self,
         store_front_filter: &str,
@@ -187,29 +246,9 @@ impl StoreService {
             if !seen_ids.insert(item.id) {
                 continue;
             }
-            unified_list.push(UnifiedStoreGame {
-                id: item.id,
-                name: item.name.clone(),
-                app_id: item.id.to_string(),
-                // Steam-only store front: availability is unknown here by design
-                // (see the method doc — Hubcap status fan-out caused rate limits).
-                has_manifest: false,
-                has_denuvo: false,
-                has_nsfw: false,
-                has_delisted: false,
-                image_url: item.image_url.clone(),
-                hero_image_url: String::new(),
-                store_kind: item.item_type.clone().unwrap_or_default(),
-                release_date_unix: None,
-                original_release_date_unix: None,
-                store_url_path: None,
-                price: price_from_store_item(&item),
-                metascore: metascore_from_store_item(&item),
-                controller_support: item.controller_support.clone(),
-                platforms: platforms_from_store_item(&item),
-                store_categories: None,
-                content_descriptor_ids: Vec::new(),
-            });
+            // Steam-only store front: availability is unknown here by design
+            // (see the method doc — Hubcap status fan-out caused rate limits).
+            unified_list.push(unified_game_from_steam_item(&item, false));
         }
 
         let meta_map = if !unified_list.is_empty() {
@@ -219,59 +258,16 @@ impl StoreService {
             HashMap::new()
         };
 
-        for game in unified_list.iter_mut() {
-            let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
-            game.has_nsfw = store_items::is_nsfw(&meta, &game.name);
-            game.has_delisted = meta.is_delisted;
-            if !meta.kind.is_empty() {
-                game.store_kind = meta.kind.clone();
-            }
-            game.release_date_unix = meta.release_date_unix.or(game.release_date_unix);
-            game.original_release_date_unix = meta
-                .original_release_date_unix
-                .or(game.original_release_date_unix);
-            game.store_url_path = meta
-                .store_url_path
-                .clone()
-                .or_else(|| game.store_url_path.clone());
-            if let Some(url) = meta
-                .library_capsule_url
-                .as_ref()
-                .filter(|url| !url.trim().is_empty())
-            {
-                game.image_url = url.clone();
-            }
-            if let Some(url) = meta
-                .hero_image_url
-                .as_ref()
-                .filter(|url| !url.trim().is_empty())
-            {
-                game.hero_image_url = url.clone();
-            }
-            game.platforms = Some(platforms_from_store_meta(&meta));
-            game.store_categories = Some(categories_from_store_meta(&meta));
-            game.content_descriptor_ids = meta.content_descriptor_ids.clone();
-            if game.price.is_none() {
-                game.price = price_from_store_meta(&meta);
-            }
-        }
-
-        unified_list.retain(|game| {
-            let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
-            if is_hardware_app(game.id, &meta.kind) {
-                return false;
-            }
-            if !show_store_dlcs && store_items::is_dlc_like(&meta) {
-                return false;
-            }
-            if !show_store_nsfw && store_items::is_nsfw(&meta, &game.name) {
-                return false;
-            }
-            if !show_store_delisted && meta.is_delisted {
-                return false;
-            }
-            true
-        });
+        apply_store_meta(&mut unified_list, &meta_map);
+        filter_store_games(
+            &mut unified_list,
+            &meta_map,
+            StoreFilterOptions {
+                show_dlcs: show_store_dlcs,
+                show_nsfw: show_store_nsfw,
+                show_delisted: show_store_delisted,
+            },
+        );
 
         Ok(unified_list)
     }
@@ -299,95 +295,8 @@ impl StoreService {
         }
 
         // 1. Fetch from Steam and Hubcap in parallel.
-        // Steam: try both raw and sanitized query (punctuation-insensitive) in parallel,
-        // mirroring Hubcap's sanitized fallback. Storesearch handles `!!` today, but
-        // sanitization guarantees coverage if Steam's matcher ever treats symbols literally
-        // or if Hubcap's name copy differs in punctuation.
-        let steam_queries: Vec<String> = {
-            let mut v: Vec<String> = Vec::new();
-            let mut seen = HashSet::new();
-            let push = |list: &mut Vec<String>, seen: &mut HashSet<String>, value: String| {
-                let key = value.trim().to_lowercase();
-                if key.is_empty() || !seen.insert(key) {
-                    return;
-                }
-                list.push(value);
-            };
-            for variant in aliases::primary_variants(query) {
-                push(&mut v, &mut seen, variant.clone());
-                if let Some(san) = normalize::sanitize_query_for_hubcap(&variant) {
-                    push(&mut v, &mut seen, san);
-                }
-                for script_part in normalize::split_mixed_script_queries(&variant) {
-                    push(&mut v, &mut seen, script_part);
-                }
-            }
-            let max_variants = if normalize::split_mixed_script_queries(query).is_empty() {
-                3
-            } else {
-                4
-            };
-            if v.len() > max_variants {
-                v.truncate(max_variants);
-            }
-            v
-        };
-        let steam_store_clone = self.steam_store.clone();
-        let steam_queries_for_fut = steam_queries.clone();
-        let steam_future = async move {
-            let mut merged: Vec<crate::steam::store::SteamStoreItem> = Vec::new();
-            let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-            let mut answered = false;
-            let mut first_error: Option<String> = None;
-            let mut set = tokio::task::JoinSet::new();
-            for (idx, q) in steam_queries_for_fut.into_iter().enumerate() {
-                let s = steam_store_clone.clone();
-                let country = steam_country_code.to_string();
-                set.spawn(async move { (idx, s.search_catalog_for_country(&q, &country).await) });
-            }
-            let mut ordered: Vec<Option<Result<Vec<crate::steam::store::SteamStoreItem>, String>>> =
-                vec![None; set.len()];
-            while let Some(res) = set.join_next().await {
-                if let Ok((idx, batch)) = res {
-                    ordered[idx] = Some(batch);
-                }
-            }
-            for res in ordered.into_iter().flatten() {
-                match res {
-                    Ok(items) => {
-                        // Any Ok, even an empty one, proves Steam answered; an
-                        // empty merged list then means "no matches".
-                        answered = true;
-                        for it in items {
-                            if seen.insert(it.id) {
-                                merged.push(it);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        crate::desk_log_warn!(
-                            "store",
-                            "Steam catalog chunk failed for '{}': {}",
-                            query,
-                            e
-                        );
-                        if first_error.is_none() {
-                            first_error = Some(e);
-                        }
-                    }
-                }
-            }
-            if answered {
-                Ok(merged)
-            } else if let Some(error) = first_error {
-                Err(error)
-            } else {
-                // No variant was attempted, so nothing failed: this is an empty
-                // answer, not a transport error.
-                Ok(merged)
-            }
-        };
-
+        let steam_queries = build_steam_query_variants(query);
+        let steam_future = self.fetch_steam_catalog(query, steam_queries, steam_country_code);
         let hubcap_future = self.collect_hubcap_hits(query, hubcap_client.as_ref());
 
         let (steam_res, (hubcap_res, hubcap_answered)) = tokio::join!(steam_future, hubcap_future);
@@ -422,19 +331,10 @@ impl StoreService {
         }
 
         // 2. Create a fast O(1) lookup set of available app IDs on Hubcap.
-        // Exact-match fallback: if the textual Hubcap search missed a game that
-        // Steam returned with an exact normalized name hit, verify it directly
-        // via `has_manifest(app_id)`. This covers any future Hubcap substring
-        // edge-cases (punctuation, 400 soft-fail, etc) with at most one extra
-        // cheap HEAD-like request for the exact candidate — still fail-open.
+        // Exact-match fallback probes run concurrently with the GetItems batch below.
         let available_ids: HashSet<u32> = hubcap_res.iter().map(|g| g.app_id).collect();
-        // Only probe when a Hubcap client exists and we have at least one exact
-        // Steam hit that isn't already marked available. The probes themselves
-        // run later, concurrently with the GetItems metadata batch (step 4b):
-        // they only flip `has_manifest`, so nothing below has to wait for them.
         let mut exact_missing: Vec<u32> = Vec::new();
         if hubcap_client.is_some() {
-            // Collect exact-score candidates (score 0) that lack a manifest flag.
             for item in &steam_items {
                 if available_ids.contains(&item.id) {
                     continue;
@@ -447,100 +347,25 @@ impl StoreService {
                 }
             }
         }
-        let exact_probe_future = async {
-            let mut verified: Vec<u32> = Vec::new();
-            let Some(client) = hubcap_client.as_ref() else {
-                return verified;
-            };
-            if exact_missing.is_empty() {
-                return verified;
-            }
-            // All probes run in parallel, each with its own short timeout, so a
-            // slow Hubcap cannot add each probe's full timeout to the search.
-            let mut probes = tokio::task::JoinSet::new();
-            for app_id in exact_missing.iter().copied() {
-                let client = client.clone();
-                probes.spawn(async move {
-                    let probe = tokio::time::timeout(
-                        Duration::from_millis(EXACT_PROBE_TIMEOUT_MS),
-                        client.has_manifest(app_id),
-                    )
-                    .await;
-                    (app_id, probe)
-                });
-            }
-            while let Some(joined) = probes.join_next().await {
-                let Ok((app_id, probe)) = joined else {
-                    continue;
-                };
-                match probe {
-                    Ok(true) => {
-                        crate::desk_log_info!(
-                            "store",
-                            "Hubcap exact fallback verified manifest for {}",
-                            app_id
-                        );
-                        verified.push(app_id);
-                    }
-                    Ok(false) => {
-                        crate::desk_log_debug!(
-                            "store",
-                            "Hubcap exact fallback: no manifest for {}",
-                            app_id
-                        );
-                    }
-                    Err(_) => {
-                        crate::desk_log_warn!(
-                            "store",
-                            "Hubcap exact fallback timeout for {}",
-                            app_id
-                        );
-                    }
-                }
-            }
-            verified
-        };
+        let exact_probe_future =
+            probe_exact_manifest_matches(hubcap_client.as_ref(), exact_missing);
 
         let mut unified_list = Vec::new();
         let mut added_ids = HashSet::new();
 
         // 3. Populate unified list with Steam search results and overlay manifest availability.
-        // DRM/Denuvo enrichment is intentionally NOT done here: it is slower Steam appdetails
-        // metadata and is fetched by the frontend after first results are already rendered.
+        // DRM/Denuvo enrichment is fetched asynchronously by the frontend after initial render.
         for item in steam_items {
             let has_manifest = available_ids.contains(&item.id);
-            unified_list.push(UnifiedStoreGame {
-                id: item.id,
-                name: item.name.clone(),
-                app_id: item.id.to_string(),
-                has_manifest,
-                has_denuvo: false,
-                has_nsfw: false,
-                has_delisted: false,
-                image_url: item.image_url.clone(),
-                hero_image_url: String::new(),
-                store_kind: item.item_type.clone().unwrap_or_default(),
-                release_date_unix: None,
-                original_release_date_unix: None,
-                store_url_path: None,
-                price: price_from_store_item(&item),
-                metascore: metascore_from_store_item(&item),
-                controller_support: item.controller_support.clone(),
-                platforms: platforms_from_store_item(&item),
-                store_categories: None,
-                content_descriptor_ids: Vec::new(),
-            });
+            unified_list.push(unified_game_from_steam_item(&item, has_manifest));
             added_ids.insert(item.id);
         }
 
         // 4. Fallback: Hubcap matches that are NOT in Steam results are appended
-        // (they were never in a Steam catalog checkout, so they arrive untyped).
-        // They are collected separately first so the DLC filter below can see the
-        // *merged* list in one pass.
-        let mut hubcap_extras = Vec::new();
+        // so the DLC filter below can see the merged list in one pass.
         for hg in hubcap_res {
-            if !added_ids.contains(&hg.app_id) {
-                hubcap_extras.push(UnifiedStoreGame {
+            if added_ids.insert(hg.app_id) {
+                unified_list.push(UnifiedStoreGame {
                     id: hg.app_id,
                     name: hg.name,
                     app_id: hg.app_id.to_string(),
@@ -561,19 +386,11 @@ impl StoreService {
                     store_categories: None,
                     content_descriptor_ids: Vec::new(),
                 });
-                added_ids.insert(hg.app_id);
             }
         }
-        let steam_result_ids = added_ids.clone();
-        unified_list.extend(hubcap_extras);
+        let steam_result_ids = added_ids;
 
         // 4a. Cheap pre-filter + cap BEFORE the metadata batch.
-        // A generic query ("call of duty") can drag in hundreds of Hubcap tail
-        // rows; paying a GetItems chunk for each was the search slowdown. The
-        // relevance scorer already decides what step 5 will keep, so rows it
-        // would discard as garbage are dropped now, and the rest is capped to
-        // what the UI can reasonably paginate through (keeps GetItems at one
-        // batch chunk in the common case). Numeric (AppID) queries skip this.
         let is_numeric = query.trim().parse::<u32>().is_ok();
         let score_variants = aliases::expanded_queries(query);
         let best_score = |name: &str| -> usize {
@@ -599,9 +416,6 @@ impl StoreService {
         }
 
         // 4b. Structural classification + filtering over the WHOLE merged list.
-        // One batched GetItems call (~50 ids per call, process-cached) provides
-        // the classifiers (DLC/NSFW/delisted) AND the release dates for ordering
-        // in one shot. "Unknown" metadata always keeps the row.
         let meta_future = async {
             if unified_list.is_empty() {
                 return HashMap::new();
@@ -618,124 +432,268 @@ impl StoreService {
             }
         }
         if !unified_list.is_empty() {
-            // Tag every row first: the NSFW/delisted flags feed the UI's
-            // marker borders, so rows that survive the filters must carry
-            // them; hidden rows are tagged too (harmless) because tagging and
-            // filtering share the same metadata pass.
-            for game in unified_list.iter_mut() {
-                let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
-                game.has_nsfw = store_items::is_nsfw(&meta, &game.name);
-                game.has_delisted = meta.is_delisted;
-                if !meta.kind.is_empty() {
-                    game.store_kind = meta.kind.clone();
-                }
-                game.release_date_unix = meta.release_date_unix.or(game.release_date_unix);
-                game.original_release_date_unix = meta
-                    .original_release_date_unix
-                    .or(game.original_release_date_unix);
-                game.store_url_path = meta
-                    .store_url_path
-                    .clone()
-                    .or_else(|| game.store_url_path.clone());
-                if let Some(url) = meta
-                    .library_capsule_url
-                    .as_ref()
-                    .filter(|url| !url.trim().is_empty())
-                {
-                    game.image_url = url.clone();
-                }
-                if let Some(url) = meta
-                    .hero_image_url
-                    .as_ref()
-                    .filter(|url| !url.trim().is_empty())
-                {
-                    game.hero_image_url = url.clone();
-                }
-                game.platforms = Some(platforms_from_store_meta(&meta));
-                game.store_categories = Some(categories_from_store_meta(&meta));
-                game.content_descriptor_ids = meta.content_descriptor_ids.clone();
-                if game.price.is_none() {
-                    game.price = price_from_store_meta(&meta);
-                }
-            }
-
-            let mut dlc_filtered = 0usize;
-            let mut nsfw_filtered = 0usize;
-            let mut delisted_filtered = 0usize;
-            let mut hardware_filtered = 0usize;
-            unified_list.retain(|game| {
-                let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
-                if is_hardware_app(game.id, &meta.kind) {
-                    hardware_filtered += 1;
-                    return false;
-                }
-                if !show_store_dlcs && store_items::is_dlc_like(&meta) {
-                    dlc_filtered += 1;
-                    return false;
-                }
-                if !show_store_nsfw && store_items::is_nsfw(&meta, &game.name) {
-                    nsfw_filtered += 1;
-                    return false;
-                }
-                if !show_store_delisted && meta.is_delisted {
-                    delisted_filtered += 1;
-                    return false;
-                }
-                true
-            });
-            if dlc_filtered + nsfw_filtered + delisted_filtered + hardware_filtered > 0 {
+            apply_store_meta(&mut unified_list, &meta_map);
+            let counts = filter_store_games(
+                &mut unified_list,
+                &meta_map,
+                StoreFilterOptions {
+                    show_dlcs: show_store_dlcs,
+                    show_nsfw: show_store_nsfw,
+                    show_delisted: show_store_delisted,
+                },
+            );
+            if counts.total() > 0 {
                 crate::desk_log_debug!(
                     "store",
                     "Filters for '{}': dropped {} DLC + {} NSFW + {} delisted + {} hardware row(s)",
                     query,
-                    dlc_filtered,
-                    nsfw_filtered,
-                    delisted_filtered,
-                    hardware_filtered
+                    counts.dlc,
+                    counts.nsfw,
+                    counts.delisted,
+                    counts.hardware
                 );
             }
         }
 
-        // 5. Clustered ordering: relevance TIER first, release date within
-        // the tier. The scorer's numeric ranges define natural clusters —
-        // exact (0), prefix (<100), substring (<1000), fuzzy (<10000) — and
-        // sorting newest-first *inside* each tier keeps franchise members in
-        // a contiguous, date-ordered block: "nba 2k" yields
-        // [NBA 2K27, NBA 2K26, NBA 2K25, …] instead of being interleaved with
-        // unrelated recent games. Step 4a already dropped score-10000 rows.
+        // 5. Clustered ordering: relevance tier first, release date within the tier.
         if !is_numeric {
-            let mut scored_items: Vec<(usize, UnifiedStoreGame)> = unified_list
-                .into_iter()
-                .map(|item| (best_score(&item.name), item))
-                .collect();
-
-            let tier_of = |score: usize| -> usize {
-                match score {
-                    0 => 0,
-                    1..=99 => 1,
-                    100..=999 => 2,
-                    _ => 3,
-                }
-            };
-            let release_of = |id: u32| -> i64 {
-                meta_map
-                    .get(&id)
-                    .and_then(|meta| meta.release_date_unix)
-                    .unwrap_or(0)
-            };
-            scored_items.sort_by(|a, b| {
-                tier_of(a.0)
-                    .cmp(&tier_of(b.0))
-                    .then_with(|| release_of(b.1.id).cmp(&release_of(a.1.id)))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-
-            Ok(scored_items.into_iter().map(|(_, item)| item).collect())
+            Ok(sort_by_relevance_tier(unified_list, &meta_map, best_score))
         } else {
-            // If it is an App ID, exact or substring matches on digits are kept, no string sorting needed
             Ok(unified_list)
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StoreFilterOptions {
+    show_dlcs: bool,
+    show_nsfw: bool,
+    show_delisted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FilterCounts {
+    dlc: usize,
+    nsfw: usize,
+    delisted: usize,
+    hardware: usize,
+}
+
+impl FilterCounts {
+    fn total(self) -> usize {
+        self.dlc + self.nsfw + self.delisted + self.hardware
+    }
+}
+
+fn build_steam_query_variants(query: &str) -> Vec<String> {
+    let mut variants: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let push = |list: &mut Vec<String>, seen: &mut HashSet<String>, value: String| {
+        let key = value.trim().to_lowercase();
+        if key.is_empty() || !seen.insert(key) {
+            return;
+        }
+        list.push(value);
+    };
+    for variant in aliases::primary_variants(query) {
+        push(&mut variants, &mut seen, variant.clone());
+        if let Some(san) = normalize::sanitize_query_for_hubcap(&variant) {
+            push(&mut variants, &mut seen, san);
+        }
+        for script_part in normalize::split_mixed_script_queries(&variant) {
+            push(&mut variants, &mut seen, script_part);
+        }
+    }
+    let max_variants = if normalize::split_mixed_script_queries(query).is_empty() {
+        3
+    } else {
+        4
+    };
+    if variants.len() > max_variants {
+        variants.truncate(max_variants);
+    }
+    variants
+}
+
+async fn probe_exact_manifest_matches(
+    client: Option<&HubcapClient>,
+    candidates: Vec<u32>,
+) -> Vec<u32> {
+    let mut verified: Vec<u32> = Vec::new();
+    let Some(client) = client else {
+        return verified;
+    };
+    if candidates.is_empty() {
+        return verified;
+    }
+    let mut probes = tokio::task::JoinSet::new();
+    for app_id in candidates {
+        let client = client.clone();
+        probes.spawn(async move {
+            let probe = tokio::time::timeout(
+                Duration::from_millis(EXACT_PROBE_TIMEOUT_MS),
+                client.has_manifest(app_id),
+            )
+            .await;
+            (app_id, probe)
+        });
+    }
+    while let Some(joined) = probes.join_next().await {
+        let Ok((app_id, probe)) = joined else {
+            continue;
+        };
+        match probe {
+            Ok(true) => {
+                crate::desk_log_info!(
+                    "store",
+                    "Hubcap exact fallback verified manifest for {}",
+                    app_id
+                );
+                verified.push(app_id);
+            }
+            Ok(false) => {
+                crate::desk_log_debug!(
+                    "store",
+                    "Hubcap exact fallback: no manifest for {}",
+                    app_id
+                );
+            }
+            Err(_) => {
+                crate::desk_log_warn!("store", "Hubcap exact fallback timeout for {}", app_id);
+            }
+        }
+    }
+    verified
+}
+
+fn unified_game_from_steam_item(
+    item: &crate::steam::store::SteamStoreItem,
+    has_manifest: bool,
+) -> UnifiedStoreGame {
+    UnifiedStoreGame {
+        id: item.id,
+        name: item.name.clone(),
+        app_id: item.id.to_string(),
+        has_manifest,
+        has_denuvo: false,
+        has_nsfw: false,
+        has_delisted: false,
+        image_url: item.image_url.clone(),
+        hero_image_url: String::new(),
+        store_kind: item.item_type.clone().unwrap_or_default(),
+        release_date_unix: None,
+        original_release_date_unix: None,
+        store_url_path: None,
+        price: price_from_store_item(item),
+        metascore: metascore_from_store_item(item),
+        controller_support: item.controller_support.clone(),
+        platforms: platforms_from_store_item(item),
+        store_categories: None,
+        content_descriptor_ids: Vec::new(),
+    }
+}
+
+fn apply_store_meta(
+    games: &mut [UnifiedStoreGame],
+    meta_map: &HashMap<u32, store_items::StoreItemMeta>,
+) {
+    for game in games.iter_mut() {
+        let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
+        game.has_nsfw = store_items::is_nsfw(&meta, &game.name);
+        game.has_delisted = meta.is_delisted;
+        if !meta.kind.is_empty() {
+            game.store_kind = meta.kind.clone();
+        }
+        game.release_date_unix = meta.release_date_unix.or(game.release_date_unix);
+        game.original_release_date_unix = meta
+            .original_release_date_unix
+            .or(game.original_release_date_unix);
+        game.store_url_path = meta
+            .store_url_path
+            .clone()
+            .or_else(|| game.store_url_path.clone());
+        if let Some(url) = meta
+            .library_capsule_url
+            .as_ref()
+            .filter(|url| !url.trim().is_empty())
+        {
+            game.image_url = url.clone();
+        }
+        if let Some(url) = meta
+            .hero_image_url
+            .as_ref()
+            .filter(|url| !url.trim().is_empty())
+        {
+            game.hero_image_url = url.clone();
+        }
+        game.platforms = Some(platforms_from_store_meta(&meta));
+        game.store_categories = Some(categories_from_store_meta(&meta));
+        game.content_descriptor_ids = meta.content_descriptor_ids.clone();
+        if game.price.is_none() {
+            game.price = price_from_store_meta(&meta);
+        }
+    }
+}
+
+fn filter_store_games(
+    games: &mut Vec<UnifiedStoreGame>,
+    meta_map: &HashMap<u32, store_items::StoreItemMeta>,
+    opts: StoreFilterOptions,
+) -> FilterCounts {
+    let mut counts = FilterCounts::default();
+    games.retain(|game| {
+        let meta = meta_map.get(&game.id).cloned().unwrap_or_default();
+        if is_hardware_app(game.id, &meta.kind) {
+            counts.hardware += 1;
+            return false;
+        }
+        if !opts.show_dlcs && store_items::is_dlc_like(&meta) {
+            counts.dlc += 1;
+            return false;
+        }
+        if !opts.show_nsfw && store_items::is_nsfw(&meta, &game.name) {
+            counts.nsfw += 1;
+            return false;
+        }
+        if !opts.show_delisted && meta.is_delisted {
+            counts.delisted += 1;
+            return false;
+        }
+        true
+    });
+    counts
+}
+
+fn sort_by_relevance_tier(
+    games: Vec<UnifiedStoreGame>,
+    meta_map: &HashMap<u32, store_items::StoreItemMeta>,
+    best_score: impl Fn(&str) -> usize,
+) -> Vec<UnifiedStoreGame> {
+    let mut scored_items: Vec<(usize, UnifiedStoreGame)> = games
+        .into_iter()
+        .map(|item| (best_score(&item.name), item))
+        .collect();
+    let tier_of = |score: usize| -> usize {
+        match score {
+            0 => 0,
+            1..=99 => 1,
+            100..=999 => 2,
+            _ => 3,
+        }
+    };
+    let release_of = |id: u32| -> i64 {
+        meta_map
+            .get(&id)
+            .and_then(|meta| meta.release_date_unix)
+            .unwrap_or(0)
+    };
+    scored_items.sort_by(|a, b| {
+        tier_of(a.0)
+            .cmp(&tier_of(b.0))
+            .then_with(|| release_of(b.1.id).cmp(&release_of(a.1.id)))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    scored_items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Diagnosis for a search whose merged result list stayed empty.
@@ -785,7 +743,7 @@ pub(crate) fn is_hardware_app(app_id: u32, kind: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_hardware_app, offline_failure_message};
+    use super::*;
 
     const BOTH_UNREACHABLE: &str =
         "Steam and Hubcap are unreachable. Check the internet connection and try again.";
@@ -816,5 +774,84 @@ mod tests {
         assert!(is_hardware_app(1_675_200, "game"));
         assert!(is_hardware_app(999_999, "hardware"));
         assert!(!is_hardware_app(620, "game"));
+    }
+
+    #[test]
+    fn build_steam_query_variants_deduplicates_and_caps() {
+        let variants = build_steam_query_variants("Portal 2!!");
+        assert!(!variants.is_empty());
+        assert!(variants.len() <= 3);
+        let lower: HashSet<String> = variants.iter().map(|v| v.to_lowercase()).collect();
+        assert_eq!(lower.len(), variants.len());
+    }
+
+    #[test]
+    fn filter_store_games_respects_flags_and_counts_drops() {
+        let make_game = |id: u32, name: &str| UnifiedStoreGame {
+            id,
+            name: name.to_string(),
+            app_id: id.to_string(),
+            has_manifest: false,
+            has_denuvo: false,
+            has_nsfw: false,
+            has_delisted: false,
+            image_url: String::new(),
+            hero_image_url: String::new(),
+            store_kind: String::new(),
+            release_date_unix: None,
+            original_release_date_unix: None,
+            store_url_path: None,
+            price: None,
+            metascore: None,
+            controller_support: None,
+            platforms: None,
+            store_categories: None,
+            content_descriptor_ids: Vec::new(),
+        };
+        let mut games = vec![
+            make_game(620, "Portal 2"),
+            make_game(100, "Soundtrack DLC"),
+            make_game(200, "Delisted Game"),
+            make_game(1_675_200, "Steam Deck"),
+        ];
+        let mut meta_map = HashMap::new();
+        meta_map.insert(
+            620,
+            store_items::StoreItemMeta {
+                kind: "game".to_string(),
+                ..Default::default()
+            },
+        );
+        meta_map.insert(
+            100,
+            store_items::StoreItemMeta {
+                kind: "dlc".to_string(),
+                ..Default::default()
+            },
+        );
+        meta_map.insert(
+            200,
+            store_items::StoreItemMeta {
+                kind: "game".to_string(),
+                is_delisted: true,
+                ..Default::default()
+            },
+        );
+
+        let counts = filter_store_games(
+            &mut games,
+            &meta_map,
+            StoreFilterOptions {
+                show_dlcs: false,
+                show_nsfw: false,
+                show_delisted: false,
+            },
+        );
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, 620);
+        assert_eq!(counts.dlc, 1);
+        assert_eq!(counts.delisted, 1);
+        assert_eq!(counts.hardware, 1);
+        assert_eq!(counts.total(), 3);
     }
 }
