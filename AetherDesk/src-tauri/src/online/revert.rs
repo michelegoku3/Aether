@@ -538,11 +538,24 @@ pub(crate) fn clean_online_conflicts(
     }
 
     // UCO2 is gone: drop the record so the UI reports NotConfigured.
-    if let Ok(content) = fs::read_to_string(state_path) {
-        if let Ok(mut store) = serde_json::from_str::<OnlineStateStore>(&content) {
+    match fs::read_to_string(state_path) {
+        Ok(content) => {
+            let mut store = serde_json::from_str::<OnlineStateStore>(&content).map_err(|err| {
+                format!(
+                    "Failed to parse online state {}: {err}",
+                    state_path.display()
+                )
+            })?;
             if store.get(app_id).is_some() {
                 store.remove(app_id, state_path)?;
             }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "Failed to read online state {}: {err}",
+                state_path.display()
+            ));
         }
     }
     // The journal can no longer be replayed (its files are gone); the original

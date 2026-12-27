@@ -64,26 +64,7 @@ pub struct DlcMutationOutcome {
 }
 
 fn write_file_atomic(target: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-    let tmp = target.with_extension("lua.tmp");
-    fs::write(&tmp, content.as_bytes())
-        .map_err(|e| format!("Failed to write temp Lua {}: {e}", tmp.display()))?;
-    if let Err(rename_err) = fs::rename(&tmp, target) {
-        // Windows `fs::rename` can fail if target exists; fall back to direct
-        // overwrite and remove temp file.
-        if let Err(write_err) = fs::write(target, content.as_bytes()) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!(
-                "Failed to commit Lua {} ({rename_err}; fallback: {write_err})",
-                target.display()
-            ));
-        }
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::core::state_io::write_atomic(target, content.as_bytes())
 }
 
 fn parse_manifest_filename(file_name: &str) -> Option<(u32, String)> {

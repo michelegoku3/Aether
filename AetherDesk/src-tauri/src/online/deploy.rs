@@ -57,12 +57,29 @@ pub struct Journal {
 }
 
 impl Journal {
-    pub fn load(dir: &Path) -> Self {
+    pub fn load_checked(dir: &Path) -> Result<Self, String> {
         let path = dir.join(JOURNAL_FILE);
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|content| serde_json::from_str(&content).ok())
-            .unwrap_or_default()
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => {
+                return Err(format!(
+                    "Failed to read online deploy journal {}: {err}",
+                    path.display()
+                ));
+            }
+        };
+        serde_json::from_str(&content).map_err(|err| {
+            format!(
+                "Online deploy journal {} is corrupt and cannot be overwritten safely: {err}",
+                path.display()
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub fn load(dir: &Path) -> Self {
+        Self::load_checked(dir).unwrap_or_default()
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -99,7 +116,7 @@ pub fn deploy(
 
     fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(backup_dir.join(ORIGINAL_SUBDIR)).map_err(|e| e.to_string())?;
-    let mut journal = Journal::load(&backup_dir);
+    let mut journal = Journal::load_checked(&backup_dir)?;
 
     // UCO2 files already on disk are NOT game originals: backing them up
     // would restore them on Disable (an ini that "never goes away").

@@ -364,7 +364,7 @@ pub(super) async fn complete_hubcap_package(
     let bundled = bundled_manifest_names(&package.manifest_files);
     let pins: Vec<DepotManifestPin> = enabled_pins_from_content(&package.lua_content)
         .into_iter()
-        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin)))
+        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin).to_ascii_lowercase()))
         .collect();
     let generation = if api_key.trim().is_empty() {
         resolver::Generation::PublicMirrorOnly
@@ -398,7 +398,7 @@ pub(super) async fn complete_specific_package(
     let bundled = bundled_manifest_names(&package.manifest_files);
     let pins: Vec<DepotManifestPin> = enabled_pins_from_content(&package.lua_content)
         .into_iter()
-        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin)))
+        .filter(|pin| !bundled.contains(&resolver::manifest_file_name(pin).to_ascii_lowercase()))
         .collect();
     let generation = if api_key.trim().is_empty() {
         resolver::Generation::PublicMirrorOnly
@@ -437,7 +437,7 @@ fn bundled_manifest_names(package_files: &[ManifestPackageFile]) -> HashSet<Stri
             let name = std::path::Path::new(&manifest.file_name)
                 .file_name()
                 .and_then(|value| value.to_str())?;
-            (!manifest.bytes.is_empty()).then_some(name.to_string())
+            (!manifest.bytes.is_empty()).then_some(name.to_ascii_lowercase())
         })
         .collect()
 }

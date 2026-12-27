@@ -136,28 +136,29 @@ impl HubcapClient {
                 .get(reqwest::header::CONTENT_LENGTH)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok());
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|error| {
-                    crate::desk_log_error!(
-                        "hubcap",
-                        "Generation response body read failed kind={} elapsed_ms={} content_length={:?} timeout_s={} is_timeout={}: {}",
-                        description,
-                        started.elapsed().as_millis(),
-                        declared_len,
-                        GENERATION_TIMEOUT_SECONDS,
-                        error.is_timeout(),
-                        error
-                    );
-                    format!(
-                        "Failed to read Hubcap {description} bytes after {}s (content-length {:?}, timeout_s={}): {error}",
-                        started.elapsed().as_secs(),
-                        declared_len,
-                        GENERATION_TIMEOUT_SECONDS
-                    )
-                })?
-                .to_vec();
+            let bytes = crate::providers::http::read_bytes_capped(
+                response,
+                crate::providers::http::MAX_PROVIDER_PACKAGE_BYTES,
+                "hubcap_generation",
+            )
+            .await
+            .map_err(|error| {
+                crate::desk_log_error!(
+                    "hubcap",
+                    "Generation response body read failed kind={} elapsed_ms={} content_length={:?} timeout_s={}: {}",
+                    description,
+                    started.elapsed().as_millis(),
+                    declared_len,
+                    GENERATION_TIMEOUT_SECONDS,
+                    error
+                );
+                format!(
+                    "Failed to read Hubcap {description} bytes after {}s (content-length {:?}, timeout_s={}): {error}",
+                    started.elapsed().as_secs(),
+                    declared_len,
+                    GENERATION_TIMEOUT_SECONDS
+                )
+            })?;
             if bytes.is_empty() {
                 crate::desk_log_error!("hubcap", "Generation response empty kind={}", description);
                 return Err(format!("Hubcap returned an empty {description}."));

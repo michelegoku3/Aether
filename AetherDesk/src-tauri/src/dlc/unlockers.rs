@@ -393,7 +393,7 @@ fn extract_unlocker_dlls_from_zip(
         .map_err(|e| format!("Failed to create unlocker cache dir: {e}"))?;
 
     for idx in 0..archive.len() {
-        let mut file = archive
+        let file = archive
             .by_index(idx)
             .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
         if file.is_dir() {
@@ -425,9 +425,16 @@ fn extract_unlocker_dlls_from_zip(
         };
 
         if let Some(dest) = target {
+            const MAX_UNLOCKER_DLL_BYTES: u64 = 32 * 1024 * 1024;
             let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
+            file.take(MAX_UNLOCKER_DLL_BYTES + 1)
+                .read_to_end(&mut buf)
                 .map_err(|e| format!("Failed to extract {file_name}: {e}"))?;
+            if buf.len() as u64 > MAX_UNLOCKER_DLL_BYTES {
+                return Err(format!(
+                    "Extracted file {file_name} exceeds maximum allowed size ({MAX_UNLOCKER_DLL_BYTES} bytes)."
+                ));
+            }
             fs::write(&dest, &buf)
                 .map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
         }
@@ -528,13 +535,37 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
         .tag_name
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
-    let _ = fs::write(staging.join("VERSION"), &version_tag);
-    if let Ok(manifest) = crate::external_tools::manifest::build_manifest_for_dir(
+    if let Err(err) = fs::write(staging.join("VERSION"), &version_tag) {
+        crate::desk_log_warn!(
+            "dlc",
+            "sm=dlc_unlocker kind={} event=version_write_failed err={}",
+            kind.display_name(),
+            err
+        );
+    }
+    match crate::external_tools::manifest::build_manifest_for_dir(
         kind.display_name(),
         &version_tag,
         &staging,
     ) {
-        let _ = crate::external_tools::manifest::write_manifest(&staging, &manifest);
+        Ok(manifest) => {
+            if let Err(err) = crate::external_tools::manifest::write_manifest(&staging, &manifest) {
+                crate::desk_log_warn!(
+                    "dlc",
+                    "sm=dlc_unlocker kind={} event=manifest_write_failed err={}",
+                    kind.display_name(),
+                    err
+                );
+            }
+        }
+        Err(err) => {
+            crate::desk_log_warn!(
+                "dlc",
+                "sm=dlc_unlocker kind={} event=manifest_build_failed err={}",
+                kind.display_name(),
+                err
+            );
+        }
     }
     crate::desk_log_info!(
         "dlc",
@@ -544,12 +575,35 @@ pub async fn ensure_unlocker_cached(kind: DlcUnlockerKind) -> Result<PathBuf, St
         bytes.len(),
         digest_checked
     );
-    let _ = fs::remove_dir_all(&cache_dir);
     if let Some(parent) = cache_dir.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {} cache parent: {e}", kind.display_name()))?;
     }
-    fs::rename(&staging, &cache_dir)
-        .map_err(|e| format!("Failed to finalize {} cache: {e}", kind.display_name()))?;
+    let backup_dir = cache_dir.with_extension("prev");
+    let _ = fs::remove_dir_all(&backup_dir);
+    let moved_old = if cache_dir.exists() {
+        fs::rename(&cache_dir, &backup_dir).map_err(|e| {
+            format!(
+                "Failed to rotate previous {} cache: {e}",
+                kind.display_name()
+            )
+        })?;
+        true
+    } else {
+        false
+    };
+    if let Err(err) = fs::rename(&staging, &cache_dir) {
+        if moved_old {
+            let _ = fs::rename(&backup_dir, &cache_dir);
+        }
+        return Err(format!(
+            "Failed to finalize {} cache: {err}",
+            kind.display_name()
+        ));
+    }
+    if moved_old {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
 
     Ok(cache_dir)
 }

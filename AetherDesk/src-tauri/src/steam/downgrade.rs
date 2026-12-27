@@ -370,6 +370,7 @@ impl LocalPackageServer {
             allowed.len()
         );
 
+        let connection_limit = Arc::new(Semaphore::new(16));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -380,9 +381,14 @@ impl LocalPackageServer {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _peer)) => {
+                                let Ok(permit) = Arc::clone(&connection_limit).try_acquire_owned() else {
+                                    crate::desk_log_warn!(log_cat, "Local server rejected connection: max concurrency reached");
+                                    continue;
+                                };
                                 let manifest = Arc::clone(&manifest);
                                 let allowed = Arc::clone(&allowed);
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Err(err) = handle_http_connection(stream, &manifest, &allowed, log_cat).await {
                                         crate::desk_log_warn!(log_cat, "Local server connection error: {}", err);
                                     }
@@ -433,16 +439,22 @@ async fn handle_http_connection(
     let mut chunk = [0u8; 1024];
 
     loop {
-        let n = stream
-            .read(&mut chunk)
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
             .await
+            .map_err(|_| "header read timed out".to_string())?
             .map_err(|e| format!("read failed: {e}"))?;
         if n == 0 {
             return Ok(());
         }
         header_buf.extend_from_slice(&chunk[..n]);
-        if header_buf.windows(4).any(|w| w == b"\r\n\r\n") || header_buf.len() >= 8192 {
+        if header_buf.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
+        }
+        if header_buf.len() >= 8192 {
+            let _ = stream
+                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
         }
     }
 

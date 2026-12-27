@@ -232,8 +232,10 @@ fn extract_zip(source: &Path, dest: &Path, default_password: &str) -> Result<(),
             })?;
         }
 
-        // Read through EOF/CRC into private staging, never publish a partial
-        // file if decryption, decompression, checksum or writing fails.
+        const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+        const MAX_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        // Read through EOF/CRC into private staging with a decompression cap,
+        // never publishing a partial file or exhausting disk on a zip bomb.
         let parent = out_path.parent().ok_or("ZIP destination has no parent")?;
         let temporary = parent.join(format!(".aether-zip-{:016x}.tmp", rand::random::<u64>()));
         let mut output = fs::OpenOptions::new()
@@ -241,10 +243,23 @@ fn extract_zip(source: &Path, dest: &Path, default_password: &str) -> Result<(),
             .create_new(true)
             .open(&temporary)
             .map_err(|e| format!("Stage ZIP entry: {e}"))?;
-        let copied = std::io::copy(&mut entry, &mut output)
+        let mut limited = std::io::Read::take(&mut entry, MAX_ZIP_ENTRY_BYTES + 1);
+        let copied = std::io::copy(&mut limited, &mut output)
             .map_err(|e| format!("Read/write ZIP entry {index} in {}: {e}", source.display()));
         drop(output);
-        let result = copied.and_then(|_| {
+        let result = copied.and_then(|bytes| {
+            if bytes > MAX_ZIP_ENTRY_BYTES {
+                return Err(format!(
+                    "ZIP entry {index} in {} exceeds decompression limit ({MAX_ZIP_ENTRY_BYTES} bytes)",
+                    source.display()
+                ));
+            }
+            if bytes > MAX_ZIP_TOTAL_BYTES {
+                return Err(format!(
+                    "ZIP archive {} exceeds total decompression limit ({MAX_ZIP_TOTAL_BYTES} bytes)",
+                    source.display()
+                ));
+            }
             fs::rename(&temporary, &out_path)
                 .map_err(|e| format!("Publish extracted file {}: {e}", out_path.display()))
         });
@@ -299,7 +314,7 @@ fn extract_rar(source: &Path, dest: &Path, default_password: &str) -> Result<(),
                 format!("Failed to create folder {}: {}", parent.display(), error)
             })?;
         }
-        fs::write(&out_path, &data).map_err(|error| {
+        crate::core::state_io::write_atomic(&out_path, &data).map_err(|error| {
             format!(
                 "Failed to write extracted file {}: {}",
                 out_path.display(),

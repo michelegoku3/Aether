@@ -363,9 +363,18 @@ fn replace_executable(original: &Path, snapshot: &Path, backup: &Path) -> Result
         backup: backup.to_string_lossy().into_owned(),
         snapshot: snapshot.to_string_lossy().into_owned(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&journal) {
-        let _ = crate::core::state_io::write_atomic(&journal_path, &bytes);
-    }
+    let bytes = serde_json::to_vec(&journal).map_err(|error| {
+        format!(
+            "Could not serialize Steamless swap journal for {}: {error}",
+            original.display()
+        )
+    })?;
+    crate::core::state_io::write_atomic(&journal_path, &bytes).map_err(|error| {
+        format!(
+            "Could not write Steamless swap journal {}: {error}",
+            journal_path.display()
+        )
+    })?;
     crate::desk_log_info!(
         "steamless",
         "sm=steamless_swap event=begin original={} backup={}",

@@ -140,6 +140,11 @@ impl GameInfoService {
             info.app_id
         ));
 
+        let lua_installed = std::path::Path::new(&settings.steam_path)
+            .join("config")
+            .join("stplug-in")
+            .join(format!("{}.lua", info.app_id))
+            .is_file();
         let rows = LuaManifestPins::new(settings.steam_path.clone(), info.app_id)
             .rows_from_file()
             .unwrap_or_default();
@@ -152,7 +157,7 @@ impl GameInfoService {
             install_dir: non_empty_string(&game.install_dir),
             library_path: non_empty_string(&game.library_path),
             game_path: non_empty_string(&game.game_path),
-            lua_installed: true,
+            lua_installed,
             manifest_pin_count: rows.len(),
             updates_enabled,
         });

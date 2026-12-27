@@ -289,11 +289,52 @@ fn explore_and_extract_recursive(
         return Ok(());
     }
 
-    if current.is_dir() {
-        let Ok(entries) = fs::read_dir(current) else {
-            return Ok(());
+    let Ok(meta) = fs::symlink_metadata(current) else {
+        crate::desk_log_warn!("local", "Skipping unreadable path {}", current.display());
+        return Ok(());
+    };
+    #[cfg(windows)]
+    let is_reparse = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0400 != 0
+    };
+    #[cfg(not(windows))]
+    let is_reparse = false;
+    if meta.file_type().is_symlink() || is_reparse {
+        crate::desk_log_warn!(
+            "local",
+            "Skipping symlink/reparse point {}",
+            current.display()
+        );
+        return Ok(());
+    }
+
+    if meta.is_dir() {
+        let entries = match fs::read_dir(current) {
+            Ok(entries) => entries,
+            Err(err) => {
+                crate::desk_log_warn!(
+                    "local",
+                    "Failed to read directory {}: {}",
+                    current.display(),
+                    err
+                );
+                return Ok(());
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    crate::desk_log_warn!(
+                        "local",
+                        "Failed to read entry inside {}: {}",
+                        current.display(),
+                        err
+                    );
+                    continue;
+                }
+            };
             let path = entry.path();
             explore_and_extract_recursive(
                 &path,
@@ -304,7 +345,7 @@ fn explore_and_extract_recursive(
                 depth + 1,
             )?;
         }
-    } else if current.is_file() {
+    } else if meta.is_file() {
         let ext = current
             .extension()
             .and_then(|e| e.to_str())
@@ -334,18 +375,35 @@ fn explore_and_extract_recursive(
         } else if matches!(ext.as_str(), "zip" | "rar" | "7z") {
             let sub_staging = staging_root.join(format!("extract_{}", *counter));
             *counter += 1;
-            let _ = fs::create_dir_all(&sub_staging);
-            if archive::stage_source(current, &sub_staging, archive::DEFAULT_ARCHIVE_PASSWORDS)
-                .is_ok()
-            {
-                explore_and_extract_recursive(
-                    &sub_staging,
-                    staging_root,
-                    lua_out,
-                    manifest_out,
-                    counter,
-                    depth + 1,
-                )?;
+            if let Err(err) = fs::create_dir_all(&sub_staging) {
+                crate::desk_log_warn!(
+                    "local",
+                    "Failed to create staging dir {} for {}: {}",
+                    sub_staging.display(),
+                    current.display(),
+                    err
+                );
+                return Ok(());
+            }
+            match archive::stage_source(current, &sub_staging, archive::DEFAULT_ARCHIVE_PASSWORDS) {
+                Ok(()) => {
+                    explore_and_extract_recursive(
+                        &sub_staging,
+                        staging_root,
+                        lua_out,
+                        manifest_out,
+                        counter,
+                        depth + 1,
+                    )?;
+                }
+                Err(err) => {
+                    crate::desk_log_warn!(
+                        "local",
+                        "Failed to stage nested archive {}: {}",
+                        current.display(),
+                        err
+                    );
+                }
             }
         }
     }

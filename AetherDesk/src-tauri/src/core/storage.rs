@@ -22,16 +22,8 @@ impl AppStorage {
 
     pub fn write_aether_dll_version(&self, version: &str) -> Result<(), String> {
         let path = self.aether_dll_version_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create component version directory next to AetherDesk: {}", e))?;
-        }
-
-        let temp_path = path.with_extension("tmp");
-        fs::write(&temp_path, version)
-            .map_err(|e| format!("Failed to write temporary AetherDLL version: {}", e))?;
-        fs::rename(&temp_path, &path)
-            .map_err(|e| format!("Failed to apply AetherDLL version: {}", e))
+        crate::core::state_io::write_atomic(&path, version.as_bytes())
+            .map_err(|e| format!("Failed to apply AetherDLL version: {e}"))
     }
 
     pub fn remove_aether_dll_version(&self) {
