@@ -78,6 +78,12 @@ http::Response DefaultFetchFromLuaToolsPublicMirror(std::uint32_t depotId, std::
 
 std::atomic<PublicMirrorFetchFn> s_publicMirrorFetcher{&DefaultFetchFromLuaToolsPublicMirror};
 
+bool RecordTransientMirrorFailure() {
+    auto& mf = g_state.manifestFetch;
+    std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+    return MirrorCircuitRecordTransientFailure(mf.mirrorCircuit, std::chrono::steady_clock::now());
+}
+
 } // namespace
 
 bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
@@ -101,11 +107,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 
     if (response.networkError) {
-        bool openedCooldown = false;
-        {
-            std::lock_guard<std::mutex> lock(mf.mirrorMutex);
-            openedCooldown = MirrorCircuitRecordTransientFailure(mf.mirrorCircuit, std::chrono::steady_clock::now());
-        }
+        const bool openedCooldown = RecordTransientMirrorFailure();
         AC_LOG_WARN(kModule, "LuaTools public mirror network error for depot=%u gid=%llu elapsed_ms=%lld%s.", depotId,
                     static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs),
                     openedCooldown ? " (cooldown opened 60s)" : "");
@@ -150,11 +152,7 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
         return installed;
     }
 
-    bool openedCooldown = false;
-    {
-        std::lock_guard<std::mutex> lock(mf.mirrorMutex);
-        openedCooldown = MirrorCircuitRecordTransientFailure(mf.mirrorCircuit, std::chrono::steady_clock::now());
-    }
+    const bool openedCooldown = RecordTransientMirrorFailure();
     AC_LOG_WARN(kModule, "LuaTools public mirror returned HTTP=%d (len=%zu) for depot=%u gid=%llu elapsed_ms=%lld%s.",
                 response.status, response.body.size(), depotId, static_cast<unsigned long long>(gid),
                 static_cast<long long>(elapsedMs), openedCooldown ? " (cooldown opened 60s)" : "");
