@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSteamAccounts, type SteamAccount } from './libraryBanner';
 
-export function useSteamAccounts() {
+export function useSteamAccounts(active: boolean) {
   const [steamAccounts, setSteamAccounts] = useState<SteamAccount[]>([]);
   const [steamAccountsLoaded, setSteamAccountsLoaded] = useState(false);
   const [steamAccountsError, setSteamAccountsError] = useState(false);
@@ -31,10 +31,11 @@ export function useSteamAccounts() {
   // A Steam sign-in/sign-out happens in another window: refresh the picker on
   // focus instead of polling loginusers.vdf in the background.
   useEffect(() => {
+    if (!active) return;
     const onWindowFocus = () => void reloadSteamAccounts();
     window.addEventListener('focus', onWindowFocus);
     return () => window.removeEventListener('focus', onWindowFocus);
-  }, [reloadSteamAccounts]);
+  }, [active, reloadSteamAccounts]);
 
   return { steamAccounts, steamAccountsLoaded, steamAccountsError, reloadSteamAccounts };
 }

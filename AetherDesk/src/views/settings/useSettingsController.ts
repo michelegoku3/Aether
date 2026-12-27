@@ -29,10 +29,27 @@ interface Params {
   guardRef: { current: SettingsGuard | null };
 }
 
-export function useSettingsController(params: Params) {
-  const { active } = params;
+export function useSettingsController({
+  active,
+  onRefreshUsage,
+  onRefreshCustomCss,
+  onCustomCssChange,
+  onPreviewPersonalWallpaper,
+  onPreviewAlternativeCards,
+  onMissingSteamPath,
+  onTestUpdatesSaved,
+  guardRef,
+}: Params) {
   const model = useSettingsForm();
-  const { form, setField } = model;
+  const {
+    form,
+    setField,
+    applySettings: applyFormSettings,
+    getLocalSettings,
+    acceptPersistedSettings,
+    rawSettings,
+    dirty,
+  } = model;
   const [showApiKey, setShowApiKey] = useState(false);
   const [showRyuuKey, setShowRyuuKey] = useState(false);
   const [showDepotBoxKey, setShowDepotBoxKey] = useState(false);
@@ -49,7 +66,7 @@ export function useSettingsController(params: Params) {
   // stay pending until Save so the unsaved-changes guard covers them too.
   const manifestRestoreSavedRef = useRef(true);
   const presenceSavedRef = useRef(true);
-  const { steamAccounts, steamAccountsLoaded, steamAccountsError, reloadSteamAccounts } = useSteamAccounts();
+  const { steamAccounts, steamAccountsLoaded, steamAccountsError, reloadSteamAccounts } = useSteamAccounts(active);
 
   // Switches stored outside `settings.json` contribute to the same guard as
   // form fields: an edit that has not reached its command yet is unsaved.
@@ -68,10 +85,10 @@ export function useSettingsController(params: Params) {
 
   const applySettings = useCallback(
     (settings: AppSettings) => {
-      model.applySettings(settings);
+      applyFormSettings(settings);
       setSettingsConflict(false);
     },
-    [model]
+    [applyFormSettings]
   );
   /**
    * Runs the update check only when the test channel actually moved.
@@ -84,22 +101,22 @@ export function useSettingsController(params: Params) {
   const recheckTestChannel = useCallback(
     (savedValue: boolean | undefined, previousValue: boolean | undefined) => {
       if (Boolean(savedValue) === Boolean(previousValue)) return;
-      void params.onTestUpdatesSaved().catch((error) => {
+      void onTestUpdatesSaved().catch((error) => {
         console.warn('[settings] update recheck failed:', error);
       });
     },
-    [params]
+    [onTestUpdatesSaved]
   );
 
   const persistAppearance = useCallback(
     async (patch: SettingsPatch) => {
       // Patch only appearance fields against the last persisted snapshot so an
       // appearance pick never bypasses Save validation for unrelated form edits.
-      const settings: AppSettings = { ...model.rawSettings, ...patch };
-      const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
-      model.acceptPersistedSettings(saved);
+      const settings: AppSettings = { ...rawSettings, ...patch };
+      const saved = await invoke<AppSettings>('save_settings', { settings, base: rawSettings });
+      acceptPersistedSettings(saved);
     },
-    [model]
+    [acceptPersistedSettings, rawSettings]
   );
 
   const appearance = useAppearanceSettings({
@@ -108,16 +125,20 @@ export function useSettingsController(params: Params) {
     setWallpaper: (value) => setField('wallpaperSelectedFile', value),
     setIcon: (value) => setField('iconSelectedFile', value),
     setIconEnabled: (value) => setField('customIconEnabled', value),
-    refreshCustomCss: params.onRefreshCustomCss,
+    refreshCustomCss: onRefreshCustomCss,
     showStatus,
   });
+  const { reload: reloadAppearance } = appearance;
   const luaTools = useLuaToolsAuth(showStatus);
+  const { refresh: refreshLuaTools, refreshUsage: refreshLuaToolsUsage } = luaTools;
+  const luaToolsSignedInRef = useRef(luaTools.auth.signedIn);
+  luaToolsSignedInRef.current = luaTools.auth.signedIn;
   const steamPath = useSteamPath({
     steamPath: form.steamPath,
-    rawSettings: model.rawSettings,
+    rawSettings,
     setSteamPath: (value) => setField('steamPath', value),
-    acceptPersistedSettings: model.acceptPersistedSettings,
-    refreshCustomCss: params.onRefreshCustomCss,
+    acceptPersistedSettings,
+    refreshCustomCss: onRefreshCustomCss,
     // loginusers.vdf lives under the Steam install: a new path means a new
     // account list, so the picker must not keep offering the old one.
     onSteamPathSaved: () => void reloadSteamAccounts(),
@@ -132,7 +153,7 @@ export function useSettingsController(params: Params) {
     void invoke<AppSettings>('get_settings')
       .then(applySettings)
       .catch((err) => showStatus(`Could not load settings: ${toErrorMessage(err)}`, 'error'));
-    void appearance.reload();
+    void reloadAppearance();
     void invoke<boolean>('get_presence_default_mode')
       .then((value) => {
         presenceSavedRef.current = value;
@@ -151,18 +172,15 @@ export function useSettingsController(params: Params) {
         if (health.corruptFallback) setSettingsCorrupt(true);
       })
       .catch((err) => console.warn('[settings] failed to read settings health:', err));
-    void luaTools.refresh().catch((err) => console.warn('[settings] failed to refresh LuaTools auth:', err));
-    void params.onRefreshUsage().catch((err) => console.warn('[settings] failed to refresh Hubcap usage:', err));
-    // The Settings view stays mounted; bootstrap exactly once, on first activation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+    void refreshLuaTools().catch((err) => console.warn('[settings] failed to refresh LuaTools auth:', err));
+    void onRefreshUsage().catch((err) => console.warn('[settings] failed to refresh Hubcap usage:', err));
+  }, [active, applySettings, onRefreshUsage, refreshLuaTools, reloadAppearance, reloadSteamAccounts, showStatus]);
 
   // Refresh the live LuaTools daily counter each time the user returns to Settings.
   useEffect(() => {
-    if (!active || !hasBootstrappedRef.current || !luaTools.auth.signedIn) return;
-    void luaTools.refreshUsage(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+    if (!active || !hasBootstrappedRef.current || !luaToolsSignedInRef.current) return;
+    void refreshLuaToolsUsage(true);
+  }, [active, refreshLuaToolsUsage]);
 
   const executeSave = useCallback(
     async (allowSteamClose: boolean): Promise<boolean> => {
@@ -205,21 +223,21 @@ export function useSettingsController(params: Params) {
       }
       try {
         if (!(await checkSteamPath(form.steamPath)).valid) {
-          params.onMissingSteamPath();
+          onMissingSteamPath();
           return finishSave(false);
         }
       } catch {
         /* let the repository surface the real save error */
       }
-      const settings = model.getLocalSettings();
+      const settings = getLocalSettings();
       const storeAddButtonChanged =
-        Boolean(settings.steam_store_add_button) !== Boolean(model.rawSettings.steam_store_add_button);
+        Boolean(settings.steam_store_add_button) !== Boolean(rawSettings.steam_store_add_button);
       const libraryBannerChanged =
-        Boolean(settings.library_banner_enabled) !== Boolean(model.rawSettings.library_banner_enabled) ||
+        Boolean(settings.library_banner_enabled) !== Boolean(rawSettings.library_banner_enabled) ||
         (Boolean(settings.library_banner_enabled) &&
           (JSON.stringify(settings.library_banner_appids ?? []) !==
-            JSON.stringify(model.rawSettings.library_banner_appids ?? []) ||
-            (settings.library_banner_steamid ?? '') !== (model.rawSettings.library_banner_steamid ?? '')));
+            JSON.stringify(rawSettings.library_banner_appids ?? []) ||
+            (settings.library_banner_steamid ?? '') !== (rawSettings.library_banner_steamid ?? '')));
       if (!allowSteamClose && (storeAddButtonChanged || libraryBannerChanged)) {
         try {
           const running = await invoke<boolean>('probe_steam_running');
@@ -240,10 +258,10 @@ export function useSettingsController(params: Params) {
             /* best effort */
           }
         }
-        const hadDevtools = model.rawSettings.enable_webview_devtools;
-        const hadIconEnabled = model.rawSettings.custom_icon_enabled;
-        const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
-        const saved = await invoke<AppSettings>('save_settings', { settings, base: model.rawSettings });
+        const hadDevtools = rawSettings.enable_webview_devtools;
+        const hadIconEnabled = rawSettings.custom_icon_enabled;
+        const hadTestUpdates = Boolean(rawSettings.enable_test_updates);
+        const saved = await invoke<AppSettings>('save_settings', { settings, base: rawSettings });
         applySettings(saved);
         // Flipping the test channel changes which releases count, so the dots in
         // the AETHER panel are stale until the backend looks again.
@@ -307,11 +325,11 @@ export function useSettingsController(params: Params) {
         }
         // The inline message above is the feedback for a rejected key; the quiet
         // refresh keeps the "Expired" badge without a second modal on top of it.
-        await params.onRefreshUsage(form.apiKey, undefined, {
+        await onRefreshUsage(form.apiKey, undefined, {
           quiet: Boolean(form.apiKey.trim()) && !hubcapKeyValid,
         });
-        await params.onRefreshCustomCss();
-        await appearance.reload();
+        await onRefreshCustomCss();
+        await reloadAppearance();
         // The Steam path may have changed: the picker must not keep stale names.
         void reloadSteamAccounts();
         return finishSave(true);
@@ -324,16 +342,18 @@ export function useSettingsController(params: Params) {
       }
     },
     [
-      appearance,
       applySettings,
       form,
+      getLocalSettings,
       manifestRestoreOnStartup,
-      model,
-      params,
+      onMissingSteamPath,
+      onRefreshCustomCss,
+      onRefreshUsage,
       presenceDefaultShowOnline,
+      rawSettings,
       recheckTestChannel,
+      reloadAppearance,
       reloadSteamAccounts,
-      setField,
       settingsCorrupt,
       showStatus,
     ]
@@ -342,31 +362,32 @@ export function useSettingsController(params: Params) {
   const save = useCallback((): Promise<boolean> => executeSave(false), [executeSave]);
 
   const discard = useCallback(() => {
-    const baseline = model.rawSettings;
+    const baseline = rawSettings;
     applySettings(baseline);
     setPresenceDefaultShowOnline(presenceSavedRef.current);
     setManifestRestoreOnStartup(manifestRestoreSavedRef.current);
-    params.onCustomCssChange(Boolean(baseline.custom_css_enabled));
-    params.onPreviewPersonalWallpaper(
+    onCustomCssChange(Boolean(baseline.custom_css_enabled));
+    onPreviewPersonalWallpaper(
       Boolean(baseline.personal_wallpaper_enabled),
       Number(baseline.personal_wallpaper_opacity ?? 20)
     );
-    params.onPreviewAlternativeCards(
+    onPreviewAlternativeCards(
       Number(baseline.alternative_cards_opacity ?? 100),
       Number(baseline.alternative_cards_fade ?? 50)
     );
-  }, [applySettings, model.rawSettings, params]);
+  }, [applySettings, onCustomCssChange, onPreviewAlternativeCards, onPreviewPersonalWallpaper, rawSettings]);
 
   // Installed in an effect, not during render: concurrent rendering may
   // discard a render, which would leave a stale guard behind. The cleanup
   // only clears its own installation.
   useEffect(() => {
-    const guard: SettingsGuard = { isDirty: () => model.dirty || extraDirty, save, discard };
-    params.guardRef.current = guard;
+    const guard: SettingsGuard = { isDirty: () => dirty || extraDirty, save, discard };
+    const ref = guardRef;
+    ref.current = guard;
     return () => {
-      if (params.guardRef.current === guard) params.guardRef.current = null;
+      if (ref.current === guard) ref.current = null;
     };
-  }, [discard, extraDirty, model.dirty, params.guardRef, save]);
+  }, [dirty, discard, extraDirty, guardRef, save]);
 
   const changeDownloadUpdates = useCallback(
     (enabled: boolean) => {
@@ -378,18 +399,18 @@ export function useSettingsController(params: Params) {
   const reloadSaved = useCallback(async () => {
     try {
       applySettings(await getSettings());
-      await params.onRefreshCustomCss();
+      await onRefreshCustomCss();
       showStatus('Saved settings reloaded. Unsaved edits discarded.', 'info');
     } catch (err) {
       showStatus(`Could not reload settings: ${toErrorMessage(err)}`, 'error');
     }
-  }, [applySettings, params, showStatus]);
+  }, [applySettings, onRefreshCustomCss, showStatus]);
 
   const reset = useCallback(async () => {
-    params.onPreviewPersonalWallpaper(false, 20);
-    params.onPreviewAlternativeCards(100, 50);
+    onPreviewPersonalWallpaper(false, 20);
+    onPreviewAlternativeCards(100, 50);
     try {
-      const hadTestUpdates = Boolean(model.rawSettings.enable_test_updates);
+      const hadTestUpdates = Boolean(rawSettings.enable_test_updates);
       const defaults = await invoke<AppSettings>('reset_settings_to_defaults');
       applySettings(defaults);
       // Reset can stop testing too; leaving the dots on the old channel would
@@ -401,13 +422,23 @@ export function useSettingsController(params: Params) {
         /* best effort */
       }
       showStatus('Settings reset to defaults.', 'success');
-      await params.onRefreshUsage('');
-      await params.onRefreshCustomCss();
-      await appearance.reload();
+      await onRefreshUsage('');
+      await onRefreshCustomCss();
+      await reloadAppearance();
     } catch (err) {
       showStatus(`Could not reset settings: ${toErrorMessage(err)}`, 'error');
     }
-  }, [appearance, applySettings, model, params, recheckTestChannel, showStatus]);
+  }, [
+    applySettings,
+    onPreviewAlternativeCards,
+    onPreviewPersonalWallpaper,
+    onRefreshCustomCss,
+    onRefreshUsage,
+    rawSettings,
+    recheckTestChannel,
+    reloadAppearance,
+    showStatus,
+  ]);
 
   // Reset is destructive (saved settings are replaced by defaults), so the
   // Reset button only opens the confirmation; the actual action stays here.
