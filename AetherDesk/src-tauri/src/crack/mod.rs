@@ -17,11 +17,7 @@ pub mod paths;
 pub mod recovery;
 
 #[cfg(test)]
-pub(crate) use apply::apply_staged_files;
-pub(crate) use apply::{
-    active_tracked_paths, clear_deleted_recovery_entries, remove_applied_crack_files_into,
-    verified_original_paths_on_disk, CrackCleanupPolicy, CrackRemovalOutcome,
-};
+pub(crate) use apply::{active_tracked_paths, apply_staged_files};
 
 use crate::core::backup::GameBackup;
 use std::path::{Path, PathBuf};
@@ -356,6 +352,142 @@ pub fn remove_applied_crack_from_game(
         removed_from_backup,
         missing_original_backups,
     })
+}
+
+/// Result of attempting tracked crack restoration during online conflict cleanup.
+#[derive(Debug, Default)]
+pub(crate) struct OnlineConflictCrackCleanup {
+    pub restored: Vec<PathBuf>,
+    pub deleted: Vec<PathBuf>,
+    pub skipped_unrecognized: Vec<(String, PathBuf, String)>,
+    pub protected_originals: Vec<PathBuf>,
+    pub ran: bool,
+    pub failed: bool,
+}
+
+/// Restores tracked online-fix.me crack files and reports verified originals
+/// that heuristic cleanup must preserve.
+pub(crate) fn cleanup_for_online_conflict<F>(
+    app_id: u32,
+    game_root: &Path,
+    backup: &GameBackup,
+    is_ofme_path: F,
+) -> OnlineConflictCrackCleanup
+where
+    F: Fn(&Path) -> bool,
+{
+    let mut tracked_outcome = apply::CrackRemovalOutcome::default();
+    let mut result = OnlineConflictCrackCleanup::default();
+
+    match apply::active_tracked_paths(app_id, backup) {
+        Ok(active_paths) if !active_paths.is_empty() => {
+            let tracked_is_ofme = active_paths
+                .iter()
+                .any(|rel| is_ofme_path(&game_root.join(rel)));
+            if tracked_is_ofme {
+                result.ran = true;
+                crate::desk_log_info!(
+                    "online",
+                    "AppID {}: clean_online_conflicts running tracked crack removal for {} active file(s)",
+                    app_id,
+                    active_paths.len()
+                );
+                if let Err(err) = apply::remove_applied_crack_files_into(
+                    app_id,
+                    game_root,
+                    backup,
+                    apply::CrackCleanupPolicy::OnlineConflictCleanup,
+                    &mut tracked_outcome,
+                ) {
+                    result.failed = true;
+                    crate::desk_log_warn!(
+                        "online",
+                        "AppID {}: clean_online_conflicts tracked crack removal error ({}); falling back to heuristic cleanup (protected_originals={})",
+                        app_id,
+                        err,
+                        tracked_outcome.verified_originals().len()
+                    );
+                } else if !tracked_outcome.skipped_unrecognized.is_empty() {
+                    result.failed = true;
+                    for (_rel, path, reason) in &tracked_outcome.skipped_unrecognized {
+                        crate::desk_log_warn!(
+                            "online",
+                            "AppID {}: clean_online_conflicts skipped unrecognized tracked file {}: {}; falling back to heuristic cleanup",
+                            app_id,
+                            path.display(),
+                            reason
+                        );
+                    }
+                }
+            } else {
+                crate::desk_log_info!(
+                    "online",
+                    "AppID {}: clean_online_conflicts found {} active tracked crack file(s) with no OFME markers; leaving tracked crack untouched",
+                    app_id,
+                    active_paths.len()
+                );
+            }
+        }
+        Ok(_) => {
+            crate::desk_log_info!(
+                "online",
+                "AppID {}: clean_online_conflicts: no active tracked crack files",
+                app_id
+            );
+        }
+        Err(err) => {
+            crate::desk_log_warn!(
+                "online",
+                "AppID {}: clean_online_conflicts unreadable crack recovery state ({}); falling back to heuristic cleanup",
+                app_id,
+                err
+            );
+        }
+    }
+
+    let mut protected_originals = tracked_outcome.verified_originals();
+    if let Ok(verified_on_disk) = apply::verified_original_paths_on_disk(app_id, game_root, backup)
+    {
+        protected_originals.extend(verified_on_disk);
+    }
+
+    result.restored = tracked_outcome.restored;
+    result.deleted = tracked_outcome.deleted;
+    result.skipped_unrecognized = tracked_outcome.skipped_unrecognized;
+    result.protected_originals = protected_originals;
+    result
+}
+
+/// Drops crack recovery entries that heuristic fallback deleted from disk so
+/// stale active entries never poison subsequent cleanups.
+pub(crate) fn clear_deleted_online_conflict_entries(
+    app_id: u32,
+    game_root: &Path,
+    backup: &GameBackup,
+    skipped_relatives: &[String],
+) {
+    if skipped_relatives.is_empty() {
+        return;
+    }
+    match apply::clear_deleted_recovery_entries(app_id, game_root, backup, skipped_relatives) {
+        Ok(cleared) if cleared > 0 => {
+            crate::desk_log_info!(
+                "online",
+                "AppID {}: clean_online_conflicts cleared {} stale recovery entry(ies) removed by heuristic fallback",
+                app_id,
+                cleared
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            crate::desk_log_warn!(
+                "online",
+                "AppID {}: clean_online_conflicts failed to clear stale recovery entries: {}",
+                app_id,
+                err
+            );
+        }
+    }
 }
 
 /// Error shown when a crack is applied while UCOnline2 is active: the two

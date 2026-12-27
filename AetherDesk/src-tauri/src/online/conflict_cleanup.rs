@@ -3,8 +3,7 @@
 use super::revert::{remove_file_if_present, RESTORE_CHECKPOINT};
 use crate::core::backup::GameBackup;
 use crate::crack::{
-    active_tracked_paths, clear_deleted_recovery_entries, remove_applied_crack_files_into,
-    verified_original_paths_on_disk, CrackCleanupPolicy, CrackRemovalOutcome,
+    cleanup_for_online_conflict, clear_deleted_online_conflict_entries, OnlineConflictCrackCleanup,
 };
 use crate::online::deploy::backup_dir_for;
 use crate::online::state::OnlineStateStore;
@@ -196,101 +195,26 @@ pub(crate) fn clean_online_conflicts(
         .map(|p| normalized_path_key(p))
         .collect();
 
-    let mut tracked_outcome = CrackRemovalOutcome::default();
-    let mut tracked_ran = false;
-    let mut tracked_failed = false;
     let crack_backup = GameBackup::open_existing_in(backup_root, app_id);
-
-    if let Some(crack_backup) = crack_backup.as_ref() {
-        match active_tracked_paths(app_id, crack_backup) {
-            Ok(active_paths) if !active_paths.is_empty() => {
-                let tracked_is_ofme = active_paths.iter().any(|rel| {
-                    let full = game_root.join(rel);
-                    crate::online::foreign::named_is_ofme(&full)
-                        || initial_ofme_keys.contains(&normalized_path_key(&full))
-                });
-                if tracked_is_ofme {
-                    tracked_ran = true;
-                    crate::desk_log_info!(
-                        "online",
-                        "AppID {}: clean_online_conflicts running tracked crack removal for {} active file(s)",
-                        app_id,
-                        active_paths.len()
-                    );
-                    if let Err(err) = remove_applied_crack_files_into(
-                        app_id,
-                        game_root,
-                        crack_backup,
-                        CrackCleanupPolicy::OnlineConflictCleanup,
-                        &mut tracked_outcome,
-                    ) {
-                        tracked_failed = true;
-                        crate::desk_log_warn!(
-                            "online",
-                            "AppID {}: clean_online_conflicts tracked crack removal error ({}); falling back to heuristic cleanup (protected_originals={})",
-                            app_id,
-                            err,
-                            tracked_outcome.verified_originals().len()
-                        );
-                    } else if !tracked_outcome.skipped_unrecognized.is_empty() {
-                        tracked_failed = true;
-                        for (_rel, path, reason) in &tracked_outcome.skipped_unrecognized {
-                            crate::desk_log_warn!(
-                                "online",
-                                "AppID {}: clean_online_conflicts skipped unrecognized tracked file {}: {}; falling back to heuristic cleanup",
-                                app_id,
-                                path.display(),
-                                reason
-                            );
-                        }
-                    }
-                } else {
-                    crate::desk_log_info!(
-                        "online",
-                        "AppID {}: clean_online_conflicts found {} active tracked crack file(s) with no OFME markers; leaving tracked crack untouched",
-                        app_id,
-                        active_paths.len()
-                    );
-                }
-            }
-            Ok(_) => {
-                crate::desk_log_info!(
-                    "online",
-                    "AppID {}: clean_online_conflicts: no active tracked crack files",
-                    app_id
-                );
-            }
-            Err(err) => {
-                crate::desk_log_warn!(
-                    "online",
-                    "AppID {}: clean_online_conflicts unreadable crack recovery state ({}); falling back to heuristic cleanup",
-                    app_id,
-                    err
-                );
-            }
-        }
+    let tracked = if let Some(crack_backup) = crack_backup.as_ref() {
+        cleanup_for_online_conflict(app_id, game_root, crack_backup, |full| {
+            crate::online::foreign::named_is_ofme(full)
+                || initial_ofme_keys.contains(&normalized_path_key(full))
+        })
     } else {
         crate::desk_log_info!(
             "online",
             "AppID {}: clean_online_conflicts: no backup directory for tracked crack",
             app_id
         );
-    }
+        OnlineConflictCrackCleanup::default()
+    };
 
-    let mut protected_originals: HashSet<String> = tracked_outcome
-        .verified_originals()
+    let protected_originals: HashSet<String> = tracked
+        .protected_originals
         .iter()
         .map(|p| normalized_path_key(p))
         .collect();
-    if let Some(crack_backup) = crack_backup.as_ref() {
-        if let Ok(verified_on_disk) =
-            verified_original_paths_on_disk(app_id, game_root, crack_backup)
-        {
-            for path in verified_on_disk {
-                protected_originals.insert(normalized_path_key(&path));
-            }
-        }
-    }
 
     let has_uco2_state = fs::read_to_string(state_path)
         .ok()
@@ -300,8 +224,8 @@ pub(crate) fn clean_online_conflicts(
         backup_dir.join("journal.json").is_file() || backup_dir.join(RESTORE_CHECKPOINT).is_file();
 
     let post_report = crate::online::foreign::scan(game_root);
-    let need_heuristic = !tracked_ran
-        || tracked_failed
+    let need_heuristic = !tracked.ran
+        || tracked.failed
         || post_report.ofme
         || post_report.uco2
         || has_uco2_state
@@ -318,43 +242,29 @@ pub(crate) fn clean_online_conflicts(
         Vec::new()
     };
 
-    // Sync crack recovery state for any skipped entries that the heuristic
-    // fallback just deleted from disk, so stale active entries never poison
-    // subsequent cleanups.
     if let Some(crack_backup) = crack_backup.as_ref() {
-        if !tracked_outcome.skipped_unrecognized.is_empty() {
-            let skipped_relatives: Vec<String> = tracked_outcome
-                .skipped_unrecognized
-                .iter()
-                .map(|(rel, _, _)| rel.clone())
-                .collect();
-            match clear_deleted_recovery_entries(
-                app_id,
-                game_root,
-                crack_backup,
-                &skipped_relatives,
-            ) {
-                Ok(cleared) if cleared > 0 => {
-                    crate::desk_log_info!(
-                        "online",
-                        "AppID {}: clean_online_conflicts cleared {} stale recovery entry(ies) removed by heuristic fallback",
-                        app_id,
-                        cleared
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    crate::desk_log_warn!(
-                        "online",
-                        "AppID {}: clean_online_conflicts failed to clear stale recovery entries: {}",
-                        app_id,
-                        err
-                    );
-                }
-            }
-        }
+        let skipped_relatives: Vec<String> = tracked
+            .skipped_unrecognized
+            .iter()
+            .map(|(rel, _, _)| rel.clone())
+            .collect();
+        clear_deleted_online_conflict_entries(app_id, game_root, crack_backup, &skipped_relatives);
     }
 
+    clear_uco2_state_and_journal(app_id, state_path, &backup_dir)?;
+    Ok(format_cleanup_outcome(
+        app_id,
+        &tracked,
+        &heuristic_removed,
+        &backup_dir,
+    ))
+}
+
+fn clear_uco2_state_and_journal(
+    app_id: u32,
+    state_path: &Path,
+    backup_dir: &Path,
+) -> Result<(), String> {
     // UCO2 is gone: drop the record so the UI reports NotConfigured.
     match fs::read_to_string(state_path) {
         Ok(content) => {
@@ -380,24 +290,32 @@ pub(crate) fn clean_online_conflicts(
     // backups stay on disk for manual recovery.
     remove_file_if_present(&backup_dir.join("journal.json"))?;
     remove_file_if_present(&backup_dir.join(RESTORE_CHECKPOINT))?;
+    Ok(())
+}
 
-    let restored_count = tracked_outcome.restored.len();
-    let total_deleted = tracked_outcome.deleted.len() + heuristic_removed.len();
+fn format_cleanup_outcome(
+    app_id: u32,
+    tracked: &OnlineConflictCrackCleanup,
+    heuristic_removed: &[PathBuf],
+    backup_dir: &Path,
+) -> (String, Option<String>) {
+    let restored_count = tracked.restored.len();
+    let total_deleted = tracked.deleted.len() + heuristic_removed.len();
     crate::desk_log_info!(
         "online",
         "AppID {}: clean_online_conflicts summary: tracked_deleted={}, tracked_restored={}, heuristic_deleted={}, verify_warning={}",
         app_id,
-        tracked_outcome.deleted.len(),
+        tracked.deleted.len(),
         restored_count,
         heuristic_removed.len(),
         !heuristic_removed.is_empty()
     );
 
     if restored_count == 0 && total_deleted == 0 {
-        return Ok((
+        return (
             "No online-fix.me or UCOnline2 files were found in the game folder.".into(),
             None,
-        ));
+        );
     }
 
     if heuristic_removed.is_empty() {
@@ -412,13 +330,13 @@ pub(crate) fn clean_online_conflicts(
                 total_deleted
             )
         };
-        return Ok((message, None));
+        return (message, None);
     }
 
     let warning = cleanup_warning(
         "Crack and UCOnline2 files were removed.",
-        &heuristic_removed,
-        backup_dir.exists().then_some(backup_dir.as_path()),
+        heuristic_removed,
+        backup_dir.exists().then_some(backup_dir),
     );
     let message = if restored_count > 0 {
         format!(
@@ -431,12 +349,13 @@ pub(crate) fn clean_online_conflicts(
             total_deleted
         )
     };
-    Ok((message, Some(warning)))
+    (message, Some(warning))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crack::active_tracked_paths;
     use crate::online::deploy::backup_dir_for;
 
     /// Game with both an online-fix.me crack and a UCOnline2 deploy on disk.
