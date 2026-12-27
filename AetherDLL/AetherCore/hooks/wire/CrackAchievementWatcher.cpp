@@ -14,6 +14,7 @@
 #include "core/AetherCoreState.h"
 #include "core/Logger.h"
 #include "core/Workers.h"
+#include "hooks/steamclient/OwnershipHooks.h"
 #include "hooks/wire/CrackAchievementIngest.h"
 #include "scripting/LuaData.h"
 #include "utils/Strings.h"
@@ -311,6 +312,10 @@ void OnGameLaunched(std::uint32_t appId, achieve::emu::CrackKind kind, const std
     }
     if (s_wakeEvent)
         SetEvent(s_wakeEvent);
+
+    // Pre-warm CUserStats so schema + stats are resident in Steam's RAM before
+    // the first live achievement toast fires.
+    workers::Submit([appId] { hooks::WarmClientUserStatsForApp(appId); });
 
     AC_LOG_INFO(kModule, "App %u: Level 2 emulator watcher armed (kind=%s, dir='%s').", appId,
                 achieve::emu::CrackKindName(kind), gameDir.c_str());

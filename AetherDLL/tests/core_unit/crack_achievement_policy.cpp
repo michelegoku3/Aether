@@ -1,5 +1,6 @@
 #include "cases.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -92,5 +93,42 @@ void CrackAchievementPolicyTest() {
         }
         const auto drained = buf.TakeForApp(200u);
         CHECK_EQ(drained.unlocks.size(), kMaxPendingPerApp);
+    }
+
+    // 5. Native Steam toast payload ABI matches SteamUI CNotificationController::OnAchievementStored
+    {
+        static_assert(sizeof(UserAchievementStoredPayload) == 0x98u, "UserAchievementStored_t must be 152 bytes");
+        static_assert(offsetof(UserAchievementStoredPayload, gameId) == 0x00u);
+        static_assert(offsetof(UserAchievementStoredPayload, groupAchievement) == 0x08u);
+        static_assert(offsetof(UserAchievementStoredPayload, achievementName) == 0x09u);
+        static_assert(offsetof(UserAchievementStoredPayload, curProgress) == 0x8Cu);
+        static_assert(offsetof(UserAchievementStoredPayload, maxProgress) == 0x90u);
+
+        UserAchievementStoredPayload p{};
+        CHECK(BuildAchievementStoredPayload(1091500u, "ACH_FIRST_KILL", p));
+        CHECK_EQ(p.gameId, 1091500ull);
+        CHECK_EQ(p.groupAchievement, 0u);
+        CHECK_EQ(std::string(p.achievementName), std::string("ACH_FIRST_KILL"));
+        CHECK_EQ(p.curProgress, 0u);
+        CHECK_EQ(p.maxProgress, 0u);
+
+        // Rejects invalid inputs.
+        CHECK(!BuildAchievementStoredPayload(0u, "ACH_X", p));
+        CHECK(!BuildAchievementStoredPayload(1091500u, "", p));
+
+        // Safely truncates names >= 128 bytes with null terminator.
+        const std::string longName(150, 'X');
+        CHECK(BuildAchievementStoredPayload(1091500u, longName, p));
+        CHECK_EQ(std::string(p.achievementName).size(), 127u);
+    }
+
+    // 6. Toast source policy: live unlocks emit toast, retroactive startup scans do not
+    {
+        CHECK(ShouldEmitToastForSource("level1_hook"));
+        CHECK(ShouldEmitToastForSource("level2_watcher"));
+        CHECK(ShouldEmitToastForSource("level2_session_end"));
+        CHECK(!ShouldEmitToastForSource("level2_startup"));
+        CHECK(!ShouldEmitToastForSource(""));
+        CHECK(!ShouldEmitToastForSource("unknown"));
     }
 }

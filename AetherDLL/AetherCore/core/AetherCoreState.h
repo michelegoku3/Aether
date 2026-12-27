@@ -82,11 +82,17 @@ struct AchievementStore {
         mutable std::mutex commitMutex;
         achieve::crack::PendingIngestBuffer pending;
         std::unordered_map<std::uint64_t, std::uint32_t> committedUnlocks; // (appId<<32)|internalKey -> time
+        std::unordered_set<std::uint32_t> warmedApps;                      // apps pre-warmed in CUserStats
+        std::atomic<void*> uiCallbackEngine{nullptr};
+        std::atomic<std::int32_t> uiCallbackPipe{0};
+        std::atomic<std::int32_t> uiCallbackUser{0};
         std::atomic<std::uint64_t> ingestedUnlocks{0};
         std::atomic<std::uint64_t> ingestedStats{0};
         std::atomic<std::uint64_t> bufferedCount{0};
         std::atomic<std::uint64_t> dedupSkipped{0};
         std::atomic<std::uint64_t> pipeEvents{0};
+        std::atomic<std::uint64_t> toastsEmitted{0};
+        std::atomic<std::uint64_t> toastsFailed{0};
     };
     CrackAchievementState crack;
 };

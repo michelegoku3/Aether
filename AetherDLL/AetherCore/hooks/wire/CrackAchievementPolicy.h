@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -266,5 +267,41 @@ class PendingIngestBuffer {
     std::unordered_map<std::uint32_t, AppBucket> byApp_;
     std::unordered_set<std::uint32_t> prefetchRequested_;
 };
+
+// Steamworks UserAchievementStored_t callback payload (callback ID 1103 / 0x44F).
+// Layout matches CNotificationController::OnAchievementStored in SteamUI and
+// CUserStats in steamclient64 (152 bytes total).
+#pragma pack(push, 8)
+struct UserAchievementStoredPayload {
+    std::uint64_t gameId = 0;          // +0x00: pure 32-bit appId (high 32 bits must be 0)
+    std::uint8_t groupAchievement = 0; // +0x08
+    char achievementName[128] = {};    // +0x09: null-terminated API name
+    std::uint8_t pad[3] = {};          // +0x89
+    std::uint32_t curProgress = 0;     // +0x8C
+    std::uint32_t maxProgress = 0;     // +0x90
+    std::uint32_t tailPad = 0;         // +0x94
+};
+#pragma pack(pop)
+
+static_assert(sizeof(UserAchievementStoredPayload) == 0x98u, "UserAchievementStoredPayload must be 152 bytes");
+
+inline bool BuildAchievementStoredPayload(std::uint32_t appId, std::string_view apiName,
+                                          UserAchievementStoredPayload& out) noexcept {
+    out = UserAchievementStoredPayload{};
+    if (appId == 0u || apiName.empty())
+        return false;
+    out.gameId = static_cast<std::uint64_t>(appId);
+    out.groupAchievement = 0u;
+    const std::size_t copyLen = apiName.size() < 127u ? apiName.size() : 127u;
+    std::memcpy(out.achievementName, apiName.data(), copyLen);
+    out.achievementName[copyLen] = '\0';
+    return true;
+}
+
+// Retroactive startup imports must never spam toasts on Steam boot; only live
+// unlock sources emit the native Steam achievement notification.
+inline bool ShouldEmitToastForSource(std::string_view source) noexcept {
+    return source == "level1_hook" || source == "level2_watcher" || source == "level2_session_end";
+}
 
 } // namespace ac::achieve::crack

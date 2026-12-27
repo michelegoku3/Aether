@@ -29,6 +29,7 @@
 #include "hooks/license/LicenseManager.h"
 #include "hooks/steamclient/CallbackCopy.h"
 #include "hooks/steamui/AppOverviewHooks.h"
+#include "hooks/wire/CrackAchievementPolicy.h"
 #include "scripting/LuaData.h"
 #include "utils/Paths.h"
 #include "utils/SmartIdLog.h"
@@ -577,6 +578,19 @@ void* h_GetPackageInfo(void* self, std::uint32_t packageId, std::int64_t p3) {
 }
 
 bool h_SendCallbackToPipe(void* engine, HSteamPipe pipe, HSteamUser user, int cb, void* data, int size) {
+    // Capture SteamUI's internal callback pipe so crack achievement ingestion
+    // can emit native UserAchievementStored_t (1103) notifications without any
+    // extra binary pattern.
+    if (engine != nullptr && pipe > 0 && user > 0 &&
+        (static_cast<std::uint32_t>(pipe) & 0xFFFFu) <= constants::kIpcInternalPipeMax) {
+        auto& crack = g_state.achievements.crack;
+        crack.uiCallbackEngine.store(engine, std::memory_order_release);
+        crack.uiCallbackPipe.store(pipe, std::memory_order_release);
+        crack.uiCallbackUser.store(user, std::memory_order_release);
+        AC_LOG_INFO_ONCE(kModule, "SendCallbackToPipe: captured SteamUI internal callback pipe (pipe=%d, user=%d).",
+                         pipe, user);
+    }
+
     // Force the "licenses changed" flag so Steam re-reads ownership when
     // package 0 actually carries entries or Aether's refresh is in flight. On
     // 0-license accounts before package 0 exists, forcing m_bReloadAll triggers
@@ -831,6 +845,135 @@ bool ProbeRealOwnershipOnSteamThread(AppId app) {
                     out.freeLicense ? 1 : 0);
         return false;
     }
+    return false;
+}
+
+namespace {
+
+using CreateInterfaceFn = void* (*)(const char* name, int* returnCode);
+using GetIClientUserStatsFn = void* (*)(void* clientEngine, HSteamUser user, HSteamPipe pipe);
+using RequestCurrentStatsFn = bool (*)(void* clientUserStats, std::uint64_t gameId, bool force);
+
+// SEH-guarded calls into steamclient64's IClientEngine/IClientUserStats vtables
+// (slot 21 = GetIClientUserStats, slot 5 = RequestCurrentStats). Pure PODs so
+// MSVC /EHsc permits __try/__except.
+int TryRequestCurrentStatsSeh(void* clientEngine, HSteamUser user, HSteamPipe pipe, std::uint32_t appId) noexcept {
+    __try {
+        auto** engineVt = *static_cast<void***>(clientEngine);
+        if (!engineVt || !engineVt[21])
+            return -1;
+        auto getUserStats = reinterpret_cast<GetIClientUserStatsFn>(engineVt[21]);
+        void* userStats = getUserStats(clientEngine, user, pipe);
+        if (!userStats)
+            return -2;
+        auto** statsVt = *static_cast<void***>(userStats);
+        if (!statsVt || !statsVt[5])
+            return -3;
+        auto requestStats = reinterpret_cast<RequestCurrentStatsFn>(statsVt[5]);
+        return requestStats(userStats, static_cast<std::uint64_t>(appId), false) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -99;
+    }
+}
+
+int TrySendCallbackSeh(SendCallbackToPipe_t fn, void* engine, HSteamPipe pipe, HSteamUser user, int cb, void* data,
+                       int size) noexcept {
+    __try {
+        return fn(engine, pipe, user, cb, data, size) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -99;
+    }
+}
+
+} // namespace
+
+void WarmClientUserStatsForApp(std::uint32_t appId) {
+    if (appId == 0u)
+        return;
+
+    auto& crack = g_state.achievements.crack;
+    const HSteamPipe uiPipe = crack.uiCallbackPipe.load(std::memory_order_acquire);
+    const HSteamUser uiUser = crack.uiCallbackUser.load(std::memory_order_acquire);
+    if (uiPipe <= 0 || uiUser <= 0) {
+        AC_LOG_DEBUG("CrackAch", "App %u: skipping CUserStats pre-warm (SteamUI pipe not captured yet).", appId);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(crack.mutex);
+        if (!crack.warmedApps.insert(appId).second)
+            return;
+    }
+
+    HMODULE sc = GetModuleHandleA("steamclient64.dll");
+    if (!sc) {
+        AC_LOG_WARN("CrackAch", "App %u: steamclient64.dll handle unavailable for CUserStats pre-warm.", appId);
+        return;
+    }
+    auto createIface = reinterpret_cast<CreateInterfaceFn>(GetProcAddress(sc, "CreateInterface"));
+    if (!createIface) {
+        AC_LOG_WARN("CrackAch", "App %u: CreateInterface export missing in steamclient64.dll.", appId);
+        return;
+    }
+
+    int rc = 0;
+    void* clientEngine = createIface("CLIENTENGINE_INTERFACE_VERSION005", &rc);
+    if (!clientEngine) {
+        AC_LOG_WARN("CrackAch", "App %u: CLIENTENGINE_INTERFACE_VERSION005 unavailable (rc=%d).", appId, rc);
+        return;
+    }
+
+    const int res = TryRequestCurrentStatsSeh(clientEngine, uiUser, uiPipe, appId);
+    if (res >= 0) {
+        AC_LOG_INFO(
+            "CrackAch",
+            "App %u: pre-warmed CUserStats via IClientUserStats::RequestCurrentStats (res=%d, pipe=%d, user=%d).",
+            appId, res, uiPipe, uiUser);
+    } else {
+        AC_LOG_WARN("CrackAch", "App %u: IClientUserStats::RequestCurrentStats pre-warm failed (code=%d).", appId, res);
+    }
+}
+
+bool EmitAchievementStoredToUi(std::uint32_t appId, std::string_view apiName) {
+    auto& crack = g_state.achievements.crack;
+    if (!o_SendCallbackToPipe) {
+        crack.toastsFailed.fetch_add(1, std::memory_order_relaxed);
+        AC_LOG_WARN("CrackAch", "App %u: cannot emit toast for '%.*s' (SendCallbackToPipe hook inactive).", appId,
+                    static_cast<int>(apiName.size()), apiName.data());
+        return false;
+    }
+
+    void* engine = crack.uiCallbackEngine.load(std::memory_order_acquire);
+    const HSteamPipe uiPipe = crack.uiCallbackPipe.load(std::memory_order_acquire);
+    const HSteamUser uiUser = crack.uiCallbackUser.load(std::memory_order_acquire);
+    if (!engine || uiPipe <= 0 || uiUser <= 0) {
+        crack.toastsFailed.fetch_add(1, std::memory_order_relaxed);
+        AC_LOG_WARN("CrackAch", "App %u: cannot emit toast for '%.*s' (SteamUI callback pipe not captured yet).", appId,
+                    static_cast<int>(apiName.size()), apiName.data());
+        return false;
+    }
+
+    WarmClientUserStatsForApp(appId);
+
+    achieve::crack::UserAchievementStoredPayload payload{};
+    if (!achieve::crack::BuildAchievementStoredPayload(appId, apiName, payload)) {
+        crack.toastsFailed.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    const int res = TrySendCallbackSeh(o_SendCallbackToPipe, engine, uiPipe, uiUser,
+                                       constants::achievement_cb::kUserAchievementStored, &payload,
+                                       static_cast<int>(sizeof(payload)));
+    if (res > 0) {
+        crack.toastsEmitted.fetch_add(1, std::memory_order_relaxed);
+        AC_LOG_INFO("CrackAch", "App %u: emitted native Steam achievement toast for '%s' (cb=1103, pipe=%d, user=%d).",
+                    appId, payload.achievementName, uiPipe, uiUser);
+        return true;
+    }
+
+    crack.toastsFailed.fetch_add(1, std::memory_order_relaxed);
+    AC_LOG_WARN("CrackAch", "App %u: SendCallbackToPipe(1103) failed for '%s' (res=%d, pipe=%d, user=%d).", appId,
+                payload.achievementName, res, uiPipe, uiUser);
     return false;
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 #include "framework.h"
 #include "core/SteamTypes.h"
@@ -38,5 +39,14 @@ bool ProbeRealOwnershipOnSteamThread(steam::AppId app);
 // Stops and joins the unlock-summary debounce thread. Safe to call when the
 // hooks were never installed. Called from dllmain::Shutdown.
 void ShutdownOwnershipHooks();
+
+// Pre-warms CUserStats in-memory cache for `appId` via steamclient64's public
+// CreateInterface("CLIENTENGINE_INTERFACE_VERSION005") -> IClientUserStats::
+// RequestCurrentStats so SteamUI's toast handler can resolve name/desc/icon.
+void WarmClientUserStatsForApp(std::uint32_t appId);
+
+// Emits a native UserAchievementStored_t (callback 1103) to SteamUI's internal
+// pipe via the already-hooked SendCallbackToPipe trampoline.
+bool EmitAchievementStoredToUi(std::uint32_t appId, std::string_view apiName);
 
 } // namespace ac::hooks

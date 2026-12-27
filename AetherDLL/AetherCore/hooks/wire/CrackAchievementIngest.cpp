@@ -15,6 +15,7 @@
 #include "core/PayloadConfig.h"
 #include "core/Workers.h"
 #include "credentials/CredentialStore.h"
+#include "hooks/steamclient/OwnershipHooks.h"
 #include "hooks/wire/AchievementBackup.h"
 #include "hooks/wire/AchievementStatsSchema.h"
 #include "hooks/wire/AchievementUi.h"
@@ -261,6 +262,10 @@ void CommitUnlockOnWorker(std::uint32_t appId, const std::string& apiName, std::
     AC_LOG_INFO(kModule,
                 "*** CRACK ACHIEVEMENT COMMITTED *** app=%u api='%s' key=%u (bucket=%u bit=%u) time=%u source=%s",
                 appId, apiName.c_str(), internalKey, bucket, bit, finalTime, source.c_str());
+
+    if (achieve::crack::ShouldEmitToastForSource(source)) {
+        hooks::EmitAchievementStoredToUi(appId, apiName);
+    }
 }
 
 void CommitStatOnWorker(std::uint32_t appId, const std::string& statName, float value, bool isFloat,
