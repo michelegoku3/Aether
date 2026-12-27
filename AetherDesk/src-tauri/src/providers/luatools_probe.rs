@@ -20,7 +20,31 @@ const AVAILABILITY_COOLDOWN_DEFAULT: Duration = Duration::from_secs(90);
 const AVAILABILITY_COOLDOWN_MIN_SECS: u64 = 15;
 const AVAILABILITY_COOLDOWN_MAX_SECS: u64 = 300;
 
-type InFlightMap = HashMap<u32, tokio::sync::watch::Receiver<Option<Option<bool>>>>;
+type WaiterRx = tokio::sync::watch::Receiver<Option<Option<bool>>>;
+type InFlightMap = HashMap<u32, WaiterRx>;
+
+struct ClaimedProbes {
+    leaders: Vec<(u32, InFlightGuard)>,
+    waiters: Vec<(u32, WaiterRx)>,
+    cooldown_skipped: usize,
+}
+
+struct ProbeBatchOutcome {
+    fresh: Vec<(u32, bool)>,
+    fetched: usize,
+    available_count: usize,
+    cooldown_skipped: usize,
+}
+
+struct ProbeTaskConfig {
+    client: reqwest::Client,
+    semaphore: Arc<Semaphore>,
+    endpoint: Arc<String>,
+    circuit: Arc<Mutex<CircuitState>>,
+    timeout_secs: u64,
+    pacing: Duration,
+    default_cooldown: Duration,
+}
 
 /// Explicit circuit-breaker state for LuaTools `check_apis` probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +178,172 @@ impl AvailabilityProber {
         }
     }
 
+    fn partition_cached(
+        &self,
+        unique: Vec<u32>,
+        now: Instant,
+    ) -> (HashMap<u32, bool>, Vec<u32>, usize) {
+        let mut results = HashMap::with_capacity(unique.len());
+        let Ok(guard) = self.cache.lock() else {
+            return (results, unique, 0);
+        };
+        let mut need_probe = Vec::new();
+        let mut cache_hits = 0usize;
+        for app_id in unique {
+            let fresh_hit = guard
+                .get(&app_id)
+                .filter(|(_, fetched_at)| now.duration_since(*fetched_at) < self.cache_ttl);
+            if let Some(&(available, _)) = fresh_hit {
+                results.insert(app_id, available);
+                cache_hits += 1;
+            } else {
+                need_probe.push(app_id);
+            }
+        }
+        (results, need_probe, cache_hits)
+    }
+
+    fn claim_leaders(&self, need_probe: Vec<u32>) -> ClaimedProbes {
+        let mut waiters = Vec::new();
+        let mut leaders = Vec::new();
+        let mut cooldown_skipped = 0usize;
+
+        for app_id in need_probe {
+            // Check already in-flight first so waiters can join active leaders
+            // even if a cooldown tripped mid-batch.
+            if let Some(rx) = self
+                .in_flight
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&app_id).cloned())
+            {
+                waiters.push((app_id, rx));
+                continue;
+            }
+            if Self::cooldown_remaining(&self.circuit).is_some() {
+                cooldown_skipped += 1;
+                continue;
+            }
+            // Double-checked insert under the in_flight lock.
+            let Ok(mut guard) = self.in_flight.lock() else {
+                continue;
+            };
+            if let Some(rx) = guard.get(&app_id) {
+                waiters.push((app_id, rx.clone()));
+                continue;
+            }
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            guard.insert(app_id, rx);
+            leaders.push((
+                app_id,
+                InFlightGuard {
+                    in_flight: Arc::clone(&self.in_flight),
+                    app_id,
+                    tx: Some(tx),
+                },
+            ));
+        }
+
+        ClaimedProbes {
+            leaders,
+            waiters,
+            cooldown_skipped,
+        }
+    }
+
+    async fn execute_probes(
+        &self,
+        endpoint_url: &str,
+        leaders: Vec<(u32, InFlightGuard)>,
+    ) -> ProbeBatchOutcome {
+        let leader_count = leaders.len();
+        if leader_count == 0 {
+            return ProbeBatchOutcome {
+                fresh: Vec::new(),
+                fetched: 0,
+                available_count: 0,
+                cooldown_skipped: 0,
+            };
+        }
+
+        let timeout_secs = if leader_count == 1 {
+            AVAILABILITY_SINGLE_TIMEOUT_SECONDS
+        } else {
+            AVAILABILITY_BATCH_TIMEOUT_SECONDS
+        };
+        let client = http::shared_client(timeout_secs);
+        let semaphore = Arc::new(Semaphore::new(self.concurrency));
+        let endpoint = Arc::new(endpoint_url.to_string());
+        let mut tasks = JoinSet::new();
+
+        for (idx, (app_id, guard)) in leaders.into_iter().enumerate() {
+            let cfg = ProbeTaskConfig {
+                client: client.clone(),
+                semaphore: Arc::clone(&semaphore),
+                endpoint: Arc::clone(&endpoint),
+                circuit: Arc::clone(&self.circuit),
+                timeout_secs,
+                pacing: if leader_count > 1 && idx > 0 {
+                    self.batch_pacing
+                } else {
+                    Duration::ZERO
+                },
+                default_cooldown: self.default_cooldown,
+            };
+            tasks.spawn(probe_single_app(app_id, guard, cfg));
+        }
+
+        let mut outcome = ProbeBatchOutcome {
+            fresh: Vec::new(),
+            fetched: 0,
+            available_count: 0,
+            cooldown_skipped: 0,
+        };
+        while let Some(joined) = tasks.join_next().await {
+            let Ok((app_id, available, skipped)) = joined else {
+                continue;
+            };
+            if skipped {
+                outcome.cooldown_skipped += 1;
+            } else if let Some(available) = available {
+                outcome.fetched += 1;
+                if available {
+                    outcome.available_count += 1;
+                }
+                outcome.fresh.push((app_id, available));
+            }
+        }
+        outcome
+    }
+
+    async fn collect_results(
+        &self,
+        results: &mut HashMap<u32, bool>,
+        fresh: Vec<(u32, bool)>,
+        waiters: Vec<(u32, WaiterRx)>,
+    ) {
+        if !fresh.is_empty() {
+            let stamped = Instant::now();
+            if let Ok(mut guard) = self.cache.lock() {
+                for &(app_id, available) in &fresh {
+                    guard.insert(app_id, (available, stamped));
+                }
+            }
+            for (app_id, available) in fresh {
+                results.insert(app_id, available);
+            }
+        }
+
+        for (app_id, mut rx) in waiters {
+            let Ok(value) = rx.wait_for(|v| v.is_some()).await else {
+                continue;
+            };
+            if let Some(Some(available)) = *value {
+                results.insert(app_id, available);
+            }
+        }
+    }
+
     pub(crate) async fn check_bulk(
         &self,
         endpoint_url: &str,
@@ -168,25 +358,7 @@ impl AvailabilityProber {
         }
         let requested = unique.len();
 
-        let now = Instant::now();
-        let mut results = HashMap::with_capacity(requested);
-        let mut need_probe = Vec::new();
-        let mut cache_hits = 0usize;
-        if let Ok(guard) = self.cache.lock() {
-            for app_id in unique {
-                if let Some(&(available, fetched_at)) = guard.get(&app_id) {
-                    if now.duration_since(fetched_at) < self.cache_ttl {
-                        results.insert(app_id, available);
-                        cache_hits += 1;
-                        continue;
-                    }
-                }
-                need_probe.push(app_id);
-            }
-        } else {
-            need_probe = unique;
-        }
-
+        let (mut results, need_probe, cache_hits) = self.partition_cached(unique, Instant::now());
         if need_probe.is_empty() {
             crate::desk_log_debug!(
                 "luatools",
@@ -198,197 +370,27 @@ impl AvailabilityProber {
             return results;
         }
 
-        let mut waiters: Vec<(u32, tokio::sync::watch::Receiver<Option<Option<bool>>>)> =
-            Vec::new();
-        let mut leaders: Vec<(u32, InFlightGuard)> = Vec::new();
-        let mut cooldown_skipped = 0usize;
-
-        for app_id in need_probe {
-            // Check already in-flight first so waiters can join active leaders
-            // even if a cooldown tripped mid-batch.
-            if let Ok(guard) = self.in_flight.lock() {
-                if let Some(rx) = guard.get(&app_id) {
-                    waiters.push((app_id, rx.clone()));
-                    continue;
-                }
-            }
-            if Self::cooldown_remaining(&self.circuit).is_some() {
-                cooldown_skipped += 1;
-                continue;
-            }
-            // Double-checked insert under the in_flight lock.
-            if let Ok(mut guard) = self.in_flight.lock() {
-                if let Some(rx) = guard.get(&app_id) {
-                    waiters.push((app_id, rx.clone()));
-                    continue;
-                }
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                guard.insert(app_id, rx);
-                leaders.push((
-                    app_id,
-                    InFlightGuard {
-                        in_flight: Arc::clone(&self.in_flight),
-                        app_id,
-                        tx: Some(tx),
-                    },
-                ));
-            }
-        }
-
+        let ClaimedProbes {
+            leaders,
+            waiters,
+            mut cooldown_skipped,
+        } = self.claim_leaders(need_probe);
         let inflight_hits = waiters.len();
-        let leader_count = leaders.len();
-        let mut fetched = 0usize;
-        let mut available_count = 0usize;
+        let batch = self.execute_probes(endpoint_url, leaders).await;
+        cooldown_skipped += batch.cooldown_skipped;
 
-        if leader_count > 0 {
-            let timeout_secs = if leader_count == 1 {
-                AVAILABILITY_SINGLE_TIMEOUT_SECONDS
-            } else {
-                AVAILABILITY_BATCH_TIMEOUT_SECONDS
-            };
-            let client = http::shared_client(timeout_secs);
-            let semaphore = Arc::new(Semaphore::new(self.concurrency));
-            let endpoint = Arc::new(endpoint_url.to_string());
-            let mut tasks = JoinSet::new();
+        self.collect_results(&mut results, batch.fresh, waiters)
+            .await;
 
-            for (idx, (app_id, guard)) in leaders.into_iter().enumerate() {
-                let client = client.clone();
-                let semaphore = Arc::clone(&semaphore);
-                let endpoint = Arc::clone(&endpoint);
-                let circuit = Arc::clone(&self.circuit);
-                let pacing = if leader_count > 1 && idx > 0 {
-                    self.batch_pacing
-                } else {
-                    Duration::ZERO
-                };
-                let default_cooldown = self.default_cooldown;
-
-                tasks.spawn(async move {
-                    let Ok(_permit) = semaphore.acquire_owned().await else {
-                        guard.finish(None);
-                        return (app_id, None, false);
-                    };
-                    if Self::cooldown_remaining(&circuit).is_some() {
-                        guard.finish(None);
-                        return (app_id, None, true);
-                    }
-                    if !pacing.is_zero() {
-                        tokio::time::sleep(pacing).await;
-                        if Self::cooldown_remaining(&circuit).is_some() {
-                            guard.finish(None);
-                            return (app_id, None, true);
-                        }
-                    }
-
-                    let response = match client
-                        .get(endpoint.as_str())
-                        .header(reqwest::header::USER_AGENT, DIRECT_CHECK_USER_AGENT)
-                        .query(&[("appid", app_id)])
-                        .timeout(Duration::from_secs(timeout_secs))
-                        .send()
-                        .await
-                    {
-                        Ok(resp) => resp,
-                        Err(err) => {
-                            crate::desk_log_debug!(
-                                "luatools",
-                                "check_apis request failed app_id={}: {}",
-                                app_id,
-                                err
-                            );
-                            guard.finish(None);
-                            return (app_id, None, false);
-                        }
-                    };
-
-                    let status = response.status();
-                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || status == reqwest::StatusCode::FORBIDDEN
-                    {
-                        let cooldown =
-                            parse_retry_after_cooldown(response.headers(), default_cooldown);
-                        Self::trip_cooldown(&circuit, cooldown);
-                        crate::desk_log_warn!(
-                            "luatools",
-                            "check_apis circuit breaker tripped: HTTP {} app_id={} cooldown_secs={}",
-                            status.as_u16(),
-                            app_id,
-                            cooldown.as_secs()
-                        );
-                        guard.finish(None);
-                        return (app_id, None, false);
-                    }
-                    if !status.is_success() {
-                        crate::desk_log_debug!(
-                            "luatools",
-                            "check_apis non-success HTTP {} app_id={}",
-                            status.as_u16(),
-                            app_id
-                        );
-                        guard.finish(None);
-                        return (app_id, None, false);
-                    }
-
-                    let available = match response.json::<HashMap<String, String>>().await {
-                        Ok(statuses) => Some(!rank_available_sources(&statuses).is_empty()),
-                        Err(err) => {
-                            crate::desk_log_debug!(
-                                "luatools",
-                                "check_apis JSON parse failed app_id={}: {}",
-                                app_id,
-                                err
-                            );
-                            None
-                        }
-                    };
-                    guard.finish(available);
-                    (app_id, available, false)
-                });
-            }
-
-            let mut fresh = Vec::new();
-            while let Some(joined) = tasks.join_next().await {
-                if let Ok((app_id, outcome, skipped)) = joined {
-                    if skipped {
-                        cooldown_skipped += 1;
-                    } else if let Some(available) = outcome {
-                        fetched += 1;
-                        if available {
-                            available_count += 1;
-                        }
-                        results.insert(app_id, available);
-                        fresh.push((app_id, available));
-                    }
-                }
-            }
-
-            if !fresh.is_empty() {
-                let stamped = Instant::now();
-                if let Ok(mut guard) = self.cache.lock() {
-                    for (app_id, available) in fresh {
-                        guard.insert(app_id, (available, stamped));
-                    }
-                }
-            }
-        }
-
-        for (app_id, mut rx) in waiters {
-            if let Ok(value) = rx.wait_for(|v| v.is_some()).await {
-                if let Some(Some(available)) = *value {
-                    results.insert(app_id, available);
-                }
-            }
-        }
-
-        if fetched > 0 || cooldown_skipped > 0 || inflight_hits > 0 {
+        if batch.fetched > 0 || cooldown_skipped > 0 || inflight_hits > 0 {
             crate::desk_log_info!(
                 "luatools",
                 "Availability probe requested={} cache_hits={} inflight_hits={} fetched={} available={} cooldown_skipped={} elapsed_ms={}",
                 requested,
                 cache_hits,
                 inflight_hits,
-                fetched,
-                available_count,
+                batch.fetched,
+                batch.available_count,
                 cooldown_skipped,
                 started.elapsed().as_millis()
             );
@@ -396,6 +398,91 @@ impl AvailabilityProber {
 
         results
     }
+}
+
+async fn probe_single_app(
+    app_id: u32,
+    guard: InFlightGuard,
+    cfg: ProbeTaskConfig,
+) -> (u32, Option<bool>, bool) {
+    let Ok(_permit) = cfg.semaphore.acquire_owned().await else {
+        guard.finish(None);
+        return (app_id, None, false);
+    };
+    if AvailabilityProber::cooldown_remaining(&cfg.circuit).is_some() {
+        guard.finish(None);
+        return (app_id, None, true);
+    }
+    if !cfg.pacing.is_zero() {
+        tokio::time::sleep(cfg.pacing).await;
+        if AvailabilityProber::cooldown_remaining(&cfg.circuit).is_some() {
+            guard.finish(None);
+            return (app_id, None, true);
+        }
+    }
+
+    let response = match cfg
+        .client
+        .get(cfg.endpoint.as_str())
+        .header(reqwest::header::USER_AGENT, DIRECT_CHECK_USER_AGENT)
+        .query(&[("appid", app_id)])
+        .timeout(Duration::from_secs(cfg.timeout_secs))
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            crate::desk_log_debug!(
+                "luatools",
+                "check_apis request failed app_id={}: {}",
+                app_id,
+                err
+            );
+            guard.finish(None);
+            return (app_id, None, false);
+        }
+    };
+
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status == reqwest::StatusCode::FORBIDDEN
+    {
+        let cooldown = parse_retry_after_cooldown(response.headers(), cfg.default_cooldown);
+        AvailabilityProber::trip_cooldown(&cfg.circuit, cooldown);
+        crate::desk_log_warn!(
+            "luatools",
+            "check_apis circuit breaker tripped: HTTP {} app_id={} cooldown_secs={}",
+            status.as_u16(),
+            app_id,
+            cooldown.as_secs()
+        );
+        guard.finish(None);
+        return (app_id, None, false);
+    }
+    if !status.is_success() {
+        crate::desk_log_debug!(
+            "luatools",
+            "check_apis non-success HTTP {} app_id={}",
+            status.as_u16(),
+            app_id
+        );
+        guard.finish(None);
+        return (app_id, None, false);
+    }
+
+    let available = match response.json::<HashMap<String, String>>().await {
+        Ok(statuses) => Some(!rank_available_sources(&statuses).is_empty()),
+        Err(err) => {
+            crate::desk_log_debug!(
+                "luatools",
+                "check_apis JSON parse failed app_id={}: {}",
+                app_id,
+                err
+            );
+            None
+        }
+    };
+    guard.finish(available);
+    (app_id, available, false)
 }
 
 fn availability_prober() -> &'static AvailabilityProber {
