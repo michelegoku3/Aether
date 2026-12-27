@@ -391,8 +391,12 @@ fn main() {
 fn try_run_apply_update() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     let position = args.iter().position(|arg| arg == "--apply-update")?;
-    let staging = args.get(position + 1)?;
-    let install_root = std::path::Path::new(args.get(position + 2)?);
+    let (Some(staging), Some(install_root_arg)) = (args.get(position + 1), args.get(position + 2))
+    else {
+        eprintln!("Usage: AetherDesk.exe --apply-update <staging> <install_root>");
+        return Some(2);
+    };
+    let install_root = std::path::Path::new(install_root_arg);
     // The helper is a copy living in %TEMP%: log into the installation it is
     // updating, or the apply failures are written where nobody reads them. A
     // relative path is refused rather than resolved against the current
@@ -412,7 +416,12 @@ fn try_run_apply_update() -> Option<i32> {
 fn try_run_uninstall_desk() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     let position = args.iter().position(|arg| arg == "--uninstall-desk")?;
-    let install_root = args.get(position + 1)?;
+    let Some(install_root) = args.get(position + 1) else {
+        eprintln!(
+            "Usage: AetherDesk.exe --uninstall-desk <install_root> (--delete-user-data|--keep-user-data)"
+        );
+        return Some(2);
+    };
     let delete_user_data = args.iter().any(|arg| arg == "--delete-user-data");
     Some(crate::updater::desk::run_uninstall(
         std::path::Path::new(install_root),

@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -246,6 +246,7 @@ const FOLLOWER_WAIT: Duration = Duration::from_secs(25);
 #[derive(Clone)]
 struct CachedLookup {
     at: Instant,
+    generation: u64,
     /// `Err` is stored too: a failing lookup must be deduplicated as well, or
     /// the retry storm simply moves to the error path.
     result: Result<GithubRelease, String>,
@@ -255,8 +256,31 @@ pub(crate) struct LookupSlot {
     cached: Mutex<Option<CachedLookup>>,
     /// True while one caller is performing the network lookup for this key.
     in_flight: AtomicBool,
-    /// Signalled when the owner publishes its result.
+    /// Monotonic token assigned to each lookup owner so late or timed-out
+    /// callers cannot overwrite a newer cached result or clear another owner.
+    generation: AtomicU64,
+    /// Signalled when the owner publishes its result or drops without finishing.
     done: Notify,
+}
+
+/// Releases `LookupSlot::in_flight` on drop so task cancellation or panic never
+/// stalls concurrent waiters for the full `FOLLOWER_WAIT` window.
+struct InFlightGuard<'a> {
+    slot: &'a LookupSlot,
+    token: u64,
+    finished: bool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if self.slot.generation.load(AtomicOrdering::SeqCst) == self.token {
+            self.slot.in_flight.store(false, AtomicOrdering::SeqCst);
+        }
+        self.slot.done.notify_waiters();
+    }
 }
 
 fn lookup_registry() -> &'static Mutex<HashMap<String, Arc<LookupSlot>>> {
@@ -302,6 +326,32 @@ pub(crate) fn publish_for_tests(slot: &LookupSlot, result: Result<GithubRelease,
     slot.publish(result);
 }
 
+#[cfg(test)]
+pub(crate) fn acquire_token_for_tests(slot: &LookupSlot) -> Option<u64> {
+    slot.try_acquire().map(|mut guard| {
+        guard.finished = true;
+        slot.in_flight.store(false, AtomicOrdering::SeqCst);
+        guard.token
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn publish_with_token_for_tests(
+    slot: &LookupSlot,
+    token: u64,
+    result: Result<GithubRelease, String>,
+) {
+    slot.publish_with_token(token, result);
+}
+
+#[cfg(test)]
+pub(crate) fn drop_guard_releases_in_flight_for_tests(slot: &LookupSlot) -> bool {
+    let guard = slot.try_acquire().expect("slot should be free");
+    assert!(slot.in_flight.load(AtomicOrdering::SeqCst));
+    drop(guard);
+    !slot.in_flight.load(AtomicOrdering::SeqCst)
+}
+
 fn lookup_slot(key: &str) -> Arc<LookupSlot> {
     let mut registry = lookup_registry()
         .lock()
@@ -312,6 +362,7 @@ fn lookup_slot(key: &str) -> Arc<LookupSlot> {
             Arc::new(LookupSlot {
                 cached: Mutex::new(None),
                 in_flight: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
                 done: Notify::new(),
             })
         })
@@ -333,19 +384,47 @@ impl LookupSlot {
         (cached.at.elapsed() < ttl).then(|| cached.clone())
     }
 
-    fn publish(&self, result: Result<GithubRelease, String>) {
+    fn try_acquire(&self) -> Option<InFlightGuard<'_>> {
+        self.in_flight
+            .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
+            .ok()
+            .map(|_| {
+                let token = self.generation.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                InFlightGuard {
+                    slot: self,
+                    token,
+                    finished: false,
+                }
+            })
+    }
+
+    fn publish_with_token(&self, token: u64, result: Result<GithubRelease, String>) {
         {
             let mut guard = self
                 .cached
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some(CachedLookup {
-                at: Instant::now(),
-                result,
-            });
+            let should_store = guard
+                .as_ref()
+                .is_none_or(|existing| token >= existing.generation);
+            if should_store {
+                *guard = Some(CachedLookup {
+                    at: Instant::now(),
+                    generation: token,
+                    result,
+                });
+            }
         }
-        self.in_flight.store(false, AtomicOrdering::SeqCst);
+        if self.generation.load(AtomicOrdering::SeqCst) == token {
+            self.in_flight.store(false, AtomicOrdering::SeqCst);
+        }
         self.done.notify_waiters();
+    }
+
+    #[cfg(test)]
+    fn publish(&self, result: Result<GithubRelease, String>) {
+        let token = self.generation.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        self.publish_with_token(token, result);
     }
 }
 
@@ -548,11 +627,8 @@ impl GithubReleaseManager {
 
         // Single owner: whoever wins this race performs the network lookup; a
         // concurrent caller waits for that result instead of duplicating it.
-        let owner = slot
-            .in_flight
-            .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
-            .is_ok();
-        if !owner {
+        let mut owner_guard = slot.try_acquire();
+        if owner_guard.is_none() {
             crate::desk_log_info!(
                 "updater",
                 "Release lookup for {:?} already in flight; joining it (origin={})",
@@ -575,8 +651,10 @@ impl GithubReleaseManager {
             if let Some(cached) = slot.fresh() {
                 return cached.result;
             }
-            // The owner is gone (or slower than the wait window): fall through
-            // and answer this caller directly rather than returning nothing.
+            // The owner exited without publishing or timed out: try to become
+            // the new owner; if the slow owner still holds `in_flight`, answer
+            // directly without clobbering the owner's slot state.
+            owner_guard = slot.try_acquire();
         }
 
         crate::desk_log_info!(
@@ -595,7 +673,10 @@ impl GithubReleaseManager {
                 Err(_) => {}
             }
         }
-        slot.publish(result.clone());
+        if let Some(mut guard) = owner_guard {
+            guard.finished = true;
+            slot.publish_with_token(guard.token, result.clone());
+        }
         result
     }
 

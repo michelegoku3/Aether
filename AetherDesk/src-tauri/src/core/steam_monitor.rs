@@ -16,6 +16,7 @@
 //! (manual Steam close, downstream failed spawn).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
@@ -29,6 +30,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(1000);
 
 static STEAM_RUNNING: AtomicBool = AtomicBool::new(false);
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 /// True when the monitor's last scan found Steam running.
 /// O(1) read: runs no scan (that belongs to the poller thread).
@@ -36,17 +38,28 @@ pub fn is_steam_running() -> bool {
     STEAM_RUNNING.load(Ordering::Relaxed)
 }
 
+/// Atomically updates the cached state and returns `true` when it changed.
+fn swap_state(running: bool) -> bool {
+    STEAM_RUNNING.swap(running, Ordering::Relaxed) != running
+}
+
 /// Opportunistic update from the start/restart commands: after a kill or a
 /// successful spawn the UI reacts immediately, the poller corrects any errors
-/// on the next scan.
+/// on the next scan. Emits `STEAM_RUNTIME_EVENT` on transitions so the poller
+/// observing the same new value does not swallow the notification.
 pub fn mark(running: bool) {
-    STEAM_RUNNING.store(running, Ordering::Relaxed);
+    if swap_state(running) {
+        if let Some(handle) = APP_HANDLE.get() {
+            let _ = handle.emit(STEAM_RUNTIME_EVENT, running);
+        }
+    }
 }
 
 /// Starts the poller (idempotent: further calls are no-ops) and runs an
 /// initial synchronous scan right away so the state is correct even before
 /// the first tick — no UI "loading" window after opening.
 pub fn start(app: AppHandle) {
+    let _ = APP_HANDLE.set(app.clone());
     if MONITOR_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -93,4 +106,18 @@ pub fn start(app: AppHandle) {
             }
         })
         .expect("failed to spawn steam-monitor thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_state_reports_only_real_transitions() {
+        let _ = swap_state(false);
+        assert!(swap_state(true));
+        assert!(!swap_state(true));
+        assert!(swap_state(false));
+        assert!(!swap_state(false));
+    }
 }

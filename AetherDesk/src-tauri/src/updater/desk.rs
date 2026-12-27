@@ -469,7 +469,15 @@ pub fn run_apply_update(staging: &Path, install_root: &Path) -> i32 {
     match apply_update(staging, install_root) {
         Ok(exe) => {
             crate::desk_log_info!("updater", "Update applied; relaunching {}", exe.display());
-            let _ = Command::new(&exe).spawn();
+            if let Err(error) = Command::new(&exe).spawn() {
+                crate::desk_log_error!(
+                    "updater",
+                    "Update applied but failed to relaunch {}: {}",
+                    exe.display(),
+                    error
+                );
+                return 1;
+            }
             0
         }
         Err(failure) => {
@@ -603,8 +611,17 @@ pub fn schedule_uninstall(delete_user_data: bool) -> Result<(), String> {
         std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
     let install_root = super::desk_uninstall::validate_target(&LocalAppPaths::install_root())?;
     let helper = create_unique_uninstall_helper_path()?;
+    let expected_sha256 = crate::external_tools::manifest::sha256_file(&current_exe)?;
     fs::copy(&current_exe, &helper)
         .map_err(|e| format!("Failed to stage uninstaller helper: {e}"))?;
+    if let Err(error) = crate::updater::github::verify_file_sha256(
+        &helper,
+        Some(&expected_sha256),
+        "uninstall_helper",
+    ) {
+        let _ = fs::remove_file(&helper);
+        return Err(error);
+    }
 
     let mut cmd = Command::new(&helper);
     // Run from system temp so the helper's cwd cannot lock install_root.
@@ -689,18 +706,20 @@ fn schedule_helper_self_delete() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Pass paths via environment variables so cmd.exe expands them without
+        // shell-escaping hazards from spaces, ampersands, or carets.
         // ping ≈ 3s delay without needing timeout.exe / PowerShell policies.
-        let remove_dir = helper
-            .parent()
-            .map(|p| format!(" & rd /Q \"{}\"", p.display()))
-            .unwrap_or_default();
-        let cmdline = format!(
-            "ping 127.0.0.1 -n 4 > nul & del /F /Q \"{}\"{remove_dir}",
-            helper.display()
-        );
-        let _ = Command::new("cmd")
-            .args(["/C", &cmdline])
+        let mut cmd = Command::new("cmd");
+        cmd.env("AETHER_SELF_DEL_EXE", &helper);
+        let cmdline = if let Some(parent) = helper.parent() {
+            cmd.env("AETHER_SELF_DEL_DIR", parent);
+            "ping 127.0.0.1 -n 4 > nul & del /F /Q \"%AETHER_SELF_DEL_EXE%\" & rd /Q \"%AETHER_SELF_DEL_DIR%\""
+        } else {
+            "ping 127.0.0.1 -n 4 > nul & del /F /Q \"%AETHER_SELF_DEL_EXE%\""
+        };
+        let _ = cmd
+            .args(["/C", cmdline])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }

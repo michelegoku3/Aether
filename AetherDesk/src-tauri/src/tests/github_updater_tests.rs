@@ -197,6 +197,42 @@ fn an_empty_channel_is_also_remembered() {
 }
 
 #[test]
+fn lookup_slot_guard_releases_in_flight_on_drop() {
+    use crate::updater::github::{drop_guard_releases_in_flight_for_tests, lookup_slot_for_tests};
+
+    let slot = lookup_slot_for_tests("test-channel-drop-guard");
+    assert!(drop_guard_releases_in_flight_for_tests(&slot));
+}
+
+#[test]
+fn lookup_slot_ignores_stale_generation_publish() {
+    use crate::updater::github::{
+        acquire_token_for_tests, fresh_for_tests, lookup_slot_for_tests,
+        publish_with_token_for_tests,
+    };
+
+    let release = |tag: &str| crate::updater::github::GithubRelease {
+        tag_name: tag.to_string(),
+        body: None,
+        html_url: None,
+        draft: false,
+        prerelease: false,
+        assets: Vec::new(),
+    };
+
+    let slot = lookup_slot_for_tests("test-channel-stale-gen");
+    let old_token = acquire_token_for_tests(&slot).expect("old token");
+    let new_token = acquire_token_for_tests(&slot).expect("new token");
+    assert!(new_token > old_token);
+
+    publish_with_token_for_tests(&slot, new_token, Ok(release("desk-2.0.0")));
+    publish_with_token_for_tests(&slot, old_token, Ok(release("desk-1.0.0")));
+
+    let cached = fresh_for_tests(&slot).expect("cached result");
+    assert_eq!(cached.expect("ok").tag_name, "desk-2.0.0");
+}
+
+#[test]
 fn test_etag_header_parsing() {
     let header_val = "\"64f8a3c8e9d1\"";
     let parsed = header_val.trim_matches('"');
