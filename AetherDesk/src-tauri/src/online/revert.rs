@@ -773,12 +773,7 @@ fn restore_backup(original: &Path, backup: &Path, backup_dir: &Path) -> Result<(
         // A deployed plugins directory may exist even when a plugin copy failed.
         // Only an EMPTY directory can be removed; never overwrite user collisions.
         let metadata = fs::symlink_metadata(original).map_err(|e| e.to_string())?;
-        let linked = metadata.file_type().is_symlink();
-        #[cfg(windows)]
-        let linked = {
-            use std::os::windows::fs::MetadataExt;
-            linked || metadata.file_attributes() & 0x400 != 0
-        };
+        let linked = crate::util::fs::is_symlink_or_reparse_point(&metadata);
         if !linked && backup.is_dir() && metadata.is_dir() {
             fs::remove_dir(original).map_err(|e| {
                 format!(
@@ -828,12 +823,7 @@ fn remove_backup(backup: &Path) -> Result<(), String> {
 fn fingerprint(path: &Path) -> Result<String, String> {
     fn visit(path: &Path, digest: &mut Sha256) -> Result<(), String> {
         let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        let linked = metadata.file_type().is_symlink();
-        #[cfg(windows)]
-        let linked = {
-            use std::os::windows::fs::MetadataExt;
-            linked || metadata.file_attributes() & 0x400 != 0
-        };
+        let linked = crate::util::fs::is_symlink_or_reparse_point(&metadata);
         if linked {
             return Err(format!(
                 "Cannot fingerprint linked backup {}",

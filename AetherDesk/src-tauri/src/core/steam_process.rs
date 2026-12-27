@@ -547,27 +547,6 @@ fn is_under_game_root(exe: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
-fn capture_acf_installdir(content: &str) -> Option<String> {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("\"installdir\"") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(after_quote) = rest.strip_prefix('"') else {
-            continue;
-        };
-        let Some(value) = after_quote.split('"').next() else {
-            continue;
-        };
-        let value = value.trim();
-        if !value.is_empty() {
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
 /// Locate the installed folder for `app_id` by checking `appmanifest_<app_id>.acf`
 /// across all configured Steam libraries.
 fn find_game_install_dir(steam_root: &Path, app_id: u32) -> Option<PathBuf> {
@@ -579,7 +558,11 @@ fn find_game_install_dir(steam_root: &Path, app_id: u32) -> Option<PathBuf> {
         let Ok(content) = std::fs::read_to_string(&acf_path) else {
             continue;
         };
-        let Some(install_dir) = capture_acf_installdir(&content) else {
+        let Some(install_dir) =
+            crate::steam::library::SteamLibraryScanner::capture_vdf_value(&content, "installdir")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        else {
             continue;
         };
         let game_dir = library.join("steamapps").join("common").join(install_dir);
@@ -847,7 +830,7 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 #[cfg(target_os = "windows")]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 #[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::util::process::CREATE_NO_WINDOW;
 
 /// True when the Windows Explorer desktop shell is active (`Shell_TrayWnd`
 /// exists), so passing an `.exe` path to `explorer.exe` delegates launch to

@@ -642,8 +642,9 @@ pub fn schedule_uninstall(delete_user_data: bool) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
         const DETACHED_PROCESS: u32 = 0x00000008;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW);
+        cmd.creation_flags(
+            CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | crate::util::process::CREATE_NO_WINDOW,
+        );
     }
 
     cmd.spawn()
@@ -888,34 +889,7 @@ async fn stream_body(
 /// directory that contains `AetherDesk.exe` directly (handles a possible
 /// top-level folder inside the ZIP).
 fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
-    let file = fs::File::open(zip_path).map_err(|e| format!("Failed to open update ZIP: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Invalid update ZIP archive: {e}"))?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Failed to read ZIP entry {i}: {e}"))?;
-
-        let relative = entry
-            .enclosed_name()
-            .ok_or_else(|| format!("Unsafe path in ZIP entry {i}"))?;
-
-        let target = dest_dir.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&target)
-                .map_err(|e| format!("Failed to create dir {}: {e}", target.display()))?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
-            }
-            let mut out = fs::File::create(&target)
-                .map_err(|e| format!("Failed to create file {}: {e}", target.display()))?;
-            io::copy(&mut entry, &mut out)
-                .map_err(|e| format!("Failed to extract {}: {e}", target.display()))?;
-        }
-    }
+    crate::util::fs::extract_zip_enclosed(zip_path, dest_dir)?;
 
     locate_app_root(dest_dir).ok_or_else(|| {
         format!(

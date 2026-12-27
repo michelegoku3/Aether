@@ -69,13 +69,7 @@ fn write_file_atomic(target: &Path, content: &str) -> Result<(), String> {
 
 fn parse_manifest_filename(file_name: &str) -> Option<(u32, String)> {
     let base = Path::new(file_name).file_name()?.to_str()?;
-    let stem = base.strip_suffix(".manifest")?;
-    let (depot_str, gid) = stem.split_once('_')?;
-    let depot_id = depot_str.parse::<u32>().ok()?;
-    if gid.is_empty() || !gid.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some((depot_id, gid.to_string()))
+    crate::manifest::resolver::parse_manifest_filename(base)
 }
 
 fn stage_manifest_bytes(

@@ -76,23 +76,10 @@ pub fn cancel_active_oauth() -> bool {
             "cloud",
             "Cancelling active rclone OAuth process (pid={pid})"
         );
-        terminate_pid(pid);
+        crate::util::process::terminate_pid(pid);
         return true;
     }
     false
-}
-
-#[cfg(windows)]
-fn terminate_pid(pid: u32) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
-    cmd.creation_flags(crate::cloud::runner::CREATE_NO_WINDOW);
-    let _ = cmd.output();
-}
-
-#[cfg(not(windows))]
-fn terminate_pid(pid: u32) {
-    let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
 }
 
 /// Provider configuration submitted from the Backup view or tests.
@@ -1074,7 +1061,7 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         {
-            cmd.creation_flags(crate::cloud::runner::CREATE_NO_WINDOW);
+            cmd.creation_flags(crate::util::process::CREATE_NO_WINDOW);
         }
 
         let mut child: Child = cmd.spawn().map_err(|e| CloudError::ProcessFailed {

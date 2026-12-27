@@ -19,21 +19,14 @@ use crate::achievements::state::{
 };
 use crate::core::state_io::write_atomic;
 use crate::steam::loginusers::{
-    detect_active_steam_id, read_accounts, select_active_steam_id_from_vdf,
-    steam_id64_from_account_id,
+    account_id_from_steam_id64, detect_active_steam_id, read_accounts,
+    select_active_steam_id_from_vdf, steam_id64_from_account_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const STEAM_ID64_INDIVIDUAL_BASE: u64 = 76_561_197_960_265_728;
-
-fn account_id_from_steam_id64(steam64: u64) -> Option<u32> {
-    let id = steam64.checked_sub(STEAM_ID64_INDIVIDUAL_BASE)?;
-    u32::try_from(id).ok().filter(|&v| v != 0)
-}
 
 pub const STEAM_RUNNING_ACHIEVEMENTS_ERROR: &str =
     "STEAM_RUNNING: Steam is currently running. Close Steam completely before saving achievement changes.";
@@ -1072,7 +1065,7 @@ mod tests {
     }
 
     fn write_loginusers(steam_root: &Path, account_id: u32) {
-        let steam64 = 76561197960265728u64 + u64::from(account_id);
+        let steam64 = crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE + u64::from(account_id);
         let cfg = steam_root.join("config");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(

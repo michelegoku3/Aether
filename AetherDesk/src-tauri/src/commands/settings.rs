@@ -157,7 +157,6 @@ fn ensure_steam_cdp_marker_junction(steam_path: &str) {
     use std::path::Path;
     use std::process::Command;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let trimmed = steam_path.trim();
     if trimmed.is_empty() {
         return;
@@ -172,7 +171,7 @@ fn ensure_steam_cdp_marker_junction(steam_path: &str) {
     }
     let marker_str = marker.to_string_lossy();
     let status = Command::new("cmd.exe")
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(crate::util::process::CREATE_NO_WINDOW)
         .args([
             "/C",
             "mklink",

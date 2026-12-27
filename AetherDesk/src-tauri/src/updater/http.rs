@@ -11,6 +11,7 @@
 //! portable ZIP (~18 MB), and a healthy download at 200 KB/s takes about 90
 //! seconds. What must be bounded is silence, not duration.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -21,9 +22,12 @@ const UPDATE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest tolerated silence between two body chunks.
 const UPDATE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Client for release lookups and the ZIP download.
+/// Shared client for release lookups and the ZIP download.
 pub fn update_client() -> Client {
-    update_client_with(UPDATE_CONNECT_TIMEOUT, UPDATE_IDLE_TIMEOUT)
+    static SHARED_CLIENT: OnceLock<Client> = OnceLock::new();
+    SHARED_CLIENT
+        .get_or_init(|| update_client_with(UPDATE_CONNECT_TIMEOUT, UPDATE_IDLE_TIMEOUT))
+        .clone()
 }
 
 /// Same client with explicit budgets, so a test can use sub-second values.

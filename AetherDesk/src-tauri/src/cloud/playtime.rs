@@ -11,9 +11,10 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE;
+
 pub const PLAYTIME_MIRROR_FORMAT: &str = "aether-playtime-mirror-v1";
 const PLAYTIME_MIRROR_NOTE: &str = "minutes; source userdata/<account>/config/localconfig.vdf";
-const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 /// Single game playtime record inside `UserPlaytime_<account>.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +67,7 @@ impl UserPlaytimeSnapshot {
             format: PLAYTIME_MIRROR_FORMAT.to_string(),
             note: PLAYTIME_MIRROR_NOTE.to_string(),
             account_id,
-            steamid64: STEAM_ID64_BASE + u64::from(account_id),
+            steamid64: STEAM_ID64_INDIVIDUAL_BASE + u64::from(account_id),
             updated: String::new(),
             updated_unix: now_unix(),
             apps: Vec::new(),
@@ -155,7 +156,7 @@ pub fn merge_playtime_monotone(
     let steamid64 = if local.steamid64 != 0 {
         local.steamid64
     } else if account_id != 0 {
-        STEAM_ID64_BASE + u64::from(account_id)
+        STEAM_ID64_INDIVIDUAL_BASE + u64::from(account_id)
     } else {
         remote.steamid64
     };

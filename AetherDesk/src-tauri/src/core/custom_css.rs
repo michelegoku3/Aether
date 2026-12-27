@@ -195,8 +195,9 @@ pub fn ensure_default_assets() -> Result<(), String> {
     // what keeps `default.css` identical to the stylesheet in use.
     let kit_stylesheet = theme_kit_dir.join("default.css");
     if let Err(e) = fs::write(&kit_stylesheet, DEFAULT_STYLESHEET) {
-        eprintln!(
-            "[AetherDesk] failed to refresh theme kit {}: {}",
+        crate::desk_log_warn!(
+            "appearance",
+            "Failed to refresh theme kit {}: {}",
             kit_stylesheet.display(),
             e
         );
@@ -214,7 +215,10 @@ pub fn ensure_default_assets() -> Result<(), String> {
             LEGACY_DEFAULT_THEME_HASHES,
         ) == DefaultThemeOutcome::Refreshed
         {
-            eprintln!("[AetherDesk] refreshed untouched default theme {file_name}");
+            crate::desk_log_info!(
+                "appearance",
+                "Refreshed untouched default theme {file_name}"
+            );
         }
     }
     // Entries for themes this build no longer ships would keep stale hashes
@@ -228,9 +232,11 @@ pub fn ensure_default_assets() -> Result<(), String> {
         let file = wallpapers_dir.join(file_name);
         if !file.exists() {
             if let Err(e) = fs::write(&file, content) {
-                eprintln!(
-                    "[AetherDesk] failed to write default wallpaper {}: {}",
-                    file_name, e
+                crate::desk_log_warn!(
+                    "appearance",
+                    "Failed to write default wallpaper {}: {}",
+                    file_name,
+                    e
                 );
             }
         }
@@ -240,9 +246,11 @@ pub fn ensure_default_assets() -> Result<(), String> {
         let file = icons_dir.join(file_name);
         if !file.exists() {
             if let Err(e) = fs::write(&file, content) {
-                eprintln!(
-                    "[AetherDesk] failed to write default icon {}: {}",
-                    file_name, e
+                crate::desk_log_warn!(
+                    "appearance",
+                    "Failed to write default icon {}: {}",
+                    file_name,
+                    e
                 );
             }
         }
@@ -269,8 +277,9 @@ fn load_defaults_manifest() -> DefaultsManifest {
         Err(error) => {
             // A corrupted manifest must not block startup: without tracked
             // hashes every default is treated as a possible user file.
-            eprintln!(
-                "[AetherDesk] ignoring unreadable defaults manifest {}: {}",
+            crate::desk_log_warn!(
+                "appearance",
+                "Ignoring unreadable defaults manifest {}: {}",
                 path.display(),
                 error
             );
@@ -288,8 +297,9 @@ fn save_defaults_manifest(manifest: &DefaultsManifest) {
         return;
     }
     if let Err(error) = fs::write(&path, serialized) {
-        eprintln!(
-            "[AetherDesk] failed to write defaults manifest {}: {}",
+        crate::desk_log_warn!(
+            "appearance",
+            "Failed to write defaults manifest {}: {}",
             path.display(),
             error
         );
@@ -331,8 +341,9 @@ pub(crate) fn sync_default_theme(
                 DefaultThemeOutcome::Created
             }
             Err(error) => {
-                eprintln!(
-                    "[AetherDesk] failed to write default theme {}: {}",
+                crate::desk_log_warn!(
+                    "appearance",
+                    "Failed to write default theme {}: {}",
                     path.display(),
                     error
                 );
@@ -344,8 +355,9 @@ pub(crate) fn sync_default_theme(
     let current_hash = match fs::read(&path) {
         Ok(bytes) => content_hash(&bytes),
         Err(error) => {
-            eprintln!(
-                "[AetherDesk] failed to read default theme {}: {}",
+            crate::desk_log_warn!(
+                "appearance",
+                "Failed to read default theme {}: {}",
                 path.display(),
                 error
             );
@@ -374,8 +386,9 @@ pub(crate) fn sync_default_theme(
             DefaultThemeOutcome::Refreshed
         }
         Err(error) => {
-            eprintln!(
-                "[AetherDesk] failed to refresh default theme {}: {}",
+            crate::desk_log_warn!(
+                "appearance",
+                "Failed to refresh default theme {}: {}",
                 path.display(),
                 error
             );

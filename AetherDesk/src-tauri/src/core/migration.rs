@@ -9,7 +9,7 @@ use std::fs;
 
 pub fn ensure_appearance_dirs() {
     if let Err(e) = crate::core::custom_css::ensure_default_assets() {
-        eprintln!("[AetherDesk] appearance dirs failed: {e}");
+        crate::desk_log_warn!("migration", "Appearance dirs failed: {e}");
     }
 }
 

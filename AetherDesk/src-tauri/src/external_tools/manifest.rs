@@ -7,9 +7,7 @@
 //! untouched.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Read;
 use std::path::{Component, Path};
 
 pub const TOOL_MANIFEST_FILE: &str = ".aether-manifest.json";
@@ -34,20 +32,7 @@ pub struct InstalledToolManifest {
 
 /// Computes the lowercase hex SHA-256 digest of a file on disk.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 16 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    crate::util::fs::sha256_file(path)
 }
 
 /// Builds a deterministic manifest for every regular file under `dir`,

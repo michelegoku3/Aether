@@ -628,7 +628,7 @@ impl SteamLibraryScanner {
         })
     }
 
-    fn capture_vdf_value(content: &str, key: &str) -> Option<String> {
+    pub(crate) fn capture_vdf_value(content: &str, key: &str) -> Option<String> {
         let escaped_key = regex::escape(key);
         let pattern = format!(r#"(?i)"{}"\s+"([^"]*)""#, escaped_key);
         let re = Regex::new(&pattern).ok()?;

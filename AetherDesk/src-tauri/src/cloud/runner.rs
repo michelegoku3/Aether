@@ -12,9 +12,8 @@ use std::sync::{mpsc, LazyLock, Mutex};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-/// Win32 process creation flag that suppresses console windows.
 #[cfg(windows)]
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::util::process::CREATE_NO_WINDOW;
 
 /// Global handle for cancelling an in-flight cloud sync sidecar process.
 static ACTIVE_SYNC_CHILD: LazyLock<Mutex<Option<u32>>> = LazyLock::new(|| Mutex::new(None));
@@ -40,27 +39,10 @@ pub fn cancel_active_sync_process() -> bool {
     let pid = ACTIVE_SYNC_CHILD.lock().ok().and_then(|guard| *guard);
     if let Some(pid) = pid {
         crate::desk_log_info!("cloud", "Cancelling active cloud sync process (pid={pid})");
-        terminate_sync_pid(pid);
+        crate::util::process::terminate_pid(pid);
         return true;
     }
     false
-}
-
-#[cfg(windows)]
-fn terminate_sync_pid(pid: u32) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdin(Stdio::null());
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.output();
-}
-
-#[cfg(not(windows))]
-fn terminate_sync_pid(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .stdin(Stdio::null())
-        .output();
 }
 
 struct ActiveSyncChildGuard;
@@ -233,7 +215,7 @@ impl ProcessRunner for SystemProcessRunner {
 
         // Close the race window if cancellation arrived while spawning.
         if is_sync_cancelled() {
-            terminate_sync_pid(pid);
+            crate::util::process::terminate_pid(pid);
         }
 
         let (tx, rx) = mpsc::channel::<StreamLine>();

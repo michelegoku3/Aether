@@ -9,7 +9,6 @@ use tauri::AppHandle;
 
 /// Newest non-empty manifest for one depot across Steam's two cache folders.
 pub(crate) fn latest_installed_gid(steam_path: &str, depot_id: u32) -> Option<String> {
-    let prefix = format!("{depot_id}_");
     let mut best: Option<(SystemTime, String)> = None;
     for directory in [
         PathBuf::from(steam_path).join("depotcache"),
@@ -23,15 +22,15 @@ pub(crate) fn latest_installed_gid(steam_path: &str, depot_id: u32) -> Option<St
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if !name.starts_with(&prefix) || !name.ends_with(".manifest") {
+            let Some((parsed_depot, gid_str)) =
+                crate::manifest::resolver::parse_manifest_filename(name)
+            else {
+                continue;
+            };
+            if parsed_depot != depot_id {
                 continue;
             }
-            let Some(gid) = name
-                .strip_prefix(&prefix)
-                .and_then(|stem| stem.strip_suffix(".manifest"))
-                .and_then(|gid| gid.parse::<u64>().ok())
-                .filter(|gid| *gid > 0)
-            else {
+            let Some(gid) = gid_str.parse::<u64>().ok().filter(|gid| *gid > 0) else {
                 continue;
             };
             let Ok(metadata) = fs::metadata(&path) else {

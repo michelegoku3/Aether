@@ -195,9 +195,7 @@ fn run_upload_only_sync(settings: &AppSettings, app_id: u32) -> Result<(), Cloud
                 .map(|a| a.steam_id)
         })
         .and_then(|s| s.parse::<u64>().ok())
-        .and_then(|steam64| steam64.checked_sub(76_561_197_960_265_728))
-        .and_then(|id| u32::try_from(id).ok())
-        .filter(|&v| v != 0);
+        .and_then(crate::steam::loginusers::account_id_from_steam_id64);
     let install_dir = SteamLibraryScanner::new(steam_root)
         .install_projection()
         .remove(&app_id)

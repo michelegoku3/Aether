@@ -726,16 +726,9 @@ fn scan_local_manifests(steam_root: &Path) -> HashSet<(u32, String)> {
         };
         for entry in read_dir.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let Some(stem) = name.strip_suffix(".manifest") else {
-                continue;
-            };
-            let Some((depot_str, gid)) = stem.split_once('_') else {
-                continue;
-            };
-            if let Ok(depot_id) = depot_str.parse::<u32>() {
-                if !gid.is_empty() && gid.bytes().all(|b| b.is_ascii_digit()) {
-                    set.insert((depot_id, gid.to_string()));
-                }
+            if let Some((depot_id, gid)) = crate::manifest::resolver::parse_manifest_filename(&name)
+            {
+                set.insert((depot_id, gid));
             }
         }
     }

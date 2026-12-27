@@ -224,12 +224,7 @@ fn failure_result(
 
 fn prepare_snapshot(candidate: &Path, expected_machine: u16) -> Result<PathBuf, String> {
     let metadata = fs::symlink_metadata(candidate).map_err(|e| e.to_string())?;
-    let linked = metadata.file_type().is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || metadata.file_attributes() & 0x400 != 0
-    };
+    let linked = crate::util::fs::is_symlink_or_reparse_point(&metadata);
     if linked || !metadata.is_file() {
         return Err("Output must be a regular, unlinked file".into());
     }

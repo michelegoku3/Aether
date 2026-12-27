@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -255,22 +255,7 @@ pub fn parse_client_manifest(raw: &str, expected_build: u64) -> Result<ParsedMan
 
 /// Computes the lowercase hex SHA-256 digest of a file using streaming reads.
 pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-
-    Ok(hex_encode(&hasher.finalize()))
+    crate::util::fs::sha256_file(path)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

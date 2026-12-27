@@ -5,7 +5,6 @@ use crate::steam::resolve::{normalize_steam_path, resolve_steam_path};
 use crate::steam::update_guard::SteamUpdateGuard;
 use crate::updater::dll::DllInstaller;
 use crate::util::dialog::file_path_to_string;
-use crate::util::validation::validate_steam_path;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
@@ -202,8 +201,8 @@ pub(crate) fn ensure_no_active_update(op_name: &str) -> Result<(), String> {
 pub fn start_steam(app: tauri::AppHandle) -> Result<String, String> {
     ensure_no_active_update("start_steam")?;
     crate::core::logger::reset_session_dedup();
-    let settings = load_settings(&app);
-    let steam_dir = std::path::PathBuf::from(&settings.steam_path);
+    let steam_path = command_steam_path(&app)?;
+    let steam_dir = PathBuf::from(&steam_path);
 
     // Start = spawn ONLY: when Steam is already running (monitor state,
     // O(1)) it is a documented no-op — it never kills anything.
@@ -249,8 +248,8 @@ pub async fn restart_steam(app: tauri::AppHandle) -> Result<String, String> {
         "restart_steam: requested. Resetting AetherDesk session deduplication set."
     );
 
-    let settings = load_settings(&app);
-    let steam_dir = std::path::PathBuf::from(&settings.steam_path);
+    let steam_path = command_steam_path(&app)?;
+    let steam_dir = PathBuf::from(&steam_path);
 
     // Run shutdown + spawn on the blocking pool so Tauri's main thread never
     // stalls while waiting for Steam and its web helpers to exit.
@@ -695,8 +694,7 @@ pub async fn set_aetheronline(
     enabled: bool,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let steam_path = load_settings(&app).steam_path;
-        validate_steam_path(&steam_path)?;
+        let steam_path = command_steam_path(&app)?;
         crate::core::steam_process::ensure_game_not_running(
             std::path::Path::new(&steam_path),
             app_id,
@@ -790,8 +788,7 @@ pub fn set_aether_showonline(
     app_id: u32,
     enabled: bool,
 ) -> Result<String, String> {
-    let steam_path = load_settings(&app).steam_path;
-    validate_steam_path(&steam_path)?;
+    let steam_path = command_steam_path(&app)?;
     crate::core::steam_process::ensure_game_not_running(
         std::path::Path::new(&steam_path),
         app_id,

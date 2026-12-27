@@ -1,10 +1,9 @@
 //! Conservative portable uninstall: explicit files, never a recursive parent wipe.
 
 use crate::external_tools::manifest::{read_manifest, TOOL_MANIFEST_FILE};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -13,17 +12,7 @@ use std::time::Duration;
 const MANAGED_TOOL_DIRS: &[&str] = &["ExternalTools/Steamless", "ExternalTools/UCOnline2"];
 
 pub(crate) fn hash_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    crate::util::fs::sha256_file(path)
 }
 
 /// Refuses a path that is itself a link/reparse point. Ancestors are NOT
@@ -36,13 +25,7 @@ fn check_no_links(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("inspect {}: {error}", path.display())),
     };
-    let linked = metadata.file_type().is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || metadata.file_attributes() & 0x400 != 0
-    };
-    if linked {
+    if crate::util::fs::is_symlink_or_reparse_point(&metadata) {
         return Err(format!("Refusing linked/reparse path {}", path.display()));
     }
     Ok(())

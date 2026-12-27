@@ -447,7 +447,6 @@ impl SteamAcfEditor {
         directories: &[PathBuf],
         depot_id: u32,
     ) -> Vec<LocalManifestCandidate> {
-        let prefix = format!("{depot_id}_");
         let mut found = Vec::new();
         for directory in directories {
             let Ok(entries) = fs::read_dir(directory) else {
@@ -458,13 +457,16 @@ impl SteamAcfEditor {
                 let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                let Some(gid) = name
-                    .strip_prefix(&prefix)
-                    .and_then(|stem| stem.strip_suffix(".manifest"))
-                    .filter(|gid| gid.parse::<u64>().map(|gid| gid > 0).unwrap_or(false))
+                let Some((parsed_depot, gid)) =
+                    crate::manifest::resolver::parse_manifest_filename(name)
                 else {
                     continue;
                 };
+                if parsed_depot != depot_id
+                    || !gid.parse::<u64>().map(|gid| gid > 0).unwrap_or(false)
+                {
+                    continue;
+                }
                 let Ok(metadata) = fs::metadata(&path) else {
                     continue;
                 };
@@ -475,7 +477,7 @@ impl SteamAcfEditor {
                     .ok()
                     .and_then(|bytes| manifest_content_size(&bytes).ok());
                 found.push(LocalManifestCandidate {
-                    gid: gid.to_string(),
+                    gid,
                     content_size,
                     modified: metadata.modified().ok(),
                 });

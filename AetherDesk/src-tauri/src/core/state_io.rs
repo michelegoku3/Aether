@@ -125,7 +125,8 @@ fn create_exclusive_lock_file(path: &Path) -> std::io::Result<fs::File> {
 
 /// Cross-process exclusive lock file (AetherDesk + AetherDLL).
 ///
-/// Acquired by creating `<state_path>.lock` exclusively; released by closing
+/// Acquired by creating `<state_path>` with its extension replaced by `.lock`
+/// exclusively; released by closing
 /// the handle (Windows `FILE_FLAG_DELETE_ON_CLOSE` deletes it on close; other
 /// platforms unlink on drop). Locks older than `stale_after` are broken only
 /// when `remove_file` succeeds (on Windows `share_mode(0)` prevents unlinking

@@ -64,6 +64,9 @@ impl DllInstaller {
             let Some(enclosed) = file.enclosed_name() else {
                 return Err("Invalid path in AetherDLL release ZIP".to_string());
             };
+            if file.is_symlink() {
+                return Err("Symlink entry is not allowed in AetherDLL release ZIP".to_string());
+            }
             let Some(name) = enclosed.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };

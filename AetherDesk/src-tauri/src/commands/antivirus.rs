@@ -379,8 +379,7 @@ pub fn open_app_folder() {
 #[cfg(target_os = "windows")]
 fn hide_window(command: &mut Command) {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
+    command.creation_flags(crate::util::process::CREATE_NO_WINDOW);
 }
 
 /// No-op on non-Windows platforms.

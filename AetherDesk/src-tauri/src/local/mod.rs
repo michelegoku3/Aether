@@ -38,20 +38,7 @@ pub struct BulkInstallReport {
 /// Validates Steam depot manifest naming: `<depot_id>_<manifest_id>.manifest`.
 /// Both depot_id and manifest_id must be non-empty numeric digits.
 pub fn is_valid_manifest_filename(file_name: &str) -> bool {
-    let Some(stem) = file_name
-        .strip_suffix(".manifest")
-        .or_else(|| file_name.strip_suffix(".MANIFEST"))
-    else {
-        return false;
-    };
-    let parts: Vec<&str> = stem.split('_').collect();
-    if parts.len() != 2 {
-        return false;
-    }
-    !parts[0].is_empty()
-        && parts[0].chars().all(|c| c.is_ascii_digit())
-        && !parts[1].is_empty()
-        && parts[1].chars().all(|c| c.is_ascii_digit())
+    crate::manifest::resolver::parse_manifest_filename(file_name).is_some()
 }
 
 /// Bulk recursive importer for any combination of loose files, folders, and archives (.zip/.rar/.7z).
@@ -293,14 +280,7 @@ fn explore_and_extract_recursive(
         crate::desk_log_warn!("local", "Skipping unreadable path {}", current.display());
         return Ok(());
     };
-    #[cfg(windows)]
-    let is_reparse = {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x0400 != 0
-    };
-    #[cfg(not(windows))]
-    let is_reparse = false;
-    if meta.file_type().is_symlink() || is_reparse {
+    if crate::util::fs::is_symlink_or_reparse_point(&meta) {
         crate::desk_log_warn!(
             "local",
             "Skipping symlink/reparse point {}",

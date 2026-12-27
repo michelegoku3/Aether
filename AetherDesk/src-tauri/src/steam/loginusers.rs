@@ -46,7 +46,13 @@ pub fn read_accounts(steam_root: &Path) -> Vec<SteamAccount> {
 }
 
 /// Standard individual SteamID64 universe/type/instance base.
-const STEAM_ID64_INDIVIDUAL_BASE: u64 = 76_561_197_960_265_728;
+pub const STEAM_ID64_INDIVIDUAL_BASE: u64 = 76_561_197_960_265_728;
+
+/// Extracts the non-zero 32-bit account ID from an individual SteamID64.
+pub fn account_id_from_steam_id64(steam64: u64) -> Option<u32> {
+    let id = steam64.checked_sub(STEAM_ID64_INDIVIDUAL_BASE)?;
+    u32::try_from(id).ok().filter(|&v| v != 0)
+}
 
 /// Converts a 32-bit Steam account ID (e.g. `ActiveProcess\ActiveUser`) into
 /// its decimal SteamID64 string.

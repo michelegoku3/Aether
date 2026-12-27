@@ -190,8 +190,7 @@ fn resolve_active_account_id(steam_root: &Path) -> Option<u32> {
                 .map(|a| a.steam_id)
         })?;
     let steam64 = steam64_str.parse::<u64>().ok()?;
-    let id = steam64.checked_sub(76_561_197_960_265_728)?;
-    u32::try_from(id).ok().filter(|&v| v != 0)
+    crate::steam::loginusers::account_id_from_steam_id64(steam64)
 }
 
 fn emit_progress(app: &tauri::AppHandle, progress: CloudTransferProgress) {
@@ -1972,7 +1971,7 @@ fn open_save_folder_in_explorer(folder: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("explorer")
             .arg(folder)
-            .creation_flags(crate::cloud::runner::CREATE_NO_WINDOW)
+            .creation_flags(crate::util::process::CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to open save folder: {e}"))?;
     }

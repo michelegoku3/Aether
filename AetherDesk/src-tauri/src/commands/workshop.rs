@@ -998,22 +998,14 @@ pub async fn sync_hubcap_workshop_manifests(
     include_subscriptions: bool,
 ) -> Result<WorkshopSyncReport, String> {
     let started = Instant::now();
+    let steam_path = crate::commands::command_steam_path(&app)?;
     let settings = load_settings(&app);
     crate::desk_log_info!(
         "workshop",
-        "Workshop sync start key_configured={} steam_path_configured={} include_subscriptions={}",
+        "Workshop sync start key_configured={} steam_path_configured=true include_subscriptions={}",
         !settings.hubcap_api_key.trim().is_empty(),
-        !settings.steam_path.trim().is_empty(),
         include_subscriptions
     );
-    if settings.steam_path.trim().is_empty() {
-        crate::desk_log_error!(
-            "workshop",
-            "Workshop sync cannot run because the Steam path is empty"
-        );
-        return Err("Workshop sync cannot run because the Steam path is empty".to_string());
-    }
-    let steam_path = settings.steam_path;
     let mut discovered = discover_workshop_items(&steam_path);
     if include_subscriptions {
         let early = resolve_early_subscription_targets(&steam_path, &discovered).await;
@@ -1263,19 +1255,14 @@ pub async fn generate_hubcap_workshop_manifest(
         return Err("A valid Workshop item ID is required".to_string());
     }
     let path = workshop_cache_path(workshop_id);
+    let steam_path = crate::commands::command_steam_path(&app)?;
     let settings = load_settings(&app);
     crate::desk_log_info!(
         "workshop",
-        "Explicit Workshop generation start workshop_id={} key_configured={} steam_path_configured={}",
+        "Explicit Workshop generation start workshop_id={} key_configured={} steam_path_configured=true",
         workshop_id,
-        !settings.hubcap_api_key.trim().is_empty(),
-        !settings.steam_path.trim().is_empty()
+        !settings.hubcap_api_key.trim().is_empty()
     );
-    if settings.steam_path.trim().is_empty() {
-        return Err(
-            "Workshop generation cannot complete because the Steam path is empty".to_string(),
-        );
-    }
     if path.is_file()
         && std::fs::metadata(&path)
             .map(|metadata| metadata.len() > 0)
@@ -1288,7 +1275,7 @@ pub async fn generate_hubcap_workshop_manifest(
                     // renames whole files, so the read above is complete even
                     // while another caller commits.
                     let _commit_guard = workshop_commit_gate().lock().await;
-                    install_to_depotcache(&settings.steam_path, depot_id, manifest_gid, &bytes)?;
+                    install_to_depotcache(&steam_path, depot_id, manifest_gid, &bytes)?;
                     crate::desk_log_info!(
                         "workshop",
                         "Explicit Workshop generation restored validated cache workshop_id={} path={} elapsed_ms={}",
@@ -1331,7 +1318,7 @@ pub async fn generate_hubcap_workshop_manifest(
     {
         let _commit_guard = workshop_commit_gate().lock().await;
         write_atomic(&path, &bytes)?;
-        install_to_depotcache(&settings.steam_path, depot_id, manifest_gid, &bytes)?;
+        install_to_depotcache(&steam_path, depot_id, manifest_gid, &bytes)?;
     }
     crate::desk_log_info!(
         "workshop",

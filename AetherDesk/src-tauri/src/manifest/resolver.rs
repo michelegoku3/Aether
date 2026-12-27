@@ -45,6 +45,30 @@ pub fn manifest_file_name(pin: &DepotManifestPin) -> String {
     format!("{}_{}.manifest", pin.depot_id, pin.manifest_id)
 }
 
+/// Parses a bare `<depot_id>_<manifest_gid>.manifest` filename (ASCII
+/// case-insensitive suffix). Rejects path separators, empty segments, extra
+/// underscores, and non-digit IDs.
+pub fn parse_manifest_filename(file_name: &str) -> Option<(u32, String)> {
+    if file_name.contains('/') || file_name.contains('\\') || file_name.len() <= 9 {
+        return None;
+    }
+    let split_at = file_name.len() - 9;
+    let (stem, suffix) = file_name.split_at_checked(split_at)?;
+    if !suffix.eq_ignore_ascii_case(".manifest") {
+        return None;
+    }
+    let (depot_str, gid) = stem.split_once('_')?;
+    if depot_str.is_empty()
+        || !depot_str.bytes().all(|b| b.is_ascii_digit())
+        || gid.is_empty()
+        || !gid.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let depot_id = depot_str.parse::<u32>().ok()?;
+    Some((depot_id, gid.to_string()))
+}
+
 /// `"depot:manifest"` labels for logs and user-facing error messages.
 pub fn missing_labels(pins: &[DepotManifestPin]) -> Vec<String> {
     pins.iter()
@@ -708,6 +732,36 @@ pub fn verify_available(
 mod cancel_tests {
     use super::*;
     use crate::application::acquisition::cancel::{cancel_pair, is_cancelled_error};
+
+    #[test]
+    fn parse_manifest_filename_accepts_valid_and_rejects_malformed() {
+        assert_eq!(
+            parse_manifest_filename("731_1234567890.manifest"),
+            Some((731, "1234567890".to_string()))
+        );
+        assert_eq!(
+            parse_manifest_filename("731_1234567890.MANIFEST"),
+            Some((731, "1234567890".to_string()))
+        );
+        for bad in [
+            "",
+            ".manifest",
+            "731.manifest",
+            "731_.manifest",
+            "_123.manifest",
+            "abc_123.manifest",
+            "731_123_456.manifest",
+            "dir/731_123.manifest",
+            "dir\\731_123.manifest",
+            "731_123.txt",
+        ] {
+            assert_eq!(
+                parse_manifest_filename(bad),
+                None,
+                "expected None for {bad}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn resolve_cancellable_aborts_immediately_when_pre_cancelled() {

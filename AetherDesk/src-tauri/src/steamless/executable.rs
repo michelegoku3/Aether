@@ -11,12 +11,7 @@ pub fn validate_executable(exe_path: &Path, game_root: &Path) -> Result<(), Stri
             exe_path.display()
         )
     })?;
-    let linked = metadata.file_type().is_symlink();
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        linked || metadata.file_attributes() & 0x400 != 0
-    };
+    let linked = crate::util::fs::is_symlink_or_reparse_point(&metadata);
     if linked || !metadata.is_file() {
         return Err(format!(
             "Selected executable was not found: {}",

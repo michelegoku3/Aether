@@ -178,7 +178,7 @@ mod windows_impl {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use crate::util::process::CREATE_NO_WINDOW;
 
     pub fn sync(icon_ico: &Path) {
         let Ok(exe_path) = std::env::current_exe() else {

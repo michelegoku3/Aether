@@ -50,12 +50,10 @@ pub async fn sync_hubcap_game_manifest(
         return Err("A valid AppID is required.".to_string());
     }
 
+    let steam_path = crate::commands::command_steam_path(&app)?;
     let settings = crate::core::settings::SettingsManager::new(&app).try_load()?;
-    if settings.steam_path.trim().is_empty() {
-        return Err("Manifest repair cannot run because the Steam path is empty.".to_string());
-    }
     {
-        let root = std::path::PathBuf::from(&settings.steam_path);
+        let root = std::path::PathBuf::from(&steam_path);
         tauri::async_runtime::spawn_blocking(move || {
             crate::core::steam_process::ensure_game_not_running(&root, app_id, None)
         })
@@ -81,7 +79,7 @@ pub async fn sync_hubcap_game_manifest(
         // Repair stale InstalledDepots BEFORE preparing the MutationPlan so
         // the snapshot reflects the post-repair ACF and never self-conflicts.
         let acf_repaired = match crate::steam::acf::SteamAcfEditor::repair_installed_depots_for_app(
-            &settings.steam_path,
+            &steam_path,
             app_id,
         ) {
             Ok(repairs) => {
@@ -108,7 +106,7 @@ pub async fn sync_hubcap_game_manifest(
             }
         };
 
-        let lua = LuaManifestPins::new(settings.steam_path.clone(), app_id);
+        let lua = LuaManifestPins::new(steam_path.clone(), app_id);
         let content = std::fs::read_to_string(lua.lua_path())
             .map_err(|error| format!("Could not read Lua for app {app_id}: {error}"))?;
         if let Some(issue) = LuaManifestPins::first_active_issue(&content) {
@@ -154,7 +152,7 @@ pub async fn sync_hubcap_game_manifest(
         };
         let mut resolution = crate::manifest::resolver::resolve_cancellable(
             crate::manifest::resolver::ManifestRequest {
-                steam_path: settings.steam_path.clone(),
+                steam_path: steam_path.clone(),
                 app_id,
                 pins: pins.clone(),
                 generation,
@@ -233,7 +231,7 @@ pub async fn sync_hubcap_game_manifest(
             "Preparing atomic manifest commit...",
         )?;
         let plan = crate::core::game_mutations::MutationPlan::prepare(
-            std::path::Path::new(&settings.steam_path),
+            std::path::Path::new(&steam_path),
             app_id,
             "manifest-repair",
         )?;
@@ -247,7 +245,7 @@ pub async fn sync_hubcap_game_manifest(
         let expected = resolution.generated.len();
         let generated = resolution.generated;
         report.installed =
-            SteamCompat::new(&settings.steam_path).install_manifest_files(&generated)?;
+            SteamCompat::new(&steam_path).install_manifest_files(&generated)?;
         if report.installed != expected {
             return Err(format!(
                 "Manifest completion gate failed for app {app_id}: expected {expected} files, installed {}",
@@ -256,7 +254,7 @@ pub async fn sync_hubcap_game_manifest(
         }
 
         let remaining =
-            crate::manifest::resolver::verify_available(&settings.steam_path, app_id, &pins);
+            crate::manifest::resolver::verify_available(&steam_path, app_id, &pins);
         if !remaining.missing.is_empty() {
             return Err(format!(
                 "Manifest completion gate failed for app {app_id}: {} manifest(s) remain missing after install",
@@ -269,7 +267,7 @@ pub async fn sync_hubcap_game_manifest(
             "Backing up repaired manifests...",
         )?;
         if let Ok(backup) = crate::core::backup::GameBackup::for_app(app_id) {
-            let depotcache = PathBuf::from(&settings.steam_path).join("depotcache");
+            let depotcache = PathBuf::from(&steam_path).join("depotcache");
             let _ = backup.backup_referenced_manifests(&content, &depotcache);
         }
         crate::desk_log_info!(

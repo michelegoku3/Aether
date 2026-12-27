@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
@@ -168,17 +168,26 @@ pub async fn install_tool(
     Ok(status)
 }
 
-async fn download_and_hash(
-    app: &tauri::AppHandle,
-    spec: &ExternalToolSpec,
-    archive_path: &Path,
-) -> Result<String, String> {
+fn download_client() -> Result<&'static reqwest::Client, String> {
+    static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = DOWNLOAD_CLIENT.get() {
+        return Ok(client);
+    }
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
         .user_agent("AetherDesk")
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+    Ok(DOWNLOAD_CLIENT.get_or_init(|| client))
+}
+
+async fn download_and_hash(
+    app: &tauri::AppHandle,
+    spec: &ExternalToolSpec,
+    archive_path: &Path,
+) -> Result<String, String> {
+    let client = download_client()?;
 
     emit_progress(
         app,
