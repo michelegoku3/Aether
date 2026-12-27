@@ -1,0 +1,100 @@
+{
+  "defaults": {
+    "rust": 650,
+    "rustCommand": 450,
+    "ts": 500,
+    "css": 650,
+    "styleEntry": 30,
+    "cpp": 600,
+    "cppFunction": 180
+  },
+  "fileLineBudgets": {
+    "AetherDLL/AetherCore/hooks/license/LicenseManager.cpp": 939,
+    "AetherDLL/AetherCore/hooks/steamclient/DepotHooks.cpp": 1033,
+    "AetherDLL/AetherCore/hooks/steamclient/DepotPlanPolicy.h": 941,
+    "AetherDLL/AetherCore/hooks/steamclient/OwnershipHooks.cpp": 838,
+    "AetherDLL/AetherCore/hooks/steamui/StoreUiBridge.cpp": 641,
+    "AetherDLL/AetherCore/hooks/wire/AchievementModule.cpp": 831,
+    "AetherDLL/AetherCore/hooks/wire/PacketRouter.cpp": 681,
+    "AetherDLL/AetherCore/hooks/wire/PersonaInject.cpp": 661,
+    "AetherDesk/src-tauri/src/cloud/archive.rs": 724,
+    "AetherDesk/src-tauri/src/cloud/rclone.rs": 1465,
+    "AetherDesk/src-tauri/src/cloud/service.rs": 2848,
+    "AetherDesk/src-tauri/src/commands/aether_dll.rs": 503,
+    "AetherDesk/src-tauri/src/commands/library.rs": 665,
+    "AetherDesk/src-tauri/src/commands/logs.rs": 637,
+    "AetherDesk/src-tauri/src/commands/manifests.rs": 627,
+    "AetherDesk/src-tauri/src/commands/settings.rs": 456,
+    "AetherDesk/src-tauri/src/commands/steam.rs": 1080,
+    "AetherDesk/src-tauri/src/core/backup.rs": 708,
+    "AetherDesk/src-tauri/src/core/custom_css.rs": 729,
+    "AetherDesk/src-tauri/src/core/steam_process.rs": 923,
+    "AetherDesk/src-tauri/src/crack/locate.rs": 705,
+    "AetherDesk/src-tauri/src/dlc/acquire.rs": 706,
+    "AetherDesk/src-tauri/src/dlc/catalog.rs": 730,
+    "AetherDesk/src-tauri/src/dlc/unlockers.rs": 763,
+    "AetherDesk/src-tauri/src/manifest/resolver.rs": 731,
+    "AetherDesk/src-tauri/src/online/detect.rs": 699,
+    "AetherDesk/src-tauri/src/providers/hubcap_generation.rs": 682,
+    "AetherDesk/src-tauri/src/providers/luatools.rs": 786,
+    "AetherDesk/src-tauri/src/steam/acf.rs": 775,
+    "AetherDesk/src-tauri/src/steam/appinfo.rs": 1115,
+    "AetherDesk/src-tauri/src/store/service.rs": 744,
+    "AetherDesk/src-tauri/src/workshop/sync.rs": 889,
+    "AetherDesk/src/modals/AchievementsModal.tsx": 505,
+    "AetherDesk/src/modals/AddDlcModal.tsx": 551,
+    "AetherDesk/src/styles/modals-info.css": 880,
+    "AetherDesk/src/styles/modals.css": 708,
+    "AetherDesk/src/styles/views-core.css": 686,
+    "AetherDesk/src/styles/views-logs-online.css": 1015,
+    "AetherDesk/src/views/AetherView.tsx": 716,
+    "AetherDesk/src/views/HomeView.tsx": 513,
+    "AetherDesk/src/views/backup/useBackupController.ts": 810,
+    "AetherDesk/src/views/settings/useSettingsController.ts": 507
+  },
+  "cppFunctionLineBudgets": {
+    "AetherDLL/AetherCore/core/Settings.cpp::Settings::Load": 192,
+    "AetherDLL/AetherCore/hooks/steamclient/OwnershipHooks.cpp::CheckAppOwnershipImpl": 199
+  },
+  "allowedCommandImports": [
+    "AetherDesk/src-tauri/src/cloud/service.rs",
+    "AetherDesk/src-tauri/src/core/hubcap_update_monitor/lanes.rs",
+    "AetherDesk/src-tauri/src/workshop/sync.rs"
+  ],
+  "allowedRustModuleCycles": [
+    "achievements,application,cloud,commands,core,crack,dlc,external_tools,game_info,local,manifest,online,providers,steam,steamless,store,updater,util,workshop"
+  ],
+  "allowedCppUtilsHooksIncludes": [
+    "AetherDLL/AetherCore/utils/GameNameResolver.cpp -> hooks/steamclient/DepotPlanPolicy.h"
+  ],
+  "allowedCppSubsystemCycles": [
+    "core,credentials,diagnostics,family,hooks,inject,network,scripting,security,utils"
+  ],
+  "allowedCppGlobals": [
+    "AetherDLL/AetherCore/core/AbiSentinel.cpp:g_rejected",
+    "AetherDLL/AetherCore/core/AbiSentinel.cpp:g_verified",
+    "AetherDLL/AetherCore/core/NetPacketAbi.cpp:g_disableLogged",
+    "AetherDLL/AetherCore/core/NetPacketAbi.cpp:g_latchLogged",
+    "AetherDLL/AetherCore/core/NetPacketAbi.h:g_trashData",
+    "AetherDLL/AetherCore/core/NetPacketAbi.h:g_trashSize",
+    "AetherDLL/AetherCore/core/StructGuard.h:g_contradicted",
+    "AetherDLL/AetherCore/core/StructGuard.h:g_ownershipBoolCount",
+    "AetherDLL/AetherCore/core/StructGuard.h:g_rejections",
+    "AetherDLL/AetherCore/core/StructGuard.h:g_tableFields",
+    "AetherDLL/AetherCore/hooks/steamui/AppOverviewHooks.cpp:g_lastRestoreAttempt",
+    "AetherDLL/AetherCore/utils/PatternState.cpp:g_load",
+    "AetherDLL/AetherCore/utils/PatternState.cpp:g_snapshot"
+  ],
+  "allowedRawCreateNoWindowFiles": [
+    "AetherDesk/src-tauri/src/core/steam_process.rs",
+    "AetherDesk/src-tauri/src/steamless/runner.rs",
+    "AetherDesk/src-tauri/src/updater/desk_uninstall.rs"
+  ],
+  "allowedAsyncBlockingDialogs": [
+    "AetherDesk/src-tauri/src/commands/local.rs:28",
+    "AetherDesk/src-tauri/src/commands/local.rs:53",
+    "AetherDesk/src-tauri/src/commands/steam.rs:1001"
+  ],
+  "maxUncommentedAllows": 16,
+  "maxCssImportant": 9
+}
