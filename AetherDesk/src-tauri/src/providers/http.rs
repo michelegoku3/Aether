@@ -3,7 +3,7 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, USER_AGENT};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,8 @@ const DOH_ENDPOINT: &str = "https://1.1.1.1/dns-query";
 const DOH_TIMEOUT_SECS: u64 = 5;
 const DOH_MIN_TTL_SECS: u64 = 30;
 const DOH_MAX_TTL_SECS: u64 = 300;
+const MAX_DOH_CACHE_ENTRIES: usize = 256;
+const MAX_CLIENT_REGISTRY_ENTRIES: usize = 32;
 
 #[derive(Debug, Deserialize)]
 struct DohResponse {
@@ -176,12 +178,25 @@ impl AutoDohResolver {
     }
 
     fn store_cache(&self, host_lower: String, ips: Vec<IpAddr>, ttl: Duration) {
+        let now = Instant::now();
         if let Ok(mut guard) = self.cache.lock() {
+            if guard.len() >= MAX_DOH_CACHE_ENTRIES && !guard.contains_key(&host_lower) {
+                guard.retain(|_, entry| entry.expires_at > now);
+                if guard.len() >= MAX_DOH_CACHE_ENTRIES {
+                    if let Some(evict_key) = guard
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.expires_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&evict_key);
+                    }
+                }
+            }
             guard.insert(
                 host_lower,
                 CachedDns {
                     ips,
-                    expires_at: Instant::now() + ttl,
+                    expires_at: now + ttl,
                 },
             );
         }
@@ -285,7 +300,8 @@ impl Resolve for AutoDohResolver {
 /// build (new pool, new TLS state). Every provider goes through here so a
 /// typed store search or a depot fan-out reuses pools instead of rebuilding
 /// them per keystroke or per row.
-static REGISTRY: OnceLock<Mutex<HashMap<ClientKey, reqwest::Client>>> = OnceLock::new();
+static REGISTRY: OnceLock<Mutex<HashMap<ClientKey, (reqwest::Client, u64)>>> = OnceLock::new();
+static REGISTRY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ClientKey {
@@ -319,14 +335,24 @@ pub fn shared_client_with_headers(timeout_secs: u64, extra_headers: HeaderMap) -
         headers: fingerprint(&headers),
     };
     if let Ok(guard) = REGISTRY.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        if let Some(client) = guard.get(&key) {
+        if let Some((client, _)) = guard.get(&key) {
             return client.clone();
         }
     }
     let client = build_client_with_headers(timeout_secs, headers);
     // A poisoned lock only costs one unshared build; never panic here.
     if let Ok(mut guard) = REGISTRY.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        guard.insert(key, client.clone());
+        if guard.len() >= MAX_CLIENT_REGISTRY_ENTRIES && !guard.contains_key(&key) {
+            if let Some(evict_key) = guard
+                .iter()
+                .min_by_key(|(_, (_, seq))| *seq)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&evict_key);
+            }
+        }
+        let seq = REGISTRY_SEQ.fetch_add(1, Ordering::Relaxed);
+        guard.insert(key, (client.clone(), seq));
     }
     client
 }
@@ -471,5 +497,66 @@ mod tests {
         assert!(err2.contains("exceeds size limit"));
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn doh_cache_enforces_capacity_and_evicts_expired_or_oldest() {
+        let resolver = AutoDohResolver::new();
+        let ip: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap()];
+        let past = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
+
+        resolver.cache.lock().unwrap().insert(
+            "expired.example".to_string(),
+            CachedDns {
+                ips: ip.clone(),
+                expires_at: past,
+            },
+        );
+        for i in 0..(MAX_DOH_CACHE_ENTRIES - 1) {
+            resolver.store_cache(
+                format!("host-{i}.example"),
+                ip.clone(),
+                Duration::from_secs(60 + i as u64),
+            );
+        }
+        assert_eq!(resolver.cache.lock().unwrap().len(), MAX_DOH_CACHE_ENTRIES);
+
+        // Next insert purges the expired entry first without dropping live hosts.
+        resolver.store_cache(
+            "fresh.example".to_string(),
+            ip.clone(),
+            Duration::from_secs(600),
+        );
+        {
+            let guard = resolver.cache.lock().unwrap();
+            assert_eq!(guard.len(), MAX_DOH_CACHE_ENTRIES);
+            assert!(!guard.contains_key("expired.example"));
+            assert!(guard.contains_key("host-0.example"));
+            assert!(guard.contains_key("fresh.example"));
+        }
+
+        // With all entries live, inserting one more evicts the earliest-expiring entry (`host-0`).
+        resolver.store_cache("overflow.example".to_string(), ip, Duration::from_secs(600));
+        let guard = resolver.cache.lock().unwrap();
+        assert_eq!(guard.len(), MAX_DOH_CACHE_ENTRIES);
+        assert!(!guard.contains_key("host-0.example"));
+        assert!(guard.contains_key("overflow.example"));
+    }
+
+    #[test]
+    fn client_registry_enforces_capacity() {
+        for i in 0..(MAX_CLIENT_REGISTRY_ENTRIES + 8) {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-test-slot",
+                HeaderValue::from_str(&format!("{i}")).unwrap(),
+            );
+            let _ = shared_client_with_headers(15 + i as u64, headers);
+        }
+        let len = REGISTRY.get().unwrap().lock().unwrap().len();
+        assert!(
+            len <= MAX_CLIENT_REGISTRY_ENTRIES,
+            "client registry exceeded cap: {len} > {MAX_CLIENT_REGISTRY_ENTRIES}"
+        );
     }
 }
