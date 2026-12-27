@@ -16,6 +16,7 @@
 #include "core/AetherCoreState.h"
 #include "core/Logger.h"
 #include "core/Workers.h"
+#include "hooks/wire/AchievementBackupState.h"
 #include "hooks/wire/BackupIo.h"
 #include "hooks/wire/PlaytimeMirror.h"
 #include "hooks/wire/SteamStatsCache.h"
@@ -59,50 +60,14 @@ constexpr auto kCheckpointInterval = std::chrono::minutes(5);
 // a few moments AFTER the empty games_played frame.
 constexpr auto kSessionEndDelay = std::chrono::seconds(15);
 
-enum class JobType {
-    Unlock,      // refresh the JSON snapshot + copy the .bins (forced)
-    BinCopy,     // copy only the .bins (e.g. session's first 818/151/5466)
-    StatsUpdate, // refresh the JSON snapshot's stats section
-    StartupScan, // initial snapshot of every .bin + playtime (once/process)
-};
-
-using SteadyClock = std::chrono::steady_clock;
-
-struct BackupJob {
-    JobType type = JobType::Unlock;
-    steam::AppId appId = 0;
-    std::uint32_t accountId = 0;
-    std::uint64_t steamId64 = 0;
-    std::uint32_t achievementId = 0;
-    std::uint32_t unlockTime = 0;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> stats;
-    bool force = false;              // skip the copy rate-limit
-    SteadyClock::time_point runAt{}; // epoch = run immediately
-};
-
-std::mutex g_workerMutex;
-std::condition_variable g_workerCv;
-std::deque<BackupJob> g_jobs;
-bool g_stopping = false;
-std::size_t g_failedJobs = 0;       // worker-owned; read only after completion
-workers::WorkerCompletion g_worker; // registry owns the thread; flush waits on completion
-
-// Worker-exclusive ownership (no lock needed).
-std::unordered_map<steam::AppId, std::unordered_set<std::uint32_t>> g_touched;
-
-// TouchSession per-process dedup: a single BinCopy per app per Steam session
-// (the file does not change until the game saves).
-std::mutex g_touchMutex;
-std::unordered_set<steam::AppId> g_sessionTouched;
-
-// Job execution (worker thread only: owns g_touched and the disk).
+// Job execution (worker thread only: owns g_state.achievements.backup.touched and the disk).
 
 void ProcessUnlock(const BackupJob& job) {
     const std::string path = snapshot::SnapshotPath(job.appId, job.accountId);
     if (path.empty())
         return; // backup unavailable (no AetherData)
 
-    g_touched[job.appId].insert(job.accountId);
+    g_state.achievements.backup.touched[job.appId].insert(job.accountId);
 
     snapshot::SnapshotData snap = snapshot::Load(path);
     snapshot::MergeUnlock(snap, job.achievementId, job.unlockTime);
@@ -116,7 +81,7 @@ void ProcessUnlock(const BackupJob& job) {
 }
 
 void ProcessBinCopy(const BackupJob& job) {
-    g_touched[job.appId].insert(job.accountId);
+    g_state.achievements.backup.touched[job.appId].insert(job.accountId);
     statscache::BackupStatsBins(job.appId, job.accountId, job.force);
     if (job.force) {
         AC_LOG_INFO(kModule, "Backup: final/end-of-session stats copy executed for app %u (account %u).", job.appId,
@@ -128,7 +93,7 @@ void ProcessStatsUpdate(const BackupJob& job) {
     const std::string path = snapshot::SnapshotPath(job.appId, job.accountId);
     if (path.empty())
         return;
-    g_touched[job.appId].insert(job.accountId);
+    g_state.achievements.backup.touched[job.appId].insert(job.accountId);
 
     snapshot::SnapshotData snap = snapshot::Load(path);
     const std::uint32_t now = static_cast<std::uint32_t>(std::time(nullptr));
@@ -199,7 +164,7 @@ void ProcessStartupScan() {
 
             const auto appId = static_cast<steam::AppId>(app);
             const auto accountId = static_cast<std::uint32_t>(account);
-            g_touched[appId].insert(accountId);
+            g_state.achievements.backup.touched[appId].insert(accountId);
             AC_LOG_DEBUG(kModule, "Backup: startup scan inspecting %s (app=%u, account=%u).", name.c_str(), appId,
                          accountId);
             statscache::BackupStatsBins(appId, accountId, /*force=*/true);
@@ -216,10 +181,11 @@ void ProcessStartupScan() {
 // First due job (FIFO order among due ones). In shutdown ALL jobs count as
 // due: the queue drains, delayed checkpoints included.
 std::optional<BackupJob> PopDueJobLocked(SteadyClock::time_point now) {
-    for (auto it = g_jobs.begin(); it != g_jobs.end(); ++it) {
-        if (g_stopping || it->runAt <= now) {
+    auto& state = g_state.achievements.backup;
+    for (auto it = state.jobs.begin(); it != state.jobs.end(); ++it) {
+        if (state.stopping || it->runAt <= now) {
             BackupJob job = std::move(*it);
-            g_jobs.erase(it);
+            state.jobs.erase(it);
             return job;
         }
     }
@@ -228,7 +194,7 @@ std::optional<BackupJob> PopDueJobLocked(SteadyClock::time_point now) {
 
 SteadyClock::time_point EarliestRunAtLocked() {
     auto earliest = SteadyClock::time_point::max();
-    for (const auto& job : g_jobs)
+    for (const auto& job : g_state.achievements.backup.jobs)
         earliest = std::min(earliest, job.runAt);
     return earliest;
 }
@@ -237,9 +203,10 @@ SteadyClock::time_point EarliestRunAtLocked() {
 // session (forced: rate-limit would apply only to saves inside jobs) and
 // refreshes playtime. The monotone guard blocks backup regressions.
 void PeriodicCheckpoint() {
+    auto& state = g_state.achievements.backup;
     std::size_t pairs = 0;
-    // g_touched is worker-exclusive ownership: no lock needed.
-    for (const auto& [appId, accounts] : g_touched) {
+    // state.touched is worker-exclusive ownership: no lock needed.
+    for (const auto& [appId, accounts] : state.touched) {
         for (const auto& accountId : accounts) {
             statscache::BackupStatsBins(appId, accountId, /*force=*/true);
             ++pairs;
@@ -248,7 +215,7 @@ void PeriodicCheckpoint() {
     playtime::RefreshAllAccounts();
     if (pairs > 0) {
         AC_LOG_INFO(kModule, "Backup: periodic checkpoint completed (%zu (app,account) pair(s), %zu app(s)).", pairs,
-                    g_touched.size());
+                    state.touched.size());
     } else {
         AC_LOG_DEBUG(kModule, "Backup: periodic checkpoint: nothing touched yet this session.");
     }
@@ -259,44 +226,45 @@ template <class F> void RunBackupTask(const char* stage, F&& task) {
     try {
         task();
     } catch (const std::exception& error) {
-        ++g_failedJobs;
+        ++g_state.achievements.backup.failedJobs;
         AC_LOG_WARN(kModule, "Backup: %s failed: %s; continuing drain.", stage, error.what());
     } catch (...) {
-        ++g_failedJobs;
+        ++g_state.achievements.backup.failedJobs;
         AC_LOG_WARN(kModule, "Backup: %s failed with unknown exception; continuing drain.", stage);
     }
 }
 
 void WorkerLoop(std::atomic<bool>& stop) {
+    auto& state = g_state.achievements.backup;
     auto nextCheckpoint = SteadyClock::now() + kCheckpointInterval;
     for (;;) {
         BackupJob job;
         bool hasJob = false;
         bool doCheckpoint = false;
         {
-            std::unique_lock<std::mutex> lock(g_workerMutex);
+            std::unique_lock<std::mutex> lock(state.workerMutex);
             while (!hasJob && !doCheckpoint) {
                 // Central shutdown happens before AchievementModule::Shutdown.
                 // Seal and drain here too: otherwise the registry join would
                 // wait forever for the later FlushOnShutdown call.
-                if (stop.load() && !g_stopping) {
-                    g_stopping = true;
-                    AC_LOG_INFO(kModule, "Backup: registry stop; draining %zu queued job(s).", g_jobs.size());
+                if (stop.load() && !state.stopping) {
+                    state.stopping = true;
+                    AC_LOG_INFO(kModule, "Backup: registry stop; draining %zu queued job(s).", state.jobs.size());
                 }
                 if (auto due = PopDueJobLocked(SteadyClock::now())) {
                     job = std::move(*due);
                     hasJob = true;
                     break;
                 }
-                if (g_stopping)
+                if (state.stopping)
                     break; // queue drained: exit before the final copies
                 auto wakeAt = nextCheckpoint;
-                if (!g_jobs.empty())
+                if (!state.jobs.empty())
                     wakeAt = std::min(wakeAt, EarliestRunAtLocked());
                 // The registry stop flag has no CV notification. Bound only
                 // that observation latency; disk flush remains fully blocking.
                 wakeAt = std::min(wakeAt, SteadyClock::now() + std::chrono::milliseconds(250));
-                g_workerCv.wait_until(lock, wakeAt);
+                state.workerCv.wait_until(lock, wakeAt);
                 if (SteadyClock::now() >= nextCheckpoint) {
                     nextCheckpoint = SteadyClock::now() + kCheckpointInterval;
                     doCheckpoint = true;
@@ -323,21 +291,22 @@ void WorkerLoop(std::atomic<bool>& stop) {
 
     // Final .bin copies for every (app, account) seen in session: Steam is
     // now closing and its cache includes the latest unlocks too.
-    for (const auto& [appId, accounts] : g_touched) {
+    for (const auto& [appId, accounts] : state.touched) {
         for (const auto& accountId : accounts) {
             RunBackupTask("final stats copy", [&] { statscache::BackupStatsBins(appId, accountId, /*force=*/true); });
         }
     }
     // End-of-session playtime too (includes the minutes just played).
     RunBackupTask("final playtime copy", [] { playtime::RefreshAllAccounts(); });
-    AC_LOG_INFO(kModule, "Backup: queue drained and final copies attempted (%zu failed task(s)).", g_failedJobs);
+    AC_LOG_INFO(kModule, "Backup: queue drained and final copies attempted (%zu failed task(s)).", state.failedJobs);
 }
 
 bool EnsureWorkerLocked() {
-    if (g_worker.valid())
+    auto& state = g_state.achievements.backup;
+    if (state.worker.valid())
         return true;
-    if (!workers::StartWorker("achievement_backup", WorkerLoop, &g_worker)) {
-        g_stopping = true;
+    if (!workers::StartWorker("achievement_backup", WorkerLoop, &state.worker)) {
+        state.stopping = true;
         AC_LOG_WARN(kModule, "Backup: worker registration refused (registry stopped).");
         return false;
     }
@@ -348,15 +317,16 @@ bool EnsureWorkerLocked() {
 // Enqueues a job; false = refused because shutdown is already underway
 // (the caller decides whether/logs the warning).
 bool EnqueueJob(BackupJob job) {
+    auto& state = g_state.achievements.backup;
     {
-        std::lock_guard<std::mutex> lock(g_workerMutex);
-        if (g_stopping)
+        std::lock_guard<std::mutex> lock(state.workerMutex);
+        if (state.stopping)
             return false;
         if (!EnsureWorkerLocked())
             return false;
-        g_jobs.push_back(std::move(job));
+        state.jobs.push_back(std::move(job));
     }
-    g_workerCv.notify_one();
+    state.workerCv.notify_one();
     return true;
 }
 
@@ -386,8 +356,9 @@ void RecordUnlock(steam::AppId appId, std::uint64_t steamId64, std::uint32_t ach
 
 void TouchSession(steam::AppId appId, std::uint64_t steamId64) {
     {
-        std::lock_guard<std::mutex> lock(g_touchMutex);
-        if (!g_sessionTouched.insert(appId).second)
+        auto& state = g_state.achievements.backup;
+        std::lock_guard<std::mutex> lock(state.touchMutex);
+        if (!state.sessionTouched.insert(appId).second)
             return; // already touched
     }
     EnqueueJob(MakeJob(JobType::BinCopy, appId, steamId64));
@@ -422,23 +393,25 @@ void RecordStats(steam::AppId appId, std::uint64_t steamId64,
 }
 
 void FlushOnShutdown() {
+    auto& state = g_state.achievements.backup;
     {
-        std::lock_guard<std::mutex> lock(g_workerMutex);
-        g_stopping = true;
+        std::lock_guard<std::mutex> lock(state.workerMutex);
+        state.stopping = true;
     }
-    g_workerCv.notify_all();
+    state.workerCv.notify_all();
 
     workers::WorkerCompletion completion;
     {
-        std::lock_guard<std::mutex> lock(g_workerMutex);
-        completion = g_worker;
-        AC_LOG_INFO(kModule, "Backup: flush requested (%zu queued job(s)).", g_jobs.size());
+        std::lock_guard<std::mutex> lock(state.workerMutex);
+        completion = state.worker;
+        AC_LOG_INFO(kModule, "Backup: flush requested (%zu queued job(s)).", state.jobs.size());
     }
     // No queue lock while waiting; safe before OR after registry shutdown.
     if (completion.valid())
         completion.wait();
-    if (g_failedJobs != 0) {
-        AC_LOG_WARN(kModule, "Backup: flush completed with %zu failed task(s); see earlier warnings.", g_failedJobs);
+    if (state.failedJobs != 0) {
+        AC_LOG_WARN(kModule, "Backup: flush completed with %zu failed task(s); see earlier warnings.",
+                    state.failedJobs);
     } else {
         AC_LOG_INFO(kModule, "Backup: flush worker completed.");
     }

@@ -24,30 +24,6 @@ namespace {
 
 constexpr const char* kModule = "Wire.Achievement";
 
-// ---------------------------------------------------------------------------
-// Copy of the Steam cache .bins (account stats + schema).
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// SCHEMA-DRIVEN interpretation of bitfield stats.
-//
-// The safe way to know whether a stat is an achievement bucket is reading
-// the game schema (appcache\stats\UserGameStatsSchema_<appid>.bin): the
-// "stats" section holds one dictionary per bucket, and buckets with a
-// "bits" sub-dictionary are achievement bitfields. This removes every
-// heuristic: Stanley uses bucket 3 with bits 0-4 (ignored by the fast-log
-// "bit >= 8" threshold), Spider-Man uses buckets 0/200/201.
-//
-// Per-app cache shared by the 5466 path (Steam's network thread) and the backup
-// worker, so every access goes through g_schemaMutex. SchemaBucketsFor hands out
-// a copy: a set can be replaced in the same session when a missing schema
-// appears, so a reference into the map would not stay valid across threads.
-// ---------------------------------------------------------------------------
-std::mutex g_schemaMutex;
-std::unordered_map<steam::AppId, std::unordered_set<std::uint32_t>> g_schemaBuckets;
-std::unordered_set<steam::AppId> g_schemaParsed;
-std::unordered_set<steam::AppId> g_schemaCorruptLogged;
-
 bool ParseSchemaBuckets(const std::string& path, std::unordered_set<std::uint32_t>& out, std::size_t& outBytes) {
     outBytes = 0;
     std::ifstream f(winfile::ToPath(path), std::ios::binary);
@@ -80,27 +56,29 @@ bool AtomicCopyFile(const std::string& src, const std::string& dst) {
     return winfile::CopyOverwrite(src, staging) && io::AtomicReplace(staging, dst);
 }
 
-// Caller holds g_schemaMutex. A missing or malformed schema is NOT remembered
-// as parsed: the file can appear or be repaired later in the same session, and
-// the next lookup must then see the real bucket set.
+// Caller holds g_state.achievements.statsSchemaCache.mutex. A missing or
+// malformed schema is NOT remembered as parsed: the file can appear or be
+// repaired later in the same session, and the next lookup must then see the
+// real bucket set.
 const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId) {
-    if (!g_schemaParsed.contains(appId)) {
+    auto& cache = g_state.achievements.statsSchemaCache;
+    if (!cache.parsed.contains(appId)) {
         const std::string path =
             g_state.steamInstallPath + "\\appcache\\stats\\UserGameStatsSchema_" + std::to_string(appId) + ".bin";
         if (winfile::Exists(path)) {
             std::unordered_set<std::uint32_t> buckets;
             std::size_t bytes = 0;
             if (ParseSchemaBuckets(path, buckets, bytes)) {
-                g_schemaBuckets[appId] = std::move(buckets);
-                g_schemaParsed.insert(appId);
-                if (g_schemaCorruptLogged.erase(appId) > 0) {
+                cache.buckets[appId] = std::move(buckets);
+                cache.parsed.insert(appId);
+                if (cache.corruptLogged.erase(appId) > 0) {
                     AC_LOG_INFO(kModule, "Backup: schema for AppID %u recovered -> %zu achievement bucket(s).", appId,
-                                g_schemaBuckets[appId].size());
+                                cache.buckets[appId].size());
                 } else {
                     AC_LOG_DEBUG(kModule, "Backup: schema for AppID %u -> %zu achievement bucket(s).", appId,
-                                 g_schemaBuckets[appId].size());
+                                 cache.buckets[appId].size());
                 }
-            } else if (g_schemaCorruptLogged.insert(appId).second) {
+            } else if (cache.corruptLogged.insert(appId).second) {
                 AC_LOG_WARN(kModule,
                             "Backup: schema UserGameStatsSchema_%u.bin is unreadable or malformed (%zu byte(s)); "
                             "ignoring until replaced.",
@@ -109,8 +87,8 @@ const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId)
         }
     }
     static const std::unordered_set<std::uint32_t> kEmpty;
-    const auto it = g_schemaBuckets.find(appId);
-    return it != g_schemaBuckets.end() ? it->second : kEmpty;
+    const auto it = cache.buckets.find(appId);
+    return it != cache.buckets.end() ? it->second : kEmpty;
 }
 
 // ---------------------------------------------------------------------------
@@ -147,9 +125,6 @@ int CountAchievementsInBinFileImpl(const std::string& path, const std::unordered
 // does not copy the file on every game-saved stat.
 constexpr auto kBinCopyMinInterval = std::chrono::seconds(60);
 
-// Worker-exclusive ownership: last copy instant per (app, account).
-std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> g_lastBinCopy;
-
 void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force = false) {
     const std::string statsDir = io::SteamStatsDir(g_state.steamInstallPath);
     const std::string dstDir = io::BackupDirForApp(appId);
@@ -159,11 +134,12 @@ void BackupStatsBinsImpl(steam::AppId appId, std::uint32_t accountId, bool force
     if (!force) {
         const std::uint64_t key = (static_cast<std::uint64_t>(appId) << 32) | accountId;
         const auto now = std::chrono::steady_clock::now();
-        auto it = g_lastBinCopy.find(key);
-        if (it != g_lastBinCopy.end() && now - it->second < kBinCopyMinInterval) {
+        auto& lastBinCopy = g_state.achievements.statsSchemaCache.lastBinCopy;
+        auto it = lastBinCopy.find(key);
+        if (it != lastBinCopy.end() && now - it->second < kBinCopyMinInterval) {
             return; // recently copied: skip silently
         }
-        g_lastBinCopy[key] = now;
+        lastBinCopy[key] = now;
     }
 
     const std::string userBin = io::UserStatsBinFilename(accountId, appId);
@@ -343,7 +319,7 @@ int CountAchievementsInBinFile(const std::string& path, const std::unordered_set
 }
 
 std::unordered_set<std::uint32_t> SchemaBucketsFor(steam::AppId appId) {
-    std::lock_guard<std::mutex> lock(g_schemaMutex);
+    std::lock_guard<std::mutex> lock(g_state.achievements.statsSchemaCache.mutex);
     return SchemaBucketsLocked(appId);
 }
 

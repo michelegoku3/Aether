@@ -603,10 +603,6 @@ constexpr auto kPrefetchRetryGap = std::chrono::seconds(8);
 
 // One id range for the calls this module composes itself. The client's job ids
 // come from CJobMgr; the high seed keeps the two apart.
-std::atomic<std::uint64_t> g_prefetchJobSeed{0xC000000000000000ull};
-
-// <steam>\aethercore\achievement_prefetch.txt: the apps whose reply listed no
-// achievement. A hint file, not state the DLL depends on.
 std::string PrefetchPath() {
     return g_state.aetherCoreDir.empty() ? std::string() : g_state.aetherCoreDir + "\\achievement_prefetch.txt";
 }
@@ -686,7 +682,7 @@ bool SendPrefetch(std::uint32_t appId, const std::string& language) {
     pending.prefetch = true;
     pending.appId = appId;
     pending.language = language;
-    const std::uint64_t jobId = g_prefetchJobSeed.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t jobId = S().prefetchJobSeed.fetch_add(1, std::memory_order_relaxed);
     RememberPending(jobId, pending);
     if (!ac::hooks::SendClientServiceCall(constants::job_hash::kGetGameAchievementsName, jobId,
                                           reinterpret_cast<const std::uint8_t*>(body.data()),

@@ -21,11 +21,13 @@
 #include "hooks/steamclient/CloudGatePolicy.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
+#include "hooks/wire/AchievementBackupState.h"
 #include "hooks/wire/AchievementUi.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
 #include "hooks/wire/TicketWarmupPolicy.h"
 #include "network/EticketFetcher.h"
+#include "network/ManifestFetchState.h"
 #include "utils/IpcSpec.h"
 #include "utils/TtlCache.h"
 
@@ -75,6 +77,28 @@ struct AchievementStore {
     // Client achievement page (service path): captured schemas, the local
     // .bin state read on workers, job correlation and the rewrite counters.
     achieve::State ui;
+    // Async loss-prevention persistence worker and queue.
+    hooks::AchievementBackup::BackupState backup;
+    // Per-app schema bucket cache and copy rate-limit state.
+    struct StatsSchemaCacheState {
+        mutable std::mutex mutex;
+        std::unordered_map<steam::AppId, std::unordered_set<std::uint32_t>> buckets;
+        std::unordered_set<steam::AppId> parsed;
+        std::unordered_set<steam::AppId> corruptLogged;
+        // Worker-exclusive ownership: last copy instant per (app, account).
+        std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> lastBinCopy;
+    };
+    StatsSchemaCacheState statsSchemaCache;
+    // Wire achievement module runtime state (bitfield diff, SteamID TTL cache, probe job seed).
+    struct ModuleState {
+        mutable std::mutex statBitsMutex;
+        std::unordered_map<steam::AppId, std::unordered_map<std::uint32_t, std::uint32_t>> statBits;
+        mutable std::mutex activeSteamIdMutex;
+        std::uint64_t cachedActiveSteamId = 0;
+        std::chrono::steady_clock::rep cachedActiveSteamIdAt = 0;
+        std::atomic<std::uint64_t> probeJobSeed{0x8000000000000000ull};
+    };
+    ModuleState module;
 };
 
 struct AetherCoreState {
@@ -288,6 +312,7 @@ struct AetherCoreState {
         std::unordered_set<steam::AppId> retired;
         std::unordered_set<steam::AppId> hidden;
         std::atomic<std::uint64_t> clears{0};
+        std::atomic<bool> noSourceStatusWritten{false};
     };
     OverviewState overview;
 
@@ -457,6 +482,13 @@ struct AetherCoreState {
         std::uint64_t injectBuildFailCount = 0;
         std::uint64_t gamesPlayedTrackCount = 0;
         std::uint64_t extraInfoPatchCount = 0;
+
+        std::atomic<std::uint64_t> selfLobby{0};
+        std::atomic<std::uint32_t> lastServerApp{0xFFFFFFFFu};
+        mutable std::mutex friendDumpMutex;
+        std::unordered_map<std::uint64_t, std::string> friendState;
+        mutable std::mutex diagFriendsMutex;
+        std::unordered_set<std::uint64_t> diagFriends;
     };
     PresenceRuntime presence;
 
@@ -485,6 +517,19 @@ struct AetherCoreState {
         std::atomic<bool> done{false};
     };
     TicketWarmupState ticketWarmup;
+
+    // ---- Family lender map ------------------------------------------------
+    struct FamilyLendersState {
+        mutable std::shared_mutex mutex;
+        std::unordered_map<steam::AppId, std::uint32_t> lenders;
+        bool ready = false;
+        std::atomic<bool> started{false};
+        std::atomic<bool> refreshRequested{false};
+    };
+    FamilyLendersState familyLenders;
+
+    // ---- Manifest fetch cache, mirror circuit & proactive queue -----------
+    manifestfetch::ManifestFetchState manifestFetch;
 
     // ---- Achievement / Stats Store ----------------------------------------
     AchievementStore achievements;

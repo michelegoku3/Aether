@@ -13,6 +13,7 @@
 #include "core/UninstallCleanupPolicy.h"
 #include "hooks/wire/DonorPool.h"
 #include "hooks/wire/DonorProbe.h"
+#include "network/ManifestFetchState.h"
 namespace ac {
 // Test seam: compile the REAL Settings.cpp and LuaData.cpp without unrelated
 // Steam/Win32 state. Path fields drive the wire-contract tests (manifest
@@ -68,6 +69,7 @@ struct AetherCoreState {
         std::unordered_map<steam::AppId, std::uint64_t> generationByApp;
     };
     UninstallCleanupState uninstallCleanup;
+    manifestfetch::ManifestFetchState manifestFetch;
     struct TestAchievements {
         hooks::DonorPool::SharedState donor;
         hooks::wire::donorprobe::State probe;

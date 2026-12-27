@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "core/Workers.h"
 #include "network/ManifestFetch.h"
+#include "network/ManifestFetchState.h"
 #include "network/ManifestIdentity.h"
 
 #include <algorithm>
@@ -40,40 +41,15 @@ namespace {
 
 constexpr const char* kModule = "ManifestFetch";
 
-struct LookupKey {
-    std::uint64_t gid = 0;
-    std::uint32_t appId = 0;
-    std::uint32_t depotId = 0;
-
-    bool operator==(const LookupKey&) const = default;
-};
-
-struct LookupKeyHash {
-    std::size_t operator()(const LookupKey& key) const noexcept {
-        return static_cast<std::size_t>(key.gid) ^ (static_cast<std::size_t>(key.gid >> 32) << 1) ^
-               (static_cast<std::size_t>(key.appId) << 2) ^ (static_cast<std::size_t>(key.depotId) << 3);
-    }
-};
-
 // ---------------------------------------------------------------------------
 // Lookup memo for the local-first policy below (BuildDepotDependency hot
 // path: ~1000+ events per session):
 //   * POSITIVE entry: known path, re-verified with a stat on every hit;
 //   * NEGATIVE entry with TTL: recent misses skip the backup consult.
 // The backup TREE index lives in ManifestIndex, publication in
-// DepotCachePublisher; this TU keeps only policy + memo. Module-private
-// lookup cache, not domain (same standing as the g_proactive* buffers).
+// DepotCachePublisher; this TU keeps only policy, and all mutable state lives
+// in g_state.manifestFetch.
 // ---------------------------------------------------------------------------
-struct LocalManifestCacheEntry {
-    std::filesystem::path path; // valid for positive entries only
-    bool positive = false;
-    std::chrono::steady_clock::time_point expires{};
-};
-// Private lookup memo, not domain state (allowed service-local lifecycle per
-// docs/ARCHITECTURE.md: single-module cache with its own mutex). s_* prefix
-// keeps the g_* grep rule reserved for g_state.
-std::mutex s_localManifestMutex;
-std::unordered_map<std::string, LocalManifestCacheEntry> s_localManifestCache;
 constexpr auto kNegativeTtl = std::chrono::seconds(30);
 
 // A manifest already present on disk is authoritative: Steam's depotcache (or
@@ -100,19 +76,20 @@ std::optional<std::filesystem::path> FindLocalManifest(std::uint64_t gid, std::u
     }
 
     // Memo: positive hit (re-verified), negative hit inside the TTL = skip.
+    auto& mf = g_state.manifestFetch;
     const auto now = std::chrono::steady_clock::now();
     {
-        std::lock_guard<std::mutex> lock(s_localManifestMutex);
-        auto it = s_localManifestCache.find(filename);
-        if (it != s_localManifestCache.end()) {
+        std::lock_guard<std::mutex> lock(mf.localManifestMutex);
+        auto it = mf.localManifestCache.find(filename);
+        if (it != mf.localManifestCache.end()) {
             if (it->second.positive) {
                 if (publisher::IsUsableManifestFile(it->second.path))
                     return it->second.path;
-                s_localManifestCache.erase(it); // file gone: recompute
+                mf.localManifestCache.erase(it); // file gone: recompute
             } else if (now < it->second.expires) {
                 return std::nullopt; // recent miss: skip the backup consult
             } else {
-                s_localManifestCache.erase(it);
+                mf.localManifestCache.erase(it);
             }
         }
     }
@@ -126,16 +103,16 @@ std::optional<std::filesystem::path> FindLocalManifest(std::uint64_t gid, std::u
     if (!deskData.empty()) {
         if (const auto candidate = index::FindInBackup(winfile::ToPath(deskData) / "backup", filename)) {
             if (const auto published = publisher::Publish(*candidate, steamRoot, filename)) {
-                std::lock_guard<std::mutex> lock(s_localManifestMutex);
-                s_localManifestCache[filename] = LocalManifestCacheEntry{*published, true, {}};
+                std::lock_guard<std::mutex> lock(mf.localManifestMutex);
+                mf.localManifestCache[filename] = LocalManifestCacheEntry{*published, true, {}};
                 AC_LOG_DEBUG(kModule, "Local manifest index: cached positive entry for %s.", filename.c_str());
                 return published;
             }
         }
     }
     {
-        std::lock_guard<std::mutex> lock(s_localManifestMutex);
-        s_localManifestCache[filename] = LocalManifestCacheEntry{{}, false, now + kNegativeTtl};
+        std::lock_guard<std::mutex> lock(mf.localManifestMutex);
+        mf.localManifestCache[filename] = LocalManifestCacheEntry{{}, false, now + kNegativeTtl};
     }
     AC_LOG_DEBUG(kModule, "Local manifest index: %s not on disk; skipping backup lookup for %lld s.", filename.c_str(),
                  static_cast<long long>(kNegativeTtl.count()));
@@ -149,8 +126,8 @@ std::optional<std::filesystem::path> FindLocalManifest(std::uint64_t gid, std::u
 // after it stays anonymous-internal.
 void NoteLocalManifestAdded(const std::string& filename, const std::filesystem::path& backupLuaDir) {
     index::NoteFileAdded(filename, backupLuaDir);
-    std::lock_guard<std::mutex> lock(s_localManifestMutex);
-    s_localManifestCache.erase(filename);
+    std::lock_guard<std::mutex> lock(g_state.manifestFetch.localManifestMutex);
+    g_state.manifestFetch.localManifestCache.erase(filename);
 }
 
 namespace {
@@ -202,59 +179,50 @@ constexpr int kMirrorTransientFailureThreshold = 3;
 constexpr auto kMirrorTransientCooldown = std::chrono::seconds(60);
 constexpr auto kMirrorBlockedCooldown = std::chrono::seconds(120);
 
-struct MirrorCircuit {
-    enum class Phase { Closed, Open };
-
-    Phase phase = Phase::Closed;
-    int consecutiveFailures = 0;
-    std::chrono::steady_clock::time_point cooldownUntil{};
-
-    bool IsOpen(std::chrono::steady_clock::time_point now, std::int64_t* remainingSecOut = nullptr) {
-        if (phase == Phase::Open) {
-            if (now < cooldownUntil) {
-                if (remainingSecOut) {
-                    *remainingSecOut = std::chrono::duration_cast<std::chrono::seconds>(cooldownUntil - now).count();
-                }
-                return true;
+bool MirrorCircuitIsOpen(MirrorCircuitState& circuit, std::chrono::steady_clock::time_point now,
+                         std::int64_t* remainingSecOut = nullptr) {
+    if (circuit.phase == MirrorCircuitState::Phase::Open) {
+        if (now < circuit.cooldownUntil) {
+            if (remainingSecOut) {
+                *remainingSecOut =
+                    std::chrono::duration_cast<std::chrono::seconds>(circuit.cooldownUntil - now).count();
             }
-            phase = Phase::Closed;
-            cooldownUntil = {};
-            AC_LOG_INFO(kModule, "sm=luatools_mirror event=closed from=open to=closed");
-        }
-        return false;
-    }
-
-    void RecordSuccess() { consecutiveFailures = 0; }
-
-    bool RecordTransientFailure(std::chrono::steady_clock::time_point now) {
-        consecutiveFailures += 1;
-        if (consecutiveFailures >= kMirrorTransientFailureThreshold) {
-            phase = Phase::Open;
-            cooldownUntil = now + kMirrorTransientCooldown;
-            consecutiveFailures = 0;
-            AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=closed to=open reason=transient cooldown_s=60");
             return true;
         }
-        return false;
+        circuit.phase = MirrorCircuitState::Phase::Closed;
+        circuit.cooldownUntil = {};
+        AC_LOG_INFO(kModule, "sm=luatools_mirror event=closed from=open to=closed");
     }
+    return false;
+}
 
-    void RecordBlocked(std::chrono::steady_clock::time_point now) {
-        const char* prev = (phase == Phase::Open) ? "open" : "closed";
-        phase = Phase::Open;
-        cooldownUntil = now + kMirrorBlockedCooldown;
-        consecutiveFailures = 0;
-        AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=%s to=open reason=blocked cooldown_s=120", prev);
+void MirrorCircuitRecordSuccess(MirrorCircuitState& circuit) { circuit.consecutiveFailures = 0; }
+
+bool MirrorCircuitRecordTransientFailure(MirrorCircuitState& circuit, std::chrono::steady_clock::time_point now) {
+    circuit.consecutiveFailures += 1;
+    if (circuit.consecutiveFailures >= kMirrorTransientFailureThreshold) {
+        circuit.phase = MirrorCircuitState::Phase::Open;
+        circuit.cooldownUntil = now + kMirrorTransientCooldown;
+        circuit.consecutiveFailures = 0;
+        AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=closed to=open reason=transient cooldown_s=60");
+        return true;
     }
+    return false;
+}
 
-    void Reset() {
-        phase = Phase::Closed;
-        consecutiveFailures = 0;
-        cooldownUntil = {};
-    }
-};
+void MirrorCircuitRecordBlocked(MirrorCircuitState& circuit, std::chrono::steady_clock::time_point now) {
+    const char* prev = (circuit.phase == MirrorCircuitState::Phase::Open) ? "open" : "closed";
+    circuit.phase = MirrorCircuitState::Phase::Open;
+    circuit.cooldownUntil = now + kMirrorBlockedCooldown;
+    circuit.consecutiveFailures = 0;
+    AC_LOG_WARN(kModule, "sm=luatools_mirror event=opened from=%s to=open reason=blocked cooldown_s=120", prev);
+}
 
-std::mutex s_mirrorMutex;
-MirrorCircuit s_mirrorCircuit;
+void MirrorCircuitReset(MirrorCircuitState& circuit) {
+    circuit.phase = MirrorCircuitState::Phase::Closed;
+    circuit.consecutiveFailures = 0;
+    circuit.cooldownUntil = {};
+}
 
 http::Response DefaultFetchFromLuaToolsPublicMirror(std::uint32_t depotId, std::uint64_t gid) {
     const std::string url =
@@ -303,8 +271,8 @@ bool ValidateAndInstallManifestBytes(std::string_view body, std::uint64_t gid, s
         return false;
     }
     {
-        std::lock_guard<std::mutex> lock(s_localManifestMutex);
-        s_localManifestCache.erase(filename);
+        std::lock_guard<std::mutex> lock(g_state.manifestFetch.localManifestMutex);
+        g_state.manifestFetch.localManifestCache.erase(filename);
     }
     AC_LOG_INFO(kModule, "Manifest installed via %s: depot=%u gid=%llu bytes=%llu.", sourceLabel, depotId,
                 static_cast<unsigned long long>(gid), static_cast<unsigned long long>(body.size()));
@@ -316,11 +284,12 @@ bool ValidateAndInstallManifestBytes(std::string_view body, std::uint64_t gid, s
 }
 
 bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
+    auto& mf = g_state.manifestFetch;
     const auto now = std::chrono::steady_clock::now();
     {
-        std::lock_guard<std::mutex> lock(s_mirrorMutex);
+        std::lock_guard<std::mutex> lock(mf.mirrorMutex);
         std::int64_t remainingSec = 0;
-        if (s_mirrorCircuit.IsOpen(now, &remainingSec)) {
+        if (MirrorCircuitIsOpen(mf.mirrorCircuit, now, &remainingSec)) {
             AC_LOG_DEBUG(kModule,
                          "LuaTools public mirror in cooldown (%lld s remaining); skipping for depot=%u gid=%llu.",
                          static_cast<long long>(remainingSec), depotId, static_cast<unsigned long long>(gid));
@@ -337,8 +306,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
     if (response.networkError) {
         bool openedCooldown = false;
         {
-            std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            openedCooldown = s_mirrorCircuit.RecordTransientFailure(std::chrono::steady_clock::now());
+            std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+            openedCooldown = MirrorCircuitRecordTransientFailure(mf.mirrorCircuit, std::chrono::steady_clock::now());
         }
         AC_LOG_WARN(kModule, "LuaTools public mirror network error for depot=%u gid=%llu elapsed_ms=%lld%s.", depotId,
                     static_cast<unsigned long long>(gid), static_cast<long long>(elapsedMs),
@@ -348,8 +317,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
 
     if (response.status == 404) {
         {
-            std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorCircuit.RecordSuccess();
+            std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+            MirrorCircuitRecordSuccess(mf.mirrorCircuit);
         }
         AC_LOG_INFO(kModule,
                     "LuaTools public mirror miss (HTTP 404) for depot=%u gid=%llu elapsed_ms=%lld; "
@@ -360,8 +329,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
 
     if (response.status == 403 || response.status == 429) {
         {
-            std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorCircuit.RecordBlocked(std::chrono::steady_clock::now());
+            std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+            MirrorCircuitRecordBlocked(mf.mirrorCircuit, std::chrono::steady_clock::now());
         }
         AC_LOG_WARN(kModule,
                     "LuaTools public mirror returned HTTP=%d for depot=%u gid=%llu elapsed_ms=%lld; "
@@ -372,8 +341,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
 
     if (response.status == 200 && !response.body.empty()) {
         {
-            std::lock_guard<std::mutex> lock(s_mirrorMutex);
-            s_mirrorCircuit.RecordSuccess();
+            std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+            MirrorCircuitRecordSuccess(mf.mirrorCircuit);
         }
         const bool installed = ValidateAndInstallManifestBytes(response.body, gid, depotId, "luatools_public_mirror");
         if (installed) {
@@ -386,8 +355,8 @@ bool InstallLuaToolsPublicManifest(std::uint64_t gid, std::uint32_t depotId) {
 
     bool openedCooldown = false;
     {
-        std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        openedCooldown = s_mirrorCircuit.RecordTransientFailure(std::chrono::steady_clock::now());
+        std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+        openedCooldown = MirrorCircuitRecordTransientFailure(mf.mirrorCircuit, std::chrono::steady_clock::now());
     }
     AC_LOG_WARN(kModule, "LuaTools public mirror returned HTTP=%d (len=%zu) for depot=%u gid=%llu elapsed_ms=%lld%s.",
                 response.status, response.body.size(), depotId, static_cast<unsigned long long>(gid),
@@ -465,34 +434,14 @@ constexpr std::size_t kMaxTrackedProactiveKeys = 4096;
 constexpr int kMaxProactiveRetries = 6;
 constexpr int kProactiveBackoffSec[kMaxProactiveRetries] = {30, 60, 120, 300, 600, 900};
 
-enum class ProactivePhase {
-    Idle,
-    Queued,
-    InFlight,
-    Backoff,
-    Exhausted,
-};
-
-struct ProactiveState {
-    ProactivePhase phase = ProactivePhase::Idle;
-    int attempts = 0;
-    std::chrono::steady_clock::time_point nextEligible{};
-};
-
-std::mutex g_proactiveMutex;
-std::condition_variable g_proactiveCv;
-std::condition_variable g_proactiveDoneCv;
-std::deque<LookupKey> g_proactiveQueue;
-std::unordered_map<LookupKey, ProactiveState, LookupKeyHash> g_proactiveStates;
-bool g_proactiveWorkerStarted = false;
-
 bool IsProactiveActiveLocked(std::uint32_t appId, std::uint32_t depotId, std::uint64_t manifestGid) {
+    const auto& states = g_state.manifestFetch.proactiveStates;
     const LookupKey exact{manifestGid, appId, depotId};
-    if (const auto it = g_proactiveStates.find(exact); it != g_proactiveStates.end()) {
+    if (const auto it = states.find(exact); it != states.end()) {
         if (it->second.phase == ProactivePhase::Queued || it->second.phase == ProactivePhase::InFlight)
             return true;
     }
-    for (const auto& [key, state] : g_proactiveStates) {
+    for (const auto& [key, state] : states) {
         if (key.depotId == depotId && key.gid == manifestGid &&
             (state.phase == ProactivePhase::Queued || state.phase == ProactivePhase::InFlight)) {
             return true;
@@ -502,12 +451,13 @@ bool IsProactiveActiveLocked(std::uint32_t appId, std::uint32_t depotId, std::ui
 }
 
 void RecordProactiveFailure(const LookupKey& key) {
+    auto& mf = g_state.manifestFetch;
     int attempts = 0;
     bool exhausted = false;
     {
-        std::lock_guard<std::mutex> lock(g_proactiveMutex);
-        auto it = g_proactiveStates.find(key);
-        if (it != g_proactiveStates.end()) {
+        std::lock_guard<std::mutex> lock(mf.proactiveMutex);
+        auto it = mf.proactiveStates.find(key);
+        if (it != mf.proactiveStates.end()) {
             const int idx = std::min(it->second.attempts, kMaxProactiveRetries - 1);
             it->second.attempts += 1;
             attempts = it->second.attempts;
@@ -524,37 +474,38 @@ void RecordProactiveFailure(const LookupKey& key) {
     AC_LOG_WARN(kModule, "sm=proactive_manifest event=failed depot=%u gid=%llu attempt=%d/%d next_phase=%s",
                 key.depotId, static_cast<unsigned long long>(key.gid), attempts, kMaxProactiveRetries,
                 exhausted ? "Exhausted" : "Backoff");
-    g_proactiveDoneCv.notify_all();
+    mf.proactiveDoneCv.notify_all();
 }
 
 void ProactiveWorkerLoop(std::atomic<bool>& stop) {
+    auto& mf = g_state.manifestFetch;
     while (!stop.load()) {
         LookupKey key{};
         {
-            std::unique_lock<std::mutex> lock(g_proactiveMutex);
+            std::unique_lock<std::mutex> lock(mf.proactiveMutex);
             // Bounded wait prevents shutdown deadlock when workers::Shutdown()
             // sets `stop` without knowing about this module's private CV.
-            g_proactiveCv.wait_for(lock, std::chrono::milliseconds(200),
-                                   [&] { return stop.load() || !g_proactiveQueue.empty(); });
+            mf.proactiveCv.wait_for(lock, std::chrono::milliseconds(200),
+                                    [&] { return stop.load() || !mf.proactiveQueue.empty(); });
             if (stop.load()) {
-                g_proactiveQueue.clear();
-                for (auto it = g_proactiveStates.begin(); it != g_proactiveStates.end();) {
+                mf.proactiveQueue.clear();
+                for (auto it = mf.proactiveStates.begin(); it != mf.proactiveStates.end();) {
                     if (it->second.phase == ProactivePhase::Queued || it->second.phase == ProactivePhase::InFlight) {
-                        it = g_proactiveStates.erase(it);
+                        it = mf.proactiveStates.erase(it);
                     } else {
                         ++it;
                     }
                 }
-                g_proactiveWorkerStarted = false;
+                mf.proactiveWorkerStarted = false;
                 lock.unlock();
-                g_proactiveDoneCv.notify_all();
+                mf.proactiveDoneCv.notify_all();
                 return;
             }
-            if (g_proactiveQueue.empty())
+            if (mf.proactiveQueue.empty())
                 continue;
-            key = g_proactiveQueue.front();
-            g_proactiveQueue.pop_front();
-            if (auto it = g_proactiveStates.find(key); it != g_proactiveStates.end()) {
+            key = mf.proactiveQueue.front();
+            mf.proactiveQueue.pop_front();
+            if (auto it = mf.proactiveStates.find(key); it != mf.proactiveStates.end()) {
                 it->second.phase = ProactivePhase::InFlight;
             }
         }
@@ -563,10 +514,10 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
             // the manifest meanwhile: re-check before spending shared quota.
             if (HasLocalManifest(key.gid, key.depotId)) {
                 {
-                    std::lock_guard<std::mutex> lock(g_proactiveMutex);
-                    g_proactiveStates.erase(key);
+                    std::lock_guard<std::mutex> lock(mf.proactiveMutex);
+                    mf.proactiveStates.erase(key);
                 }
-                g_proactiveDoneCv.notify_all();
+                mf.proactiveDoneCv.notify_all();
                 AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=local_hit_skip depot=%u gid=%llu", key.depotId,
                              static_cast<unsigned long long>(key.gid));
                 continue;
@@ -581,10 +532,10 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
                 AC_LOG_INFO(kModule, "sm=proactive_manifest event=ready source=%s depot=%u gid=%llu", installedBy,
                             key.depotId, static_cast<unsigned long long>(key.gid));
                 {
-                    std::lock_guard<std::mutex> lock(g_proactiveMutex);
-                    g_proactiveStates.erase(key);
+                    std::lock_guard<std::mutex> lock(mf.proactiveMutex);
+                    mf.proactiveStates.erase(key);
                 }
-                g_proactiveDoneCv.notify_all();
+                mf.proactiveDoneCv.notify_all();
             } else {
                 RecordProactiveFailure(key);
             }
@@ -599,15 +550,16 @@ void ProactiveWorkerLoop(std::atomic<bool>& stop) {
 }
 
 // Queues a background fetch with explicit phase & backoff gating. Call from
-// any thread WITHOUT holding g_proactiveMutex or g_state.manifestFetch.mutex.
+// any thread WITHOUT holding g_state.manifestFetch.proactiveMutex.
 // Returns true when the key transitioned to Queued.
 bool EnqueueProactive(const LookupKey& key) {
-    std::lock_guard<std::mutex> lock(g_proactiveMutex);
-    auto it = g_proactiveStates.find(key);
-    if (it == g_proactiveStates.end()) {
-        if (g_proactiveStates.size() >= kMaxTrackedProactiveKeys)
+    auto& mf = g_state.manifestFetch;
+    std::lock_guard<std::mutex> lock(mf.proactiveMutex);
+    auto it = mf.proactiveStates.find(key);
+    if (it == mf.proactiveStates.end()) {
+        if (mf.proactiveStates.size() >= kMaxTrackedProactiveKeys)
             return false;
-        it = g_proactiveStates.emplace(key, ProactiveState{}).first;
+        it = mf.proactiveStates.emplace(key, ProactiveState{}).first;
     }
     ProactiveState& state = it->second;
     if (state.phase == ProactivePhase::Queued || state.phase == ProactivePhase::InFlight) {
@@ -623,20 +575,20 @@ bool EnqueueProactive(const LookupKey& key) {
     if (state.phase == ProactivePhase::Backoff && now < state.nextEligible)
         return false; // inside the backoff window
     state.phase = ProactivePhase::Queued;
-    g_proactiveQueue.push_back(key);
+    mf.proactiveQueue.push_back(key);
     AC_LOG_DEBUG(kModule, "sm=proactive_manifest event=queued depot=%u gid=%llu attempts=%d", key.depotId,
                  static_cast<unsigned long long>(key.gid), state.attempts);
-    if (!g_proactiveWorkerStarted) {
-        g_proactiveWorkerStarted = true;
+    if (!mf.proactiveWorkerStarted) {
+        mf.proactiveWorkerStarted = true;
         if (!workers::StartWorker("manifest_proactive", ProactiveWorkerLoop)) {
-            g_proactiveWorkerStarted = false; // retry on the next enqueue
+            mf.proactiveWorkerStarted = false; // retry on the next enqueue
             state.phase = ProactivePhase::Idle;
-            g_proactiveQueue.pop_back();
+            mf.proactiveQueue.pop_back();
             AC_LOG_WARN(kModule, "Proactive manifest worker rejected (workers shut down).");
             return false;
         }
     }
-    g_proactiveCv.notify_one();
+    mf.proactiveCv.notify_one();
     return true;
 }
 
@@ -656,8 +608,8 @@ void EnsureManifestAvailable(std::uint32_t appId, std::uint32_t depotId, std::ui
     // depotcache, so a manifest that exists anywhere on disk never reaches
     // the network. A local hit also clears this key's retry schedule.
     if (FindLocalManifest(manifestGid, depotId)) {
-        std::lock_guard<std::mutex> lock(g_proactiveMutex);
-        g_proactiveStates.erase(key);
+        std::lock_guard<std::mutex> lock(g_state.manifestFetch.proactiveMutex);
+        g_state.manifestFetch.proactiveStates.erase(key);
         return;
     }
 
@@ -676,14 +628,15 @@ bool WaitForProactiveManifest(std::uint32_t appId, std::uint32_t depotId, std::u
     if (depotId == 0 || manifestGid == 0 || maxWait.count() <= 0)
         return false;
 
+    auto& mf = g_state.manifestFetch;
     const auto start = std::chrono::steady_clock::now();
     bool waited = false;
     {
-        std::unique_lock<std::mutex> lock(g_proactiveMutex);
+        std::unique_lock<std::mutex> lock(mf.proactiveMutex);
         if (IsProactiveActiveLocked(appId, depotId, manifestGid)) {
             waited = true;
-            g_proactiveDoneCv.wait_for(lock, maxWait,
-                                       [&] { return !IsProactiveActiveLocked(appId, depotId, manifestGid); });
+            mf.proactiveDoneCv.wait_for(lock, maxWait,
+                                        [&] { return !IsProactiveActiveLocked(appId, depotId, manifestGid); });
         }
     }
 
@@ -698,10 +651,11 @@ bool WaitForProactiveManifest(std::uint32_t appId, std::uint32_t depotId, std::u
 }
 
 bool IsRemoteFallbackAvailable() {
+    auto& mf = g_state.manifestFetch;
     bool mirrorReady = false;
     {
-        std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        mirrorReady = !s_mirrorCircuit.IsOpen(std::chrono::steady_clock::now());
+        std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+        mirrorReady = !MirrorCircuitIsOpen(mf.mirrorCircuit, std::chrono::steady_clock::now());
     }
     if (mirrorReady)
         return true;
@@ -713,22 +667,23 @@ void SetPublicMirrorFetcherForTest(PublicMirrorFetchFn fn) {
 }
 
 void ResetForTest() {
+    auto& mf = g_state.manifestFetch;
     s_publicMirrorFetcher.store(&DefaultFetchFromLuaToolsPublicMirror);
     {
-        std::lock_guard<std::mutex> lock(s_mirrorMutex);
-        s_mirrorCircuit.Reset();
+        std::lock_guard<std::mutex> lock(mf.mirrorMutex);
+        MirrorCircuitReset(mf.mirrorCircuit);
     }
     {
-        std::lock_guard<std::mutex> lock(s_localManifestMutex);
-        s_localManifestCache.clear();
+        std::lock_guard<std::mutex> lock(mf.localManifestMutex);
+        mf.localManifestCache.clear();
     }
     {
-        std::lock_guard<std::mutex> lock(g_proactiveMutex);
-        g_proactiveQueue.clear();
-        g_proactiveStates.clear();
-        g_proactiveWorkerStarted = false;
+        std::lock_guard<std::mutex> lock(mf.proactiveMutex);
+        mf.proactiveQueue.clear();
+        mf.proactiveStates.clear();
+        mf.proactiveWorkerStarted = false;
     }
-    g_proactiveDoneCv.notify_all();
+    mf.proactiveDoneCv.notify_all();
 }
 
 } // namespace ac::manifestfetch

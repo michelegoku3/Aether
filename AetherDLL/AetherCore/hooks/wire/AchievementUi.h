@@ -133,7 +133,8 @@ struct State {
     std::atomic<std::uint64_t> progressValues{0};     // entries with a counter in the last rebuild
     std::atomic<std::uint64_t> schemaFilesWritten{0}; // overlay schemas transcribed from a capture
     std::atomic<std::uint64_t> prefetchRequests{0};   // catalogs asked for at startup
-    std::string lastReason = "idle";                  // guarded by mutex
+    std::atomic<std::uint64_t> prefetchJobSeed{0xC000000000000000ull};
+    std::string lastReason = "idle"; // guarded by mutex
 };
 
 // Wire entry points. Send handlers only remember the call and warm the state

@@ -38,12 +38,6 @@ namespace {
 constexpr const char* kModule = "FamilyLenders";
 constexpr ULONGLONG kRefreshPeriodMs = 5ULL * 60 * 1000;
 
-std::shared_mutex s_mutex;
-std::unordered_map<steam::AppId, std::uint32_t> s_lenders;
-bool s_ready = false;
-std::atomic<bool> s_started{false};
-std::atomic<bool> s_refreshRequested{false};
-
 std::string ReadTextFile(const std::string& path) {
     std::ifstream input(winfile::ToPath(path), std::ios::binary);
     if (!input.is_open())
@@ -246,14 +240,14 @@ bool Refresh() {
     std::unordered_map<steam::AppId, std::uint32_t> previousLenders;
     std::unordered_map<steam::AppId, std::uint32_t> lenderSnapshot;
     {
-        std::unique_lock lock(s_mutex);
-        changed = lenders != s_lenders;
+        std::unique_lock lock(g_state.familyLenders.mutex);
+        changed = lenders != g_state.familyLenders.lenders;
         if (changed)
-            previousLenders = std::move(s_lenders);
-        s_lenders = std::move(lenders);
-        s_ready = true;
-        lenderCount = s_lenders.size();
-        lenderSnapshot = s_lenders;
+            previousLenders = std::move(g_state.familyLenders.lenders);
+        g_state.familyLenders.lenders = std::move(lenders);
+        g_state.familyLenders.ready = true;
+        lenderCount = g_state.familyLenders.lenders.size();
+        lenderSnapshot = g_state.familyLenders.lenders;
     }
 
     bool affectsConfigured = false;
@@ -321,7 +315,7 @@ void RefreshWorker(std::atomic<bool>& stop) {
     while (!stop.load(std::memory_order_relaxed)) {
         bool requested = false;
         for (int tick = 0; tick < 100 && !stop.load(std::memory_order_relaxed); ++tick) {
-            if (s_refreshRequested.exchange(false)) {
+            if (g_state.familyLenders.refreshRequested.exchange(false)) {
                 requested = true;
                 break;
             }
@@ -333,8 +327,8 @@ void RefreshWorker(std::atomic<bool>& stop) {
         const bool due = lastRefresh == 0 || GetTickCount64() - lastRefresh >= kRefreshPeriodMs;
         bool ready = false;
         {
-            std::shared_lock lock(s_mutex);
-            ready = s_ready;
+            std::shared_lock lock(g_state.familyLenders.mutex);
+            ready = g_state.familyLenders.ready;
         }
         if (!ready || due || requested) {
             if (Refresh())
@@ -346,7 +340,7 @@ void RefreshWorker(std::atomic<bool>& stop) {
 } // namespace
 
 void Init() {
-    if (s_started.exchange(true))
+    if (g_state.familyLenders.started.exchange(true))
         return;
     Refresh();
     if (!ac::workers::StartWorker("family_lenders", RefreshWorker))
@@ -354,24 +348,24 @@ void Init() {
 }
 
 void Shutdown() {
-    s_started.store(false, std::memory_order_relaxed);
-    s_refreshRequested.store(false, std::memory_order_relaxed);
-    std::unique_lock lock(s_mutex);
-    s_lenders.clear();
-    s_ready = false;
+    g_state.familyLenders.started.store(false, std::memory_order_relaxed);
+    g_state.familyLenders.refreshRequested.store(false, std::memory_order_relaxed);
+    std::unique_lock lock(g_state.familyLenders.mutex);
+    g_state.familyLenders.lenders.clear();
+    g_state.familyLenders.ready = false;
 }
 
-void RequestRefresh() { s_refreshRequested.store(true, std::memory_order_relaxed); }
+void RequestRefresh() { g_state.familyLenders.refreshRequested.store(true, std::memory_order_relaxed); }
 
 bool Ready() {
-    std::shared_lock lock(s_mutex);
-    return s_ready;
+    std::shared_lock lock(g_state.familyLenders.mutex);
+    return g_state.familyLenders.ready;
 }
 
 std::uint32_t LenderFor(steam::AppId appId) {
-    std::shared_lock lock(s_mutex);
-    const auto it = s_lenders.find(appId);
-    return it != s_lenders.end() ? it->second : 0;
+    std::shared_lock lock(g_state.familyLenders.mutex);
+    const auto it = g_state.familyLenders.lenders.find(appId);
+    return it != g_state.familyLenders.lenders.end() ? it->second : 0;
 }
 
 } // namespace ac::family

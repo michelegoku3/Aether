@@ -121,11 +121,6 @@ std::uint64_t LobbyGroupId(const CMsgClientPersonaState::Friend& f) {
     return 0;
 }
 
-// Our own current lobby, mirrored from the SELF persona entry on every push.
-// 0 = not in any lobby. Shared-lobby is the ONLY safe corroboration for the
-// legacy local-session attribution below.
-std::atomic<std::uint64_t> g_selfLobby{0};
-
 // Combined parse: ASCII suffix (legacy senders) first, invisible channel next.
 steam::AppId AppIdFromSuffix(const std::string& text, std::string& nameOut) {
     if (const steam::AppId a = AppIdFromAsciiSuffix(text, nameOut))
@@ -250,12 +245,6 @@ bool BuildInjectLocked(steam::AppId appId) {
 //     RecoverMaskedFriends do NOT hold it (gamename has its own inner lock).
 // ---------------------------------------------------------------------------
 
-std::atomic<std::uint32_t> s_lastServerApp{0xFFFFFFFFu};
-std::mutex s_friendDumpMutex;
-std::unordered_map<std::uint64_t, std::string> s_friendState;
-std::mutex s_diagFriendsMutex;
-std::unordered_set<std::uint64_t> s_diagFriends;
-
 namespace {
 
 // Caches the SELF persona template (raw frame bytes, pre-patch) whenever a
@@ -324,8 +313,8 @@ void DiagServerTruth(const CMsgClientPersonaState& msg, std::uint64_t selfId, co
         const std::uint32_t app = srv->game_played_app_id();
         // Track our own lobby membership every push: it is the corroboration
         // key for the legacy local-session attribution.
-        g_selfLobby.store(LobbyGroupId(*srv), std::memory_order_relaxed);
-        if (s_lastServerApp.exchange(app) != app) {
+        g_state.presence.selfLobby.store(LobbyGroupId(*srv), std::memory_order_relaxed);
+        if (g_state.presence.lastServerApp.exchange(app) != app) {
             AC_LOG_INFO(kModule,
                         "[DIAG] SERVER self-push: app=%u gameid=%llu "
                         "name='%s' rp_kvs=%d status_flags=0x%X",
@@ -343,7 +332,7 @@ void DiagServerTruth(const CMsgClientPersonaState& msg, std::uint64_t selfId, co
     // is playing (real appid or 480), deduplicated on state change only.
     // Level gate: run only with Info active, otherwise zero cost.
     if (ac::log::Enabled(LogLevel::Info)) {
-        std::lock_guard<std::mutex> lk(s_friendDumpMutex);
+        std::lock_guard<std::mutex> lk(g_state.presence.friendDumpMutex);
         AC_LOG_TRACE(kModule, "[DIAG] PERSONA frame: friends=%d bLen=%u", msg.friends_size(), frame.bodyLen);
         for (int i = 0; i < msg.friends_size(); ++i) {
             const auto& f = msg.friends(i);
@@ -361,9 +350,9 @@ void DiagServerTruth(const CMsgClientPersonaState& msg, std::uint64_t selfId, co
                                 static_cast<unsigned long long>(gid), f.has_game_name() ? f.game_name().c_str() : "",
                                 f.rich_presence_size());
             const bool isSelf = selfId != 0 && fid == selfId;
-            auto it = s_friendState.find(fid);
-            if (it == s_friendState.end() || it->second != state) {
-                s_friendState[fid] = state;
+            auto it = g_state.presence.friendState.find(fid);
+            if (it == g_state.presence.friendState.end() || it->second != state) {
+                g_state.presence.friendState[fid] = state;
                 AC_LOG_INFO(kModule, "[DIAG] PERSONA friend %llu (%s): %s", static_cast<unsigned long long>(fid),
                             isSelf ? "SELF" : "FRIEND", state);
             }
@@ -440,9 +429,9 @@ bool RecoverMaskedFriends(CMsgClientPersonaState& msg, std::uint64_t selfId, boo
         }
         {
             // One-shot DIAG per masked friend (mutex-guarded, see the contract).
-            std::lock_guard<std::mutex> lk(s_diagFriendsMutex);
+            std::lock_guard<std::mutex> lk(g_state.presence.diagFriendsMutex);
             const std::uint64_t fid = f->has_friendid() ? f->friendid() : 0ull;
-            if (s_diagFriends.insert(fid).second) {
+            if (g_state.presence.diagFriends.insert(fid).second) {
                 char hex[32] = "-";
                 std::size_t blobLen = 0;
                 if (f->has_game_data_blob()) {
@@ -473,7 +462,7 @@ bool RecoverMaskedFriends(CMsgClientPersonaState& msg, std::uint64_t selfId, boo
         // (steam_player_group KV) matches our own — the only corroboration
         // that cannot lie.
         if (real == 0 && legacyGate) {
-            const std::uint64_t selfLobby = g_selfLobby.load(std::memory_order_relaxed);
+            const std::uint64_t selfLobby = g_state.presence.selfLobby.load(std::memory_order_relaxed);
             const std::uint64_t friendLobby = LobbyGroupId(*f);
             if (selfLobby != 0 && friendLobby != 0 && friendLobby == selfLobby) {
                 real = ofReal;

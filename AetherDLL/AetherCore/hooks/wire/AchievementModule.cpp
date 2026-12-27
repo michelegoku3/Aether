@@ -88,33 +88,22 @@ using DonorPool::Correl;
 using DonorPool::StatAttempt;
 using Clock = DonorPool::Clock;
 
-// Last known value of the bitfield stats per app (stat_id -> value), to
-// detect NEW bits on every commit (achievements via stats).
-std::mutex g_statBitsMutex;
-std::unordered_map<steam::AppId, std::unordered_map<std::uint32_t, std::uint32_t>> g_statBits;
-
-// Active SteamID cache: GetActiveSteamId64 reads registry/filesystem on
-// every call, but 5466 can arrive many times per minute. The account never
-// changes without a Steam restart: 30s TTL (freshness-vs-cost tradeoff),
-// lock-free atomics (a 64-bit value is atomic on x64).
-std::mutex g_cachedActiveSteamIdMutex;
-std::uint64_t g_cachedActiveSteamId = 0;
-Clock::rep g_cachedActiveSteamIdAt = 0;
 constexpr auto kSteamIdCacheTtl = std::chrono::seconds(30);
 
 std::uint64_t CachedActiveSteamId64() {
+    auto& mod = g_state.achievements.module;
     const auto now = Clock::now().time_since_epoch().count();
     {
-        std::lock_guard<std::mutex> lock(g_cachedActiveSteamIdMutex);
-        if (g_cachedActiveSteamId != 0 && now - g_cachedActiveSteamIdAt < kSteamIdCacheTtl.count()) {
-            return g_cachedActiveSteamId;
+        std::lock_guard<std::mutex> lock(mod.activeSteamIdMutex);
+        if (mod.cachedActiveSteamId != 0 && now - mod.cachedActiveSteamIdAt < kSteamIdCacheTtl.count()) {
+            return mod.cachedActiveSteamId;
         }
     }
     const std::uint64_t resolved = ac::steamid::GetActiveSteamId64();
     if (resolved != 0) {
-        std::lock_guard<std::mutex> lock(g_cachedActiveSteamIdMutex);
-        g_cachedActiveSteamId = resolved;
-        g_cachedActiveSteamIdAt = now;
+        std::lock_guard<std::mutex> lock(mod.activeSteamIdMutex);
+        mod.cachedActiveSteamId = resolved;
+        mod.cachedActiveSteamIdAt = now;
     }
     return resolved;
 }
@@ -182,9 +171,9 @@ bool ResolveAetherOnlineAppId(steam::AppId& appId, const char* flow) {
 // Probe job ids start in the upper half so they stand out in the log. Routing
 // never relies on the value (Steam's own ids reach the same range): the attempt
 // map carries the `probe` flag.
-std::atomic<std::uint64_t> g_probeJobSeed{0x8000000000000000ull};
-
-std::uint64_t NextProbeJobId() { return g_probeJobSeed.fetch_add(1, std::memory_order_relaxed); }
+std::uint64_t NextProbeJobId() {
+    return g_state.achievements.module.probeJobSeed.fetch_add(1, std::memory_order_relaxed);
+}
 
 // <steam>\aethercore\donors.txt — donor learning across Steam restarts.
 std::string LearningPath() {
@@ -708,8 +697,8 @@ std::int32_t HandleSendStoreUserStats2(const WireFrame& frame, std::uint8_t* out
         // Resolved before the bitfield lock: the lookup may read the schema file
         // once per app and never takes g_statBitsMutex.
         const std::unordered_set<std::uint32_t> schemaBuckets = backup::statscache::SchemaBucketsFor(appId);
-        std::lock_guard<std::mutex> lock(g_statBitsMutex);
-        auto& known = g_statBits[appId];
+        std::lock_guard<std::mutex> lock(g_state.achievements.module.statBitsMutex);
+        auto& known = g_state.achievements.module.statBits[appId];
         std::vector<std::pair<std::uint32_t, std::uint32_t>> stats;
         stats.reserve(static_cast<std::size_t>(req.stats_size()));
         for (const auto& st : req.stats()) {

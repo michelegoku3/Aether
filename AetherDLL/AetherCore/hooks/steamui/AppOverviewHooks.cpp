@@ -20,10 +20,6 @@ constexpr const char* kModule = "SteamUI.Overview";
 // follow on the next ones.
 constexpr std::size_t kMaxRechecksPerFrame = 8;
 
-// `no-source` is an answer the status file has to show, but the frame runs every
-// tick: publishing it once is enough, and repeating the request would be churn.
-std::atomic<bool> g_noSourceStatusWritten{false};
-
 // The real signature is forwarded untouched: the detour reads r8 (the app
 // object) and passes the same three registers on. It never builds a call with
 // a guessed argument count, so extra arguments the client passes stay intact.
@@ -344,7 +340,7 @@ void DrainRechecks(void* source) {
                              "App recheck is waiting: MarkAppChange has not run, so no app-list owner is known.");
             // The reload's own write ran before this frame, so the status file
             // would keep claiming the queue is empty without this one.
-            if (!g_noSourceStatusWritten.exchange(true, std::memory_order_relaxed))
+            if (!g_state.overview.noSourceStatusWritten.exchange(true, std::memory_order_relaxed))
                 status::Write();
         }
         return;
