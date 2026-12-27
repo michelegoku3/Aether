@@ -55,12 +55,16 @@ pub fn install_bulk_local_pipeline(
 
     let mut discovered_lua: Vec<PathBuf> = Vec::new();
     let mut discovered_manifests: Vec<PathBuf> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
     let mut counter: usize = 0;
 
     let result = (|| -> Result<(), String> {
         for source in sources {
             let path = PathBuf::from(source);
             if !path.exists() {
+                let reason = format!("{source}: source path does not exist.");
+                crate::desk_log_warn!("local", "Bulk import missing source: {}", source);
+                failures.push(reason);
                 continue;
             }
             explore_and_extract_recursive(
@@ -82,12 +86,18 @@ pub fn install_bulk_local_pipeline(
 
     if discovered_lua.is_empty() && discovered_manifests.is_empty() {
         let _ = fs::remove_dir_all(&root_staging);
-        return Err("No valid .lua (<appid>.lua) or .manifest (<depotid>_<manifestid>.manifest) files were found in the selected sources.".to_string());
+        return Err(if failures.is_empty() {
+            "No valid .lua (<appid>.lua) or .manifest (<depotid>_<manifestid>.manifest) files were found in the selected sources.".to_string()
+        } else {
+            format!(
+                "No valid .lua (<appid>.lua) or .manifest (<depotid>_<manifestid>.manifest) files were found in the selected sources: {}",
+                failures.join("; ")
+            )
+        });
     }
 
     let mut report = BulkInstallReport::default();
     let mut unique_apps = std::collections::HashSet::new();
-    let mut failures: Vec<String> = Vec::new();
     let mut valid_lua: Vec<(u32, PathBuf)> = Vec::new();
 
     // Validate each discovered Lua individually so a single malformed pin or
@@ -444,5 +454,44 @@ mod tests {
         let err = install_bulk_local_pipeline(&steam, &[source.display().to_string()], false)
             .unwrap_err();
         assert!(err.contains("730.lua"), "{err}");
+    }
+
+    #[test]
+    fn bulk_import_records_missing_source_while_installing_valid_lua() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let steam = temp.path().join("steam");
+        let source = temp.path().join("source");
+        let missing = temp.path().join("does_not_exist.zip");
+        fs::create_dir_all(&steam).expect("steam");
+        fs::create_dir_all(&source).expect("source");
+        fs::write(source.join("480.lua"), b"addappid(480)\n").expect("valid lua");
+
+        let report = install_bulk_local_pipeline(
+            &steam,
+            &[source.display().to_string(), missing.display().to_string()],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(report.lua_files, 1);
+        assert!(steam.join("config/stplug-in/480.lua").exists());
+        assert_eq!(report.failures.len(), 1);
+        assert!(
+            report.failures[0].contains("does_not_exist.zip"),
+            "unexpected failure: {:?}",
+            report.failures
+        );
+    }
+
+    #[test]
+    fn bulk_import_returns_err_naming_missing_source_when_nothing_valid() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let steam = temp.path().join("steam");
+        let missing = temp.path().join("missing_folder");
+        fs::create_dir_all(&steam).expect("steam");
+
+        let err = install_bulk_local_pipeline(&steam, &[missing.display().to_string()], false)
+            .unwrap_err();
+        assert!(err.contains("missing_folder"), "{err}");
     }
 }

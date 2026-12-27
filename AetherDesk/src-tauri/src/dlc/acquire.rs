@@ -95,8 +95,7 @@ fn stage_manifest_bytes(
     let file_name = manifest_file_name(&pin);
     let dest = depotcache.join(&file_name);
     if !dest.is_file() {
-        fs::write(&dest, bytes)
-            .map_err(|e| format!("Failed to write manifest {}: {e}", dest.display()))?;
+        crate::core::state_io::write_atomic(&dest, bytes)?;
         if let Some(bk) = backup {
             bk.backup_manifest_bytes(&file_name, bytes);
         }
@@ -263,15 +262,24 @@ pub async fn commit_dlc_entries(
         .flat_map(|e| e.depots.iter().map(|d| d.depot_id))
         .collect();
     let mut staged_manifests = 0usize;
+    let mut failed_manifests = 0usize;
     for ((depot_id, gid), bytes) in &bundled_bytes {
         if !committable_depots.contains(depot_id) {
             continue;
         }
-        if let Ok(written) =
-            stage_manifest_bytes(steam_root, backup.as_ref(), *depot_id, gid, bytes)
-        {
-            if written {
-                staged_manifests += 1;
+        match stage_manifest_bytes(steam_root, backup.as_ref(), *depot_id, gid, bytes) {
+            Ok(true) => staged_manifests += 1,
+            Ok(false) => {}
+            Err(err) => {
+                failed_manifests += 1;
+                crate::desk_log_warn!(
+                    "dlc",
+                    "Commit DLCs: app={} failed to stage manifest {}_{}.manifest: {}",
+                    base_app_id,
+                    depot_id,
+                    gid,
+                    err
+                );
             }
         }
     }
@@ -315,6 +323,12 @@ pub async fn commit_dlc_entries(
     } else {
         format!("Added {added_dlcs} entitlement DLC(s) to {base_app_id}.lua.")
     };
+
+    if failed_manifests > 0 {
+        message.push_str(&format!(
+            " Failed to stage {failed_manifests} manifest(s) (see log)."
+        ));
+    }
 
     if !missing_keys_dlcs.is_empty() {
         let skipped_ids = format_id_list(&missing_keys_dlcs);
@@ -953,5 +967,60 @@ mod tests {
         assert!(outcome.missing_keys_dlcs.is_empty());
         let content = fs::read_to_string(&lua_path).unwrap();
         assert!(content.contains(&format!("addappid(2071471, 1, \"{KEY_A}\")")));
+    }
+
+    #[tokio::test]
+    async fn commit_surfaces_manifest_staging_failure_without_writing_broken_pin() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        fs::create_dir_all(steam_root.join("config").join("stplug-in")).unwrap();
+
+        let mut expected_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+        expected_depots.insert(2071471, vec![2071471]);
+
+        let entries = vec![DlcLuaEntry {
+            dlc_id: 2071471,
+            name: Some("DLC With Bad Manifest".into()),
+            depots: vec![DlcDepotLuaEntry {
+                depot_id: 2071471,
+                decryption_key: Some(KEY_A.into()),
+                manifest_gid: Some("123456789".into()),
+                manifest_size: None,
+            }],
+        }];
+        let bundled = vec![ManifestPackageFile {
+            file_name: "2071471_123456789.manifest".to_string(),
+            bytes: b"not-a-manifest".to_vec(),
+        }];
+
+        let outcome = commit_dlc_entries(
+            steam_root,
+            529340,
+            entries,
+            bundled,
+            &expected_depots,
+            false,
+        )
+        .await
+        .expect("commit");
+
+        assert_eq!(outcome.staged_manifests, 0);
+        assert!(
+            outcome.message.contains("Failed to stage 1 manifest(s)"),
+            "expected staging failure in message, got: {}",
+            outcome.message
+        );
+        let content = fs::read_to_string(
+            steam_root
+                .join("config")
+                .join("stplug-in")
+                .join("529340.lua"),
+        )
+        .unwrap();
+        assert!(content.contains(&format!("addappid(2071471, 1, \"{KEY_A}\")")));
+        assert!(
+            !content.contains("setManifestid"),
+            "must not write setManifestid when manifest failed to stage: {content}"
+        );
     }
 }
