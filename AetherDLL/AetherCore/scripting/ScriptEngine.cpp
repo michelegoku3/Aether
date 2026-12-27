@@ -119,14 +119,14 @@ void ParseFileLocked(const fs::path& file) {
 }
 
 void ScanDirectory(const std::string& utf8Dir) {
-    // UTF-8 in, native path at the boundary (DirWatch enumerates the same
-    // roots recursively; startup and watcher must agree on encoding).
+    // UTF-8 in, native path at the boundary to match DirWatch's UTF-8 encoding.
     const fs::path dir = winfile::ToPath(utf8Dir);
     std::error_code ec;
     if (!fs::is_directory(dir, ec))
         return;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".lua") {
+        std::error_code entryEc;
+        if (entry.is_regular_file(entryEc) && !entryEc && entry.path().extension() == ".lua") {
             ParseFileLocked(entry.path());
         }
     }
