@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -288,10 +289,48 @@ policy::UserAppConfig ReadUserAppConfig(AppId app) {
     const auto accountId = static_cast<std::uint32_t>(steamId64);
     const std::string path =
         g_state.steamInstallPath + "\\userdata\\" + std::to_string(accountId) + "\\config\\localconfig.vdf";
+    const std::filesystem::path fsPath = winfile::ToPath(path);
+    std::error_code ec;
+    const std::uintmax_t fileSize = std::filesystem::file_size(fsPath, ec);
+    if (ec || fileSize == 0 || fileSize > kMaxLocalConfigBytes)
+        return {};
+    const auto mtime = std::filesystem::last_write_time(fsPath, ec);
+    if (ec)
+        return {};
+    const auto writeTime = static_cast<std::int64_t>(mtime.time_since_epoch().count());
+
+    auto& cache = g_state.localConfigCache;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.path == path && cache.fileSize == fileSize && cache.writeTime == writeTime) {
+            const auto it = cache.byApp.find(app);
+            if (it == cache.byApp.end())
+                return {};
+            return policy::UserAppConfig{it->second.disabledDlcs, it->second.language};
+        }
+    }
+
     std::string content;
     if (!ReadBoundedFileBytes(path, kMaxLocalConfigBytes, content))
         return {};
-    return policy::ExtractUserAppConfigFromLocalConfig(content, app);
+    auto parsed = policy::ExtractAllUserAppConfigsFromLocalConfig(content);
+    policy::UserAppConfig result;
+    if (const auto it = parsed.find(app); it != parsed.end())
+        result = it->second;
+
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.path = path;
+        cache.fileSize = fileSize;
+        cache.writeTime = writeTime;
+        cache.byApp.clear();
+        cache.byApp.reserve(parsed.size());
+        for (auto& [appId, cfg] : parsed) {
+            cache.byApp.emplace(appId, AetherCoreState::LocalConfigCacheState::AppEntry{std::move(cfg.disabledDlcs),
+                                                                                        std::move(cfg.language)});
+        }
+    }
+    return result;
 }
 
 // The depots the app's own appmanifest records under `InstalledDepots`, with

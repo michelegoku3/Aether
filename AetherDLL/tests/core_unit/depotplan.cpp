@@ -18,6 +18,7 @@ namespace {
 
 using ac::hooks::steamclient::policy::DecidePlan;
 using ac::hooks::steamclient::policy::DecideRefill;
+using ac::hooks::steamclient::policy::ExtractAllUserAppConfigsFromLocalConfig;
 using ac::hooks::steamclient::policy::GrowCoversRows;
 using ac::hooks::steamclient::policy::GrowSlotsFor;
 using ac::hooks::steamclient::policy::ParseSize;
@@ -774,6 +775,28 @@ void ParsesMultipleDisabledDlcsAndSkipsTypedBinaryFields() {
     CHECK(ParseUserAppConfigHex("00696e74").disabledDlcs.empty());
 }
 
+void ExtractsAllUserAppConfigsFromLocalConfig() {
+    const std::string vdf = "\"UserLocalConfigStore\"\n"
+                            "{\n"
+                            "\t\"UserAppConfig\"\n"
+                            "\t{\n"
+                            "\t\t\"431960\"\t\t\"00696e7465726e616c00016c616e6775616765006974616c69616e000808\"\n"
+                            "\t\t\"377160\"\t\t\"00696e7465726e616c000144697361626c6564444c430035343038313000016c616e67"
+                            "7561676500656e676c697368000808\"\n"
+                            "\t}\n"
+                            "}\n";
+    const auto all = ExtractAllUserAppConfigsFromLocalConfig(vdf);
+    CHECK_EQ(all.size(), 2u);
+    CHECK(all.at(377160).IsDlcDisabled(540810));
+    CHECK_EQ(all.at(377160).language, std::string("english"));
+    CHECK(all.at(431960).disabledDlcs.empty());
+    CHECK_EQ(all.at(431960).language, std::string("italian"));
+    CHECK(!all.contains(999999));
+
+    CHECK(ExtractAllUserAppConfigsFromLocalConfig("").empty());
+    CHECK(ExtractAllUserAppConfigsFromLocalConfig("\"UserLocalConfigStore\"\n{\n}\n").empty());
+}
+
 } // namespace
 
 void DepotPlanTest() {
@@ -836,4 +859,5 @@ void DepotPlanTest() {
     DropsExplicitlyDisabledDlcEvenWhenSteamOwnIsZeroAndPkg0Unsettled();
     ParsesRealSteamUserAppConfigHexFromLocalConfig();
     ParsesMultipleDisabledDlcsAndSkipsTypedBinaryFields();
+    ExtractsAllUserAppConfigsFromLocalConfig();
 }

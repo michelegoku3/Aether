@@ -528,6 +528,22 @@ struct AetherCoreState {
     };
     FamilyLendersState familyLenders;
 
+    // ---- localconfig.vdf UserAppConfig cache ------------------------------
+    // Invalidated whenever the active account's file path, size, or write time
+    // changes, avoiding repeated full VDF parses on Steam worker threads.
+    struct LocalConfigCacheState {
+        mutable std::mutex mutex;
+        std::string path;
+        std::uintmax_t fileSize = 0;
+        std::int64_t writeTime = 0;
+        struct AppEntry {
+            std::unordered_set<steam::AppId> disabledDlcs;
+            std::string language;
+        };
+        std::unordered_map<steam::AppId, AppEntry> byApp;
+    };
+    LocalConfigCacheState localConfigCache;
+
     // ---- Manifest fetch cache, mirror circuit & proactive queue -----------
     manifestfetch::ManifestFetchState manifestFetch;
 

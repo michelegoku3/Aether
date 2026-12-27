@@ -856,12 +856,14 @@ inline UserAppConfig ParseUserAppConfigHex(std::string_view hex) {
     return cfg;
 }
 
-// Extracts `UserAppConfig/<appId>` from a `localconfig.vdf` text document and
-// decodes its binary KeyValues payload. Missing sections or malformed entries
-// return an empty config.
-inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localConfigText, steam::AppId appId) {
-    if (localConfigText.empty() || appId == 0)
-        return {};
+// Scans `UserAppConfig` in a `localconfig.vdf` text document and decodes its
+// binary KeyValues payloads. When `targetAppId != 0`, stops as soon as that
+// entry is found and returns only that app's config.
+inline std::unordered_map<steam::AppId, UserAppConfig>
+ScanUserAppConfigsFromLocalConfig(std::string_view localConfigText, steam::AppId targetAppId) {
+    std::unordered_map<steam::AppId, UserAppConfig> configs;
+    if (localConfigText.empty())
+        return configs;
 
     int depth = 0;
     bool pendingUserAppConfig = false;
@@ -882,8 +884,14 @@ inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localC
             pendingUserAppConfig = (userAppConfigDepth < 0 && EqualsAsciiIgnoreCase(key, "UserAppConfig"));
         } else if (kind == vdf::LineKind::KeyValue) {
             pendingUserAppConfig = false;
-            if (userAppConfigDepth >= 0 && depth == userAppConfigDepth && ParseAppId(key) == appId)
-                return ParseUserAppConfigHex(value);
+            if (userAppConfigDepth >= 0 && depth == userAppConfigDepth) {
+                const steam::AppId id = ParseAppId(key);
+                if (id != 0 && (targetAppId == 0 || id == targetAppId)) {
+                    configs.insert_or_assign(id, ParseUserAppConfigHex(value));
+                    if (targetAppId != 0)
+                        return configs;
+                }
+            }
         } else {
             std::size_t bracePos = 0;
             char brace = '\0';
@@ -896,7 +904,7 @@ inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localC
                     }
                 } else if (brace == '}') {
                     if (depth == userAppConfigDepth)
-                        return {}; // left UserAppConfig without finding appId
+                        return configs; // left UserAppConfig section
                     if (depth > 0)
                         --depth;
                     pendingUserAppConfig = false;
@@ -908,7 +916,25 @@ inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localC
             break;
         lineStart = lineEnd + 1;
     }
-    return {};
+    return configs;
+}
+
+// Extracts every `UserAppConfig/<appId>` entry from a `localconfig.vdf` text
+// document. Missing sections or malformed entries are skipped.
+inline std::unordered_map<steam::AppId, UserAppConfig>
+ExtractAllUserAppConfigsFromLocalConfig(std::string_view localConfigText) {
+    return ScanUserAppConfigsFromLocalConfig(localConfigText, 0);
+}
+
+// Extracts `UserAppConfig/<appId>` from a `localconfig.vdf` text document and
+// decodes its binary KeyValues payload. Missing sections or malformed entries
+// return an empty config.
+inline UserAppConfig ExtractUserAppConfigFromLocalConfig(std::string_view localConfigText, steam::AppId appId) {
+    if (localConfigText.empty() || appId == 0)
+        return {};
+    auto configs = ScanUserAppConfigsFromLocalConfig(localConfigText, appId);
+    const auto it = configs.find(appId);
+    return it != configs.end() ? std::move(it->second) : UserAppConfig{};
 }
 
 } // namespace ac::hooks::steamclient::policy
