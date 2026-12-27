@@ -34,6 +34,24 @@ constexpr std::size_t kMaxStatsSchemas = 64;
 
 State& S() { return detail::UiState(); }
 
+void ErasePendingOrderLocked(State& s, std::uint64_t jobId) {
+    const auto order = std::find(s.pendingOrder.begin(), s.pendingOrder.end(), jobId);
+    if (order != s.pendingOrder.end())
+        s.pendingOrder.erase(order);
+}
+
+template <typename Key, typename Value>
+void StoreBoundedLocked(std::unordered_map<Key, Value>& map, std::deque<Key>& order, std::size_t maxEntries, Key key,
+                        Value value) {
+    if (!map.contains(key))
+        order.push_back(key);
+    map[key] = std::move(value);
+    while (order.size() > maxEntries) {
+        map.erase(order.front());
+        order.pop_front();
+    }
+}
+
 std::string UserBinPath(std::uint32_t accountId, std::uint32_t appId) {
     return backup::io::UserStatsBinPath(detail::StatsDir(), accountId, appId);
 }
@@ -131,13 +149,7 @@ bool CopyStatsSchema(std::uint32_t appId, CachedStatsSchema& out) {
 void StoreStatsSchema(std::uint32_t appId, CachedStatsSchema schema) {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
-    if (!s.statsSchemas.contains(appId))
-        s.statsSchemaOrder.push_back(appId);
-    s.statsSchemas[appId] = std::move(schema);
-    while (s.statsSchemaOrder.size() > kMaxStatsSchemas) {
-        s.statsSchemas.erase(s.statsSchemaOrder.front());
-        s.statsSchemaOrder.pop_front();
-    }
+    StoreBoundedLocked(s.statsSchemas, s.statsSchemaOrder, kMaxStatsSchemas, appId, std::move(schema));
 }
 
 // Worker body: read the stats file and the schema that names its counters,
@@ -275,9 +287,7 @@ bool TakePending(std::uint64_t jobId, Pending& out) {
         return false;
     out = it->second;
     s.pending.erase(it);
-    const auto order = std::find(s.pendingOrder.begin(), s.pendingOrder.end(), jobId);
-    if (order != s.pendingOrder.end())
-        s.pendingOrder.erase(order);
+    ErasePendingOrderLocked(s, jobId);
     return true;
 }
 
@@ -288,21 +298,13 @@ void ForgetPending(std::uint64_t jobId) {
     std::lock_guard<std::mutex> lock(s.mutex);
     if (s.pending.erase(jobId) == 0)
         return;
-    const auto order = std::find(s.pendingOrder.begin(), s.pendingOrder.end(), jobId);
-    if (order != s.pendingOrder.end())
-        s.pendingOrder.erase(order);
+    ErasePendingOrderLocked(s, jobId);
 }
 
 void StoreSchema(std::uint32_t appId, CapturedSchema schema) {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
-    if (!s.schemas.contains(appId))
-        s.schemaOrder.push_back(appId);
-    s.schemas[appId] = std::move(schema);
-    while (s.schemaOrder.size() > kMaxSchemas) {
-        s.schemas.erase(s.schemaOrder.front());
-        s.schemaOrder.pop_front();
-    }
+    StoreBoundedLocked(s.schemas, s.schemaOrder, kMaxSchemas, appId, std::move(schema));
 }
 
 bool CopySchema(std::uint32_t appId, CapturedSchema& out) {
