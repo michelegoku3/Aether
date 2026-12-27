@@ -695,7 +695,7 @@ std::int32_t HandleSendStoreUserStats2(const WireFrame& frame, std::uint8_t* out
     // is in hooks/wire/AchievementBitfield.h.
     {
         // Resolved before the bitfield lock: the lookup may read the schema file
-        // once per app and never takes g_statBitsMutex.
+        // once per app and never takes g_state.achievements.module.statBitsMutex.
         const std::unordered_set<std::uint32_t> schemaBuckets = backup::statscache::SchemaBucketsFor(appId);
         std::lock_guard<std::mutex> lock(g_state.achievements.module.statBitsMutex);
         auto& known = g_state.achievements.module.statBits[appId];

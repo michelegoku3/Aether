@@ -230,14 +230,15 @@ bool BuildInjectLocked(steam::AppId appId) {
 
 // ---------------------------------------------------------------------------
 // I-B: OnPersonaStateRecv is orchestrated by dedicated helpers. Threading
-// contract of the helper-used statics (documented and enforced):
-//   * s_lastServerApp ........ lock-free atomic (DiagServerTruth only).
-//   * s_friendDumpMutex ...... guards s_friendState (flight-recorder diff);
+// contract of the g_state.presence fields used by the helpers (documented and
+// enforced):
+//   * lastServerApp .......... lock-free atomic (DiagServerTruth only).
+//   * friendDumpMutex ........ guards friendState (flight-recorder diff);
 //                              touched only in DiagServerTruth and only with
 //                              LogLevel::Info active.
-//   * s_diagFriendsMutex ..... guards s_diagFriends (per-friend one-shot DIAG
+//   * diagFriendsMutex ....... guards diagFriends (per-friend one-shot DIAG
 //                              when masked).
-//   * g_selfLobby ............ relaxed atomic; written by DiagServerTruth and
+//   * selfLobby .............. relaxed atomic; written by DiagServerTruth and
 //                              read by RecoverMaskedFriends (the order between
 //                              the two is binding: diag BEFORE recovery).
 //   * CacheSelfTemplateLocked/PatchSelfLocked must be called ONLY while holding
@@ -304,7 +305,7 @@ void FillSelfGameName(CMsgClientPersonaState& msg, std::uint64_t selfId, steam::
 }
 
 // [DIAG] server-truth + flight-recorder. MUST run BEFORE
-// RecoverMaskedFriends: updates g_selfLobby, which the legacy fallback reads.
+// RecoverMaskedFriends: updates g_state.presence.selfLobby, which the legacy fallback reads.
 void DiagServerTruth(const CMsgClientPersonaState& msg, std::uint64_t selfId, const WireFrame& frame) {
     // The PersonaState the CM returns for OUR own SteamID is exactly what gets
     // broadcast to friends. NOTE: it runs AFTER the self-patch, so for the SELF
@@ -576,7 +577,7 @@ std::int32_t OnPersonaStateRecv(const WireFrame& frame, std::uint8_t* out, std::
     }
 
     // [DIAG] server truth + flight-recorder. MUST precede recovery: it
-    // updates g_selfLobby, used by the legacy "same lobby" fallback.
+    // updates g_state.presence.selfLobby, used by the legacy "same lobby" fallback.
     DiagServerTruth(msg, selfId, frame);
 
     // Friend entry recovery (480 -> real appid) + PICS prime.
