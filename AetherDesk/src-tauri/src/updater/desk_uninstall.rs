@@ -332,7 +332,7 @@ pub fn schedule_uninstall(delete_user_data: bool) -> Result<(), String> {
         std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
     let install_root = validate_target(&LocalAppPaths::install_root())?;
     let helper = create_unique_uninstall_helper_path()?;
-    let expected_sha256 = crate::external_tools::manifest::sha256_file(&current_exe)?;
+    let expected_sha256 = crate::util::fs::sha256_file(&current_exe)?;
     fs::copy(&current_exe, &helper)
         .map_err(|e| format!("Failed to stage uninstaller helper: {e}"))?;
     if let Err(error) = crate::updater::github::verify_file_sha256(

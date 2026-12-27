@@ -8,7 +8,7 @@ pub fn verify_file_sha256(
     expected_digest: Option<&str>,
     label: &str,
 ) -> Result<bool, String> {
-    let actual_hex = crate::external_tools::manifest::sha256_file(path)?;
+    let actual_hex = crate::util::fs::sha256_file(path)?;
     let Some(raw) = expected_digest.map(str::trim).filter(|s| !s.is_empty()) else {
         crate::desk_log_info!(
             "updater",
@@ -102,7 +102,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("pkg.zip");
         std::fs::write(&file, b"hello-aether").unwrap();
-        let actual = crate::external_tools::manifest::sha256_file(&file).unwrap();
+        let actual = crate::util::fs::sha256_file(&file).unwrap();
 
         assert!(verify_file_sha256(&file, Some(&format!("sha256:{actual}")), "test").unwrap());
         assert!(!verify_file_sha256(&file, None, "test").unwrap());

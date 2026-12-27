@@ -84,51 +84,22 @@ pub enum TestChannel {
 }
 
 impl TestChannel {
-    fn from_prefixes(prefixes: &[&str]) -> Option<Self> {
-        if prefixes == TDLL_TAG_PREFIXES {
-            Some(TestChannel::Dll)
-        } else if prefixes == TDESK_TAG_PREFIXES {
-            Some(TestChannel::Desk)
-        } else {
-            None
+    fn prefixes(self) -> &'static [&'static str] {
+        match self {
+            TestChannel::Dll => TDLL_TAG_PREFIXES,
+            TestChannel::Desk => TDESK_TAG_PREFIXES,
         }
     }
 }
 
-/// How long "this test channel has no release" is believed before probing again.
-///
-/// A test-channel probe costs two API requests (REST + atom fallback) and ends
-/// the same way on every check until a release is published. Remembering the
-/// absence keeps the 60-requests/hour budget for the checks that can change.
-const TEST_CHANNEL_ABSENCE_TTL: Duration = Duration::from_secs(15 * 60);
-
-fn test_channel_absence() -> &'static Mutex<HashMap<TestChannel, Instant>> {
-    static ABSENCE: OnceLock<Mutex<HashMap<TestChannel, Instant>>> = OnceLock::new();
-    ABSENCE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// True when this test channel was recently observed to have no release.
 pub fn test_channel_recently_empty(channel: TestChannel) -> bool {
-    test_channel_absence()
+    let key = channel.prefixes().join(",");
+    let slot = lookup_registry()
         .lock()
-        .map(|map| {
-            map.get(&channel)
-                .map(|seen| seen.elapsed() < TEST_CHANNEL_ABSENCE_TTL)
-                .unwrap_or(false)
-        })
-        .unwrap_or(false)
-}
-
-fn note_test_channel_empty(channel: TestChannel) {
-    if let Ok(mut map) = test_channel_absence().lock() {
-        map.insert(channel, Instant::now());
-    }
-}
-
-fn note_test_channel_published(channel: TestChannel) {
-    if let Ok(mut map) = test_channel_absence().lock() {
-        map.remove(&channel);
-    }
+        .ok()
+        .and_then(|map| map.get(&key).cloned());
+    slot.is_some_and(|slot| slot.is_recently_empty())
 }
 
 // ============================================================================
@@ -194,15 +165,11 @@ fn lookup_registry() -> &'static Mutex<HashMap<String, Arc<LookupSlot>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Drops the update-check memory: release lookups, test-channel absence and
-/// the ETag of the last releases response. Without this, "Clear caches" would
-/// still answer the next update check from the previous lookup.
+/// Drops the update-check memory: release lookups (including empty-channel
+/// entries) and the ETag of the last releases response. Without this, "Clear
+/// caches" would still answer the next update check from the previous lookup.
 pub(crate) fn clear_release_cache() -> usize {
     let mut removed = 0;
-    if let Ok(mut map) = test_channel_absence().lock() {
-        removed += map.len();
-        map.clear();
-    }
     if let Ok(mut map) = lookup_registry().lock() {
         removed += map.len();
         map.clear();
@@ -288,6 +255,11 @@ impl LookupSlot {
             Err(_) => LOOKUP_TTL,
         };
         (cached.at.elapsed() < ttl).then(|| cached.clone())
+    }
+
+    fn is_recently_empty(&self) -> bool {
+        self.fresh()
+            .is_some_and(|cached| matches!(cached.result, Err(ref e) if channel_has_no_release(e)))
     }
 
     fn try_acquire(&self) -> Option<InFlightGuard<'_>> {
@@ -502,15 +474,6 @@ impl GithubReleaseManager {
             origin
         );
         let result = self.lookup_with_fallback(prefixes, origin).await;
-        // Keep the session memo of "this test channel is empty" in sync, so a
-        // probe nobody can answer stops costing API requests.
-        if let Some(channel) = TestChannel::from_prefixes(prefixes) {
-            match &result {
-                Ok(_) => note_test_channel_published(channel),
-                Err(error) if channel_has_no_release(error) => note_test_channel_empty(channel),
-                Err(_) => {}
-            }
-        }
         if let Some(mut guard) = owner_guard {
             guard.finished = true;
             slot.publish_with_token(guard.token, result.clone());
@@ -1104,5 +1067,28 @@ mod list_reuse_tests {
         assert!(age < RELEASES_LIST_REUSE);
         reset_releases_cache_for_tests();
         assert!(recently_fetched_releases().is_none());
+    }
+
+    #[test]
+    fn lookup_slot_reports_recently_empty_only_for_no_release_errors() {
+        let slot = LookupSlot {
+            cached: Mutex::new(None),
+            in_flight: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            done: Notify::new(),
+        };
+        assert!(!slot.is_recently_empty());
+
+        slot.publish(Err(no_api_release_error(TDESK_TAG_PREFIXES)));
+        assert!(slot.is_recently_empty());
+
+        slot.publish(Err(no_atom_release_error(TDLL_TAG_PREFIXES)));
+        assert!(slot.is_recently_empty());
+
+        slot.publish(Err("GitHub API network error: timeout".to_string()));
+        assert!(!slot.is_recently_empty());
+
+        slot.publish(Ok(release("tdesk-1.2.3")));
+        assert!(!slot.is_recently_empty());
     }
 }
