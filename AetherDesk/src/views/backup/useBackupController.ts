@@ -2,19 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getSettings, type AppSettings } from '../../hooks/useSettings';
-import { useCloudSaves } from '../../hooks/useCloudSaves';
+import { useCloudSavesCore } from '../../hooks/useCloudSaves';
 import { formatKilobytes } from '../../util/format';
 import type { ExternalToolStatus } from '../../types/externalTools';
 import {
   CLOUD_SYNC_BATCH_PROGRESS_EVENT,
-  CLOUD_TRANSFER_PROGRESS_EVENT,
   type BackupGameEntry,
   type CloudProviderConfig,
   type CloudProviderId,
   type CloudStatusSnapshot,
   type CloudSyncBatchProgress,
   type CloudSyncScopeOverride,
-  type CloudTransferProgress,
   type SafetyBackupInfo,
 } from '../../types/cloud';
 import {
@@ -69,7 +67,6 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
   const [syncingAll, setSyncingAll] = useState(false);
   const [cancellingSync, setCancellingSync] = useState(false);
   const [batchProgress, setBatchProgress] = useState<CloudSyncBatchProgress | null>(null);
-  const [transferProgress, setTransferProgress] = useState<CloudTransferProgress | null>(null);
   const settingsWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const userEditedProviderRef = useRef(false);
 
@@ -107,7 +104,8 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
     toast.show(message, type, { replaceKey: 'backup-status' });
   }, []);
 
-  const cloud = useCloudSaves();
+  const cloud = useCloudSavesCore();
+  const { clearProgress } = cloud;
 
   const refreshGames = useCallback(async () => {
     setLoadingGames(true);
@@ -197,13 +195,9 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
         setSyncingAll(false);
         setCancellingSync(false);
         setBatchProgress(null);
-        setTransferProgress(null);
+        clearProgress();
         void refreshEverything();
       }
-    });
-
-    register<CloudTransferProgress>(CLOUD_TRANSFER_PROGRESS_EVENT, (payload) => {
-      setTransferProgress(payload);
     });
 
     return () => {
@@ -212,7 +206,7 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
         unlisten();
       }
     };
-  }, [refreshEverything]);
+  }, [clearProgress, refreshEverything]);
 
   const persistCloudPatch = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -412,7 +406,7 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
   const handleSyncAll = async () => {
     setSyncingAll(true);
     setCancellingSync(false);
-    setTransferProgress(null);
+    clearProgress();
     try {
       const results = await cloudSyncAll();
       await refreshEverything();
@@ -442,7 +436,7 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
       setSyncingAll(false);
       setCancellingSync(false);
       setBatchProgress(null);
-      setTransferProgress(null);
+      clearProgress();
     }
   };
 
@@ -602,7 +596,6 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
   const cloudAutoSyncOnExit = settings?.cloud_auto_sync_on_exit !== false;
   const safetyRetention = settings?.cloud_safety_retention ?? 5;
   const anySyncBusy = syncingAll || cloud.busy;
-  const activeTransfer = transferProgress ?? cloud.progress;
   const allGames = useMemo<BackupGameEntry[]>(() => {
     const localIds = new Set(games.map((g) => g.appId));
     const remoteOnly: BackupGameEntry[] = [];
@@ -805,7 +798,6 @@ export function useBackupController(onSettingsUpdated?: (settings: AppSettings) 
     cloudAutoSyncOnExit,
     safetyRetention,
     anySyncBusy,
-    activeTransfer,
     allGames,
     needsInitialSync,
     providerDisabledTitle,

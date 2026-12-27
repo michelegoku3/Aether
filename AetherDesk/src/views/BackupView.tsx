@@ -91,7 +91,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
             <BackupGamesTab
               anySyncBusy={c.anySyncBusy}
               batchProgress={c.batchProgress}
-              activeTransfer={c.activeTransfer}
               activeAppId={c.cloud.activeAppId}
               searchQuery={c.searchQuery}
               setSearchQuery={c.setSearchQuery}
@@ -216,7 +215,6 @@ export const BackupView = memo(function BackupView({ onSettingsUpdated }: Backup
         remoteStatusByApp={c.cloud.remoteStatusByApp}
         conflict={c.cloud.conflict}
         conflictGameName={c.conflictGameName}
-        progress={c.cloud.progress}
         resolvingConflictChoice={c.cloud.resolvingConflictChoice}
         resolveConflict={c.cloud.resolveConflict}
         dismissConflict={c.cloud.dismissConflict}

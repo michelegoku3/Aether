@@ -7,6 +7,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -25,8 +26,10 @@ import {
 import { cloudGetStatus } from '../util/cloudApi';
 import {
   INITIAL_STATE,
+  actionClearsProgress,
   cloudSavesReducer,
   type CloudOperationState,
+  type CloudSavesAction,
   type PendingSteamCloseAction,
   type StatusNotifier,
 } from './cloudSaves/cloudSavesState';
@@ -74,14 +77,29 @@ export interface UseCloudSavesResult {
   syncAll: () => Promise<SyncRunResult[]>;
 }
 
-const CloudSavesContext = createContext<UseCloudSavesResult | null>(null);
+type CloudSavesCoreResult = Omit<UseCloudSavesResult, 'progress'> & {
+  clearProgress: () => void;
+};
 
-function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult {
-  const [state, dispatch] = useReducer(cloudSavesReducer, INITIAL_STATE);
+const CloudSavesCoreContext = createContext<CloudSavesCoreResult | null>(null);
+const CloudTransferProgressContext = createContext<CloudTransferProgress | null>(null);
+
+function useCloudSavesCoreController(onStatus: StatusNotifier | undefined, clearProgress: () => void) {
+  const [state, rawDispatch] = useReducer(cloudSavesReducer, INITIAL_STATE);
   const operationRef = useRef<CloudOperationState>(state.operation);
   operationRef.current = state.operation;
   const onStatusRef = useRef<StatusNotifier | undefined>(onStatus);
   onStatusRef.current = onStatus;
+
+  const dispatch = useCallback(
+    (action: CloudSavesAction) => {
+      if (actionClearsProgress(action)) {
+        clearProgress();
+      }
+      rawDispatch(action);
+    },
+    [clearProgress]
+  );
 
   const notify = useCallback((message: string, type: 'success' | 'error' | 'info') => {
     onStatusRef.current?.(message, type);
@@ -94,32 +112,13 @@ function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult
     } catch {
       // Ignore when cloud status cannot be read in non-Tauri environments.
     }
-  }, []);
+  }, [dispatch]);
 
   const { refreshRemoteStatus, markAppSyncedInRemoteCache } = useCloudRemoteStatus(dispatch, notify);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
-
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | null = null;
-    void listen<CloudTransferProgress>(CLOUD_TRANSFER_PROGRESS_EVENT, (event) => {
-      if (!active) return;
-      dispatch({ type: 'PROGRESS_UPDATED', progress: event.payload });
-    })
-      .then((fn) => {
-        if (active) unlisten = fn;
-        else fn();
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   const getAppState = useCallback(
     (appId: number) => state.status?.apps.find((entry) => entry.appId === appId),
@@ -144,17 +143,20 @@ function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult
     markAppSyncedInRemoteCache,
   });
 
-  const openConflict = useCallback((info: CloudConflictInfo) => {
-    dispatch({ type: 'OPEN_CONFLICT', conflict: info });
-  }, []);
+  const openConflict = useCallback(
+    (info: CloudConflictInfo) => {
+      dispatch({ type: 'OPEN_CONFLICT', conflict: info });
+    },
+    [dispatch]
+  );
 
   const dismissConflict = useCallback(() => {
     dispatch({ type: 'DISMISS_CONFLICT' });
-  }, []);
+  }, [dispatch]);
 
   const cancelSteamClose = useCallback(() => {
     dispatch({ type: 'CANCEL_STEAM_CLOSE' });
-  }, []);
+  }, [dispatch]);
 
   const busy =
     state.operation.phase === 'running' ||
@@ -169,18 +171,18 @@ function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult
   const resolvingConflictChoice = state.operation.phase === 'conflict' ? state.operation.resolvingChoice : null;
   const pendingSteamClose = state.operation.phase === 'awaitingSteamClose' ? state.operation.pending : null;
 
-  return useMemo(
+  return useMemo<CloudSavesCoreResult>(
     () => ({
       status: state.status,
       busy,
       activeAppId,
-      progress: state.progress,
       conflict,
       resolvingConflictChoice,
       pendingSteamClose,
       safetyBackups: state.safetyBackups,
       remoteStatusByApp: state.remoteStatusByApp,
       checkingCloud: state.checkingCloud,
+      clearProgress,
       refresh,
       refreshRemoteStatus,
       getAppState,
@@ -201,13 +203,13 @@ function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult
       state.status,
       busy,
       activeAppId,
-      state.progress,
       conflict,
       resolvingConflictChoice,
       pendingSteamClose,
       state.safetyBackups,
       state.remoteStatusByApp,
       state.checkingCloud,
+      clearProgress,
       refresh,
       refreshRemoteStatus,
       getAppState,
@@ -230,16 +232,54 @@ function useCloudSavesController(onStatus?: StatusNotifier): UseCloudSavesResult
 /**
  * Keeps cloud save sync state and transfer progress listeners alive across tab
  * switches so navigating away from BackupView never discards an in-flight sync.
+ * Transfer progress lives in its own context so high-frequency progress ticks
+ * only re-render the progress bar and conflict modal.
  */
 export function CloudSavesProvider({ children, onStatus }: { children: ReactNode; onStatus?: StatusNotifier }) {
-  const value = useCloudSavesController(onStatus);
-  return createElement(CloudSavesContext.Provider, { value }, children);
+  const [progress, setProgress] = useState<CloudTransferProgress | null>(null);
+  const clearProgress = useCallback(() => setProgress(null), []);
+  const core = useCloudSavesCoreController(onStatus, clearProgress);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<CloudTransferProgress>(CLOUD_TRANSFER_PROGRESS_EVENT, (event) => {
+      if (!active) return;
+      setProgress(event.payload);
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  return createElement(
+    CloudSavesCoreContext.Provider,
+    { value: core },
+    createElement(CloudTransferProgressContext.Provider, { value: progress }, children)
+  );
 }
 
-export function useCloudSaves(): UseCloudSavesResult {
-  const shared = useContext(CloudSavesContext);
+export function useCloudSavesCore(): CloudSavesCoreResult {
+  const shared = useContext(CloudSavesCoreContext);
   if (!shared) {
     throw new Error('useCloudSaves must be used inside CloudSavesProvider');
   }
   return shared;
+}
+
+export function useCloudTransferProgress(): CloudTransferProgress | null {
+  return useContext(CloudTransferProgressContext);
+}
+
+export function useCloudSaves(): UseCloudSavesResult {
+  const { clearProgress: _clear, ...core } = useCloudSavesCore();
+  const progress = useCloudTransferProgress();
+  return useMemo(() => ({ ...core, progress }), [core, progress]);
 }

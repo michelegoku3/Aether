@@ -1,13 +1,7 @@
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { RefreshIcon } from '../../ui/icons';
 import { formatKilobytes } from '../../util/format';
-import type {
-  BackupGameEntry,
-  CloudSyncBatchProgress,
-  CloudSyncStatus,
-  CloudTransferProgress,
-  RemoteAppStatus,
-} from '../../types/cloud';
+import type { BackupGameEntry, CloudSyncBatchProgress, CloudSyncStatus, RemoteAppStatus } from '../../types/cloud';
 import {
   buildBackupThumbCandidates,
   cloudStatusPillMeta,
@@ -54,7 +48,6 @@ const BackupGameThumb = memo(function BackupGameThumb({
 interface BackupGamesTabProps {
   anySyncBusy: boolean;
   batchProgress: CloudSyncBatchProgress | null;
-  activeTransfer: CloudTransferProgress | null;
   activeAppId: number | null;
   searchQuery: string;
   setSearchQuery: (value: string) => void;
@@ -92,7 +85,6 @@ interface BackupGamesTabProps {
 export function BackupGamesTab({
   anySyncBusy,
   batchProgress,
-  activeTransfer,
   activeAppId,
   searchQuery,
   setSearchQuery,
@@ -128,9 +120,7 @@ export function BackupGamesTab({
 }: BackupGamesTabProps) {
   return (
     <div className="backup-games-panel">
-      {anySyncBusy && (
-        <BackupProgressBar batchProgress={batchProgress} activeAppId={activeAppId} activeTransfer={activeTransfer} />
-      )}
+      {anySyncBusy && <BackupProgressBar batchProgress={batchProgress} activeAppId={activeAppId} />}
 
       <div className="dlc-toolbar backup-games-toolbar">
         <input

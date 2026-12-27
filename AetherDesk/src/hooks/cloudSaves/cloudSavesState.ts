@@ -3,7 +3,6 @@ import type {
   CloudConflictInfo,
   CloudConflictResolution,
   CloudSyncScopeOverride,
-  CloudTransferProgress,
   RemoteAppStatus,
   SafetyBackupInfo,
 } from '../../types/cloud';
@@ -38,7 +37,6 @@ export type CloudOperationState =
 export interface CloudSavesState {
   status: import('../../types/cloud').CloudStatusSnapshot | null;
   operation: CloudOperationState;
-  progress: CloudTransferProgress | null;
   safetyBackups: SafetyBackupInfo[];
   remoteStatusByApp: Record<number, RemoteAppStatus>;
   checkingCloud: boolean;
@@ -46,7 +44,6 @@ export interface CloudSavesState {
 
 export type CloudSavesAction =
   | { type: 'STATUS_LOADED'; status: import('../../types/cloud').CloudStatusSnapshot }
-  | { type: 'PROGRESS_UPDATED'; progress: CloudTransferProgress | null }
   | { type: 'SAFETY_BACKUPS_LOADED'; backups: SafetyBackupInfo[] }
   | { type: 'REMOTE_CHECKING_CHANGED'; checking: boolean }
   | { type: 'REMOTE_STATUS_REPLACED'; map: Record<number, RemoteAppStatus> }
@@ -66,11 +63,21 @@ export type StatusNotifier = (message: string, type: 'success' | 'error' | 'info
 export const INITIAL_STATE: CloudSavesState = {
   status: null,
   operation: { phase: 'idle' },
-  progress: null,
   safetyBackups: [],
   remoteStatusByApp: {},
   checkingCloud: false,
 };
+
+export function actionClearsProgress(action: CloudSavesAction): boolean {
+  return (
+    action.type === 'OP_START' ||
+    action.type === 'OP_CONFLICT' ||
+    action.type === 'OP_REQUIRE_STEAM_CLOSE' ||
+    action.type === 'OP_FINISH' ||
+    action.type === 'RESOLVE_CONFLICT_START' ||
+    action.type === 'RESOLVE_CONFLICT_CLEAR_CHOICE'
+  );
+}
 
 function logOperationTransition(event: string, from: CloudOperationState, to: CloudOperationState, extra = ''): void {
   const suffix = extra ? ` ${extra}` : '';
@@ -81,8 +88,6 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
   switch (action.type) {
     case 'STATUS_LOADED':
       return { ...state, status: action.status };
-    case 'PROGRESS_UPDATED':
-      return { ...state, progress: action.progress };
     case 'SAFETY_BACKUPS_LOADED':
       return { ...state, safetyBackups: action.backups };
     case 'REMOTE_CHECKING_CHANGED':
@@ -119,7 +124,7 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
         nextOp,
         `op=${action.op}${action.appId !== null ? ` app_id=${action.appId}` : ''}`
       );
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'OP_CONFLICT': {
       const nextOp: CloudOperationState = {
@@ -128,7 +133,7 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
         resolvingChoice: null,
       };
       logOperationTransition('op_conflict', state.operation, nextOp, `app_id=${action.conflict.appId}`);
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'OP_REQUIRE_STEAM_CLOSE': {
       const nextOp: CloudOperationState = { phase: 'awaitingSteamClose', pending: action.pending };
@@ -138,15 +143,15 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
         nextOp,
         `kind=${action.pending.kind} app_id=${action.pending.appId}`
       );
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'OP_FINISH': {
       if (state.operation.phase === 'idle') {
-        return { ...state, progress: null };
+        return state;
       }
       const nextOp: CloudOperationState = { phase: 'idle' };
       logOperationTransition('op_finish', state.operation, nextOp);
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'OPEN_CONFLICT': {
       const nextOp: CloudOperationState = {
@@ -169,7 +174,7 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
         nextOp,
         `app_id=${state.operation.conflict.appId} choice=${action.resolution}`
       );
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'RESOLVE_CONFLICT_CLEAR_CHOICE': {
       if (state.operation.phase !== 'conflict') return state;
@@ -183,7 +188,7 @@ export function cloudSavesReducer(state: CloudSavesState, action: CloudSavesActi
         nextOp,
         `app_id=${state.operation.conflict.appId}`
       );
-      return { ...state, operation: nextOp, progress: null };
+      return { ...state, operation: nextOp };
     }
     case 'DISMISS_CONFLICT': {
       if (state.operation.phase !== 'conflict') return state;

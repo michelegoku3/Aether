@@ -1,13 +1,14 @@
+import { useCloudTransferProgress } from '../../hooks/useCloudSaves';
 import { formatMegabytes, formatSpeed } from '../../util/format';
-import type { CloudSyncBatchProgress, CloudTransferProgress } from '../../types/cloud';
+import type { CloudSyncBatchProgress } from '../../types/cloud';
 
 interface BackupProgressBarProps {
   batchProgress: CloudSyncBatchProgress | null;
   activeAppId: number | null;
-  activeTransfer: CloudTransferProgress | null;
 }
 
-export function BackupProgressBar({ batchProgress, activeAppId, activeTransfer }: BackupProgressBarProps) {
+export function BackupProgressBar({ batchProgress, activeAppId }: BackupProgressBarProps) {
+  const activeTransfer = useCloudTransferProgress();
   return (
     <div className="backup-progress-panel">
       <div className="backup-progress-header">

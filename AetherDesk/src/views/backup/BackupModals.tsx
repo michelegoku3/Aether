@@ -11,13 +11,41 @@ import type {
   CloudConflictResolution,
   CloudStatusSnapshot,
   CloudSyncScopeOverride,
-  CloudTransferProgress,
   RemoteAppStatus,
   SafetyBackupInfo,
   SyncRunResult,
 } from '../../types/cloud';
-import type { UseCloudSavesResult } from '../../hooks/useCloudSaves';
+import { useCloudTransferProgress, type UseCloudSavesResult } from '../../hooks/useCloudSaves';
 import { formatTimestamp, saveSourceMeta } from './backupFormat';
+
+function ConnectedCloudConflictModal({
+  gameName,
+  conflict,
+  busy,
+  resolvingChoice,
+  onResolve,
+  onClose,
+}: {
+  gameName: string | undefined;
+  conflict: CloudConflictInfo;
+  busy: boolean;
+  resolvingChoice: CloudConflictResolution | null;
+  onResolve: (resolution: CloudConflictResolution) => void;
+  onClose: () => void;
+}) {
+  const progress = useCloudTransferProgress();
+  return (
+    <CloudConflictModal
+      gameName={gameName}
+      conflict={conflict}
+      busy={busy}
+      progress={progress}
+      resolvingChoice={resolvingChoice}
+      onResolve={onResolve}
+      onClose={onClose}
+    />
+  );
+}
 
 interface BackupModalsProps {
   toolInstallTarget: ExternalToolStatus | null;
@@ -46,7 +74,6 @@ interface BackupModalsProps {
   remoteStatusByApp: Record<number, RemoteAppStatus>;
   conflict: CloudConflictInfo | null;
   conflictGameName: string | undefined;
-  progress: CloudTransferProgress | null;
   resolvingConflictChoice: CloudConflictResolution | null;
   resolveConflict: (resolution: CloudConflictResolution) => Promise<SyncRunResult | null>;
   dismissConflict: () => void;
@@ -86,7 +113,6 @@ export function BackupModals({
   remoteStatusByApp,
   conflict,
   conflictGameName,
-  progress,
   resolvingConflictChoice,
   resolveConflict,
   dismissConflict,
@@ -278,11 +304,10 @@ export function BackupModals({
 
       {/* Conflict Resolution Modal */}
       {conflict && (
-        <CloudConflictModal
+        <ConnectedCloudConflictModal
           gameName={conflictGameName}
           conflict={conflict}
           busy={cloudBusy}
-          progress={progress}
           resolvingChoice={resolvingConflictChoice}
           onResolve={(resolution) => {
             void resolveConflict(resolution).then(() => refreshEverything());

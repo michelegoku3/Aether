@@ -1,10 +1,17 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { BackupView } from './BackupView';
 import { CloudSavesProvider } from '../hooks/useCloudSaves';
 import * as cloudApi from '../util/cloudApi';
-import type { BackupGameEntry, CloudStatusSnapshot, RemoteAppStatus } from '../types/cloud';
+import {
+  CLOUD_TRANSFER_PROGRESS_EVENT,
+  type BackupGameEntry,
+  type CloudStatusSnapshot,
+  type CloudTransferProgress,
+  type RemoteAppStatus,
+} from '../types/cloud';
 import type { AppSettings } from '../hooks/useSettings';
 import { toast } from '../ui/toastStore';
 
@@ -674,5 +681,55 @@ describe('BackupView', () => {
         })
       );
     });
+  });
+
+  it('updates BackupProgressBar from CLOUD_TRANSFER_PROGRESS_EVENT during an active sync', async () => {
+    let transferHandler: ((event: { payload: CloudTransferProgress }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === CLOUD_TRANSFER_PROGRESS_EVENT) {
+        transferHandler = cb as (event: { payload: CloudTransferProgress }) => void;
+      }
+      return () => {};
+    });
+    vi.spyOn(cloudApi, 'cloudGetStatus').mockResolvedValue({
+      ...makeStatus(true, 'drive'),
+      activeBatch: {
+        active: true,
+        completed: 1,
+        total: 4,
+        currentAppId: 620,
+        currentStage: 'Uploading...',
+        synced: 1,
+        conflicts: 0,
+        failed: 0,
+        cancelled: false,
+      },
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'get_settings') return makeSettings({ cloud_provider: 'drive', cloud_saves_enabled: true });
+      return undefined;
+    });
+
+    renderBackupView();
+
+    expect(await screen.findByText(/Syncing 1\/4 — App 620 · Uploading\.\.\./)).toBeTruthy();
+    await waitFor(() => expect(transferHandler).not.toBeNull());
+
+    act(() => {
+      transferHandler?.({
+        payload: {
+          appId: 620,
+          transferredBytes: 2 * 1024 * 1024,
+          totalBytes: 4 * 1024 * 1024,
+          speedBps: 1024 * 1024,
+          etaSecs: 2,
+          currentFile: 'save.zip',
+        },
+      });
+    });
+
+    expect(await screen.findByText(/2\.0 MB \/ 4\.0 MB/)).toBeTruthy();
+    const bar = document.querySelector('.tool-install-progress-bar') as HTMLElement;
+    expect(bar?.style.width).toBe('50%');
   });
 });
