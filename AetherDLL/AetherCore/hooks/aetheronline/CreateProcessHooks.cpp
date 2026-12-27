@@ -37,14 +37,24 @@ void InjectIntoChild(HANDLE hProcess, DWORD pid) {
         return;
     }
 
-    // PID dedup: if PipeWatch already injected (unlikely this early, but
-    // defensive), skip. Insertion happens only after RemoteLoadDll succeeds so
-    // a pre-entry failure never blocks PipeWatch's fallback injection.
+    // PID dedup: reserve `pid` before RemoteLoadDll so PipeWatch cannot race
+    // and double-inject the same process. Release the reservation on any early
+    // exit or failure so PipeWatch fallback remains available.
     {
         std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
-        if (g_state.onlinePayload.injectedPids.count(pid))
+        if (!g_state.onlinePayload.injectedPids.insert(pid).second)
             return;
     }
+    struct PidReservation {
+        DWORD pid;
+        bool committed = false;
+        ~PidReservation() {
+            if (!committed) {
+                std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
+                g_state.onlinePayload.injectedPids.erase(pid);
+            }
+        }
+    } reservation{pid};
 
     // Same release requirement as MaybeInject: the payload is loaded into the
     // child as code, so a stale or planted file must never be injected.
@@ -69,10 +79,7 @@ void InjectIntoChild(HANDLE hProcess, DWORD pid) {
     }
 
     if (inject::RemoteLoadDll(hProcess, path)) {
-        {
-            std::lock_guard<std::mutex> lock(g_state.onlinePayload.mutex);
-            g_state.onlinePayload.injectedPids.insert(pid);
-        }
+        reservation.committed = true;
         ++g_state.onlinePayload.injectSuccessCount;
         AC_LOG_INFO(kModule, "Pre-entry payload injected pid=%u.", pid);
     } else {

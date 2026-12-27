@@ -53,7 +53,8 @@ std::atomic<bool> s_uiAttachRetryStarted{false};
 // The module handle is part of readiness: without it there is nothing to hook,
 // and the retry keeps waiting for Steam to map its client.
 bool ReadyToInstallHooks() {
-    return g_state.steamclientModule != nullptr && pattern::HasModule("steamclient") && g_state.ipcSpec.loaded;
+    return g_state.steamclientModule.load(std::memory_order_acquire) != nullptr && pattern::HasModule("steamclient") &&
+           g_state.ipcSpec.loaded;
 }
 
 void PatternLateRetryWorker(std::atomic<bool>& stop) {
@@ -67,14 +68,14 @@ void PatternLateRetryWorker(std::atomic<bool>& stop) {
         // Steam may map its client after the hook batch gave up; re-probe before
         // deciding whether there is anything new to install. An attach that
         // already happened is not news and must not re-run the batch by itself.
-        if (g_state.steamclientModule == nullptr)
+        if (g_state.steamclientModule.load(std::memory_order_acquire) == nullptr)
             anyTableAppeared |= AttachSteamclient(0);
         if (!g_state.ipcSpec.loaded) {
             anyTableAppeared |= ipcspec::Init(); // IPC-only arrival also needs a new batch
         }
         anyTableAppeared |= pattern::ReloadModuleIfMissing("steamclient");
 
-        if (anyTableAppeared && g_state.steamclientModule != nullptr) {
+        if (anyTableAppeared && g_state.steamclientModule.load(std::memory_order_acquire) != nullptr) {
             AC_LOG_INFO(kModule, "Late pattern(s) became available; re-running hook batch.");
             InstallAllHooks(); // idempotent: only the previously-missed hooks
                                // register; LicenseManager::Init re-arms A2.
@@ -83,7 +84,7 @@ void PatternLateRetryWorker(std::atomic<bool>& stop) {
             AC_LOG_INFO(kModule, "Late pattern retry #%d: steamclient=%d ipc=%d attached=%d.", attempt,
                         static_cast<int>(pattern::HasModule("steamclient")),
                         static_cast<int>(g_state.ipcSpec.loaded.load()),
-                        static_cast<int>(g_state.steamclientModule != nullptr));
+                        static_cast<int>(g_state.steamclientModule.load(std::memory_order_acquire) != nullptr));
         }
         if (ReadyToInstallHooks()) {
             AC_LOG_INFO(kModule, "Steamclient attached and pattern tables available after "
@@ -135,7 +136,8 @@ void InstallSteamClientBatch() {
     std::lock_guard<std::mutex> batchLock(s_batchMutex);
     // Every hook in this batch resolves its target from the module handle; a null
     // handle would register hooks against nothing and report success.
-    if (g_state.steamclientModule == nullptr) {
+    const HMODULE steamclient = g_state.steamclientModule.load(std::memory_order_acquire);
+    if (steamclient == nullptr) {
         AC_LOG_WARN(kModule, "Hook batch skipped: steamclient is not attached.");
         return;
     }
@@ -144,25 +146,25 @@ void InstallSteamClientBatch() {
     // can be launched so the first SpawnProcess → CreateProcessW chain is covered.
     RegisterCreateProcessHooks();
 
-    RegisterOwnershipHooks(g_state.steamclientModule);
-    RegisterDepotHooks(g_state.steamclientModule);
-    RegisterDecryptionKeyHook(g_state.steamclientModule);
-    RegisterAetherOnlineHooks(g_state.steamclientModule);
+    RegisterOwnershipHooks(steamclient);
+    RegisterDepotHooks(steamclient);
+    RegisterDecryptionKeyHook(steamclient);
+    RegisterAetherOnlineHooks(steamclient);
 
     // IPC layer: capture helpers must resolve before the bus arms, and the bus
     // registers its command handlers internally.
-    capture::Init(g_state.steamclientModule);
-    RegisterIpcBus(g_state.steamclientModule);
+    capture::Init(steamclient);
+    RegisterIpcBus(steamclient);
 
     // Localized titles for presence (game_extra_info / PersonaState game_name).
     // Arms a one-shot capture on GetAppDataFromAppInfo; soft-fails if missing.
-    gamename::Init(g_state.steamclientModule);
+    gamename::Init(steamclient);
 
     // Wire layer: outgoing/incoming packet manipulation (presence included).
-    RegisterPacketRouter(g_state.steamclientModule);
+    RegisterPacketRouter(steamclient);
 
     // License/controller compatibility hooks.
-    RegisterLicenseHooks(g_state.steamclientModule);
+    RegisterLicenseHooks(steamclient);
 
     if (g_state.hookManager.InstallAll()) {
         g_state.hooksInstalled.store(true);
@@ -188,7 +190,7 @@ void InstallSteamUiBatch() {
     std::lock_guard<std::mutex> batchLock(s_batchMutex);
     if (s_uiBatchInstalled.load(std::memory_order_acquire))
         return;
-    if (g_state.steamuiModule == nullptr)
+    if (g_state.steamuiModule.load(std::memory_order_acquire) == nullptr)
         return; // the attach worker keeps waiting; nothing to register yet
     if (!pattern::HasModule("steamui")) {
         // The late-pattern retry re-runs this function when the table appears;

@@ -97,20 +97,24 @@ std::unordered_map<steam::AppId, std::unordered_map<std::uint32_t, std::uint32_t
 // every call, but 5466 can arrive many times per minute. The account never
 // changes without a Steam restart: 30s TTL (freshness-vs-cost tradeoff),
 // lock-free atomics (a 64-bit value is atomic on x64).
-std::atomic<std::uint64_t> g_cachedActiveSteamId{0};
-std::atomic<Clock::rep> g_cachedActiveSteamIdAt{0};
+std::mutex g_cachedActiveSteamIdMutex;
+std::uint64_t g_cachedActiveSteamId = 0;
+Clock::rep g_cachedActiveSteamIdAt = 0;
 constexpr auto kSteamIdCacheTtl = std::chrono::seconds(30);
 
 std::uint64_t CachedActiveSteamId64() {
     const auto now = Clock::now().time_since_epoch().count();
-    const std::uint64_t cached = g_cachedActiveSteamId.load(std::memory_order_relaxed);
-    if (cached != 0 && now - g_cachedActiveSteamIdAt.load(std::memory_order_relaxed) < kSteamIdCacheTtl.count()) {
-        return cached;
+    {
+        std::lock_guard<std::mutex> lock(g_cachedActiveSteamIdMutex);
+        if (g_cachedActiveSteamId != 0 && now - g_cachedActiveSteamIdAt < kSteamIdCacheTtl.count()) {
+            return g_cachedActiveSteamId;
+        }
     }
     const std::uint64_t resolved = ac::steamid::GetActiveSteamId64();
     if (resolved != 0) {
-        g_cachedActiveSteamId.store(resolved, std::memory_order_relaxed);
-        g_cachedActiveSteamIdAt.store(now, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(g_cachedActiveSteamIdMutex);
+        g_cachedActiveSteamId = resolved;
+        g_cachedActiveSteamIdAt = now;
     }
     return resolved;
 }

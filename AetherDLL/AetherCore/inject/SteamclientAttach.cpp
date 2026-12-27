@@ -11,7 +11,7 @@ constexpr const char* kModule = "Steamclient";
 } // namespace
 
 bool AttachSteamclient(std::uint32_t timeoutMs) {
-    if (g_state.steamclientModule)
+    if (g_state.steamclientModule.load(std::memory_order_acquire) != nullptr)
         return true;
 
     // InitSteamclientStage resolves the path before the first attach attempt;
@@ -20,7 +20,7 @@ bool AttachSteamclient(std::uint32_t timeoutMs) {
     std::string outcome;
     HMODULE module = WaitForMappedModule("steamclient64.dll", g_state.steamclientPath, timeoutMs, kModule, outcome);
 
-    g_state.steamclientModule = module;
+    g_state.steamclientModule.store(module, std::memory_order_release);
     {
         // status.json reads this string under the same lock.
         std::lock_guard lock(g_state.statusMetadataMutex);

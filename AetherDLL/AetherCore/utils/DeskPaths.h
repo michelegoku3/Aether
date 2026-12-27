@@ -1,5 +1,6 @@
 #pragma once
 #include "utils/Strings.h"
+#include "utils/WinFile.h"
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -57,7 +58,7 @@ inline Bridge ResolveBridge(const std::filesystem::path& coreDir) {
     if (bridge.rawPath.empty())
         return bridge;
     std::error_code ec;
-    if (!std::filesystem::is_directory(bridge.rawPath, ec) || ec) {
+    if (!std::filesystem::is_directory(winfile::ToPath(bridge.rawPath), ec) || ec) {
         bridge.status = BridgeStatus::Stale;
         return bridge;
     }
@@ -67,6 +68,6 @@ inline Bridge ResolveBridge(const std::filesystem::path& coreDir) {
 }
 
 inline std::filesystem::path ConfigPath(const std::string& dataDir) {
-    return std::filesystem::path(dataDir) / "config" / "aethercore.toml";
+    return winfile::ToPath(dataDir) / "config" / "aethercore.toml";
 }
 } // namespace ac::deskpaths

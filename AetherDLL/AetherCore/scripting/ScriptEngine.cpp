@@ -18,6 +18,7 @@ extern "C" {
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 
@@ -75,15 +76,30 @@ void ParseFileLocked(const fs::path& file) {
     bindings::SetActiveStats(&stats);
     luadata::BeginFile(path);
     AutoRegisterFromFilename(file);
-    if (luaL_dofile(s_lua, path.c_str()) != LUA_OK) {
-        const char* err = lua_tostring(s_lua, -1);
+    // Read via native UTF-16 path so non-ASCII folders work with Windows ACP.
+    std::string source;
+    bool loaded = false;
+    {
+        std::ifstream input(file, std::ios::binary);
+        if (input) {
+            source.assign((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            loaded = true;
+        }
+    }
+    const int luaStatus = loaded ? (luaL_loadbuffer(s_lua, source.data(), source.size(), path.c_str()) == LUA_OK
+                                        ? lua_pcall(s_lua, 0, LUA_MULTRET, 0)
+                                        : LUA_ERRSYNTAX)
+                                 : LUA_ERRFILE;
+    if (!loaded || luaStatus != LUA_OK) {
+        const char* err = loaded ? lua_tostring(s_lua, -1) : "could not open file";
         AC_LOG_ERROR(kModule, "Error in %s: %s", path.c_str(), err ? err : "unknown");
         diag::Record("lua_parse_error", path);
-        lua_pop(s_lua, 1);
+        if (loaded)
+            lua_pop(s_lua, 1);
 
         // Bindings validate arguments while Lua is executing. A bad
         // setmanifestid (or any later runtime error) can therefore
-        // have recorded partial contributions before luaL_dofile
+        // have recorded partial contributions before execution
         // aborts. Roll them back so an invalid file is never counted
         // as a usable configuration or left half-applied in memory.
         luadata::EndFile();
@@ -157,7 +173,7 @@ void ParseFile(const std::string& path) {
     std::lock_guard<std::mutex> lock(s_luaMutex);
     if (!s_lua)
         return;
-    ParseFileLocked(fs::path(path));
+    ParseFileLocked(winfile::ToPath(path));
 }
 
 void UnloadFile(const std::string& path) {

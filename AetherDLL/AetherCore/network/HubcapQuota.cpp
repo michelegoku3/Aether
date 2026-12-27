@@ -33,7 +33,7 @@ std::string QuotaPath() {
     const std::string dataDir = backup::io::CachedDeskDataDir();
     if (dataDir.empty())
         return std::string();
-    return (std::filesystem::path(dataDir) / "state" / "hubcap_generation_quota.json").string();
+    return (winfile::ToPath(dataDir) / "state" / "hubcap_generation_quota.json").string();
 }
 
 // Fixed UTC-5 calendar day ("YYYY-MM-DD") — the same contract as AetherDesk's

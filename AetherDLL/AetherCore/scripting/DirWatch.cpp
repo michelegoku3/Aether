@@ -142,8 +142,11 @@ struct Slot {
         ov.hEvent = event;
         // UTF-8 in, *W at the boundary (Slot::path is UTF-8 narrow).
         const std::wstring wide = ac::strings::Widen(path);
-        if (wide.empty())
+        if (wide.empty()) {
+            CloseHandle(event);
+            event = nullptr;
             return false;
+        }
         dir = CreateFileW(wide.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
         if (dir == INVALID_HANDLE_VALUE) {
@@ -407,15 +410,16 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
     std::vector<steam::AppId> removalRoots;
     for (const std::string& path : order) {
         const DWORD action = acc.at(path);
-        if (workshopacf::AppIdFromWorkshopAcfPath(fs::path(path)).has_value()) {
+        const fs::path widePath = winfile::ToPath(path);
+        if (workshopacf::AppIdFromWorkshopAcfPath(widePath).has_value()) {
             if (action != FILE_ACTION_REMOVED && action != FILE_ACTION_RENAMED_OLD_NAME) {
                 PrefetchWorkshopAcf(path);
             }
             continue;
         }
-        if (IsAppManifestPath(fs::path(path))) {
+        if (IsAppManifestPath(widePath)) {
             if (action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME) {
-                if (const auto appId = AppIdFromManifestPath(fs::path(path))) {
+                if (const auto appId = AppIdFromManifestPath(widePath)) {
                     removedApps.push_back(*appId);
                 }
             } else {
@@ -554,6 +558,10 @@ void Run() {
     }
 
     // Win32 caps the wait at MAXIMUM_WAIT_OBJECTS handles.
+    if (events.size() > MAXIMUM_WAIT_OBJECTS) {
+        AC_LOG_WARN(kModule, "DirWatch truncated %zu watched handles to MAXIMUM_WAIT_OBJECTS (%u).", events.size(),
+                    static_cast<unsigned>(MAXIMUM_WAIT_OBJECTS));
+    }
     const DWORD count = static_cast<DWORD>(std::min<std::size_t>(events.size(), MAXIMUM_WAIT_OBJECTS));
 
     while (watch.running.load() && !g_state.shuttingDown.load()) {
@@ -627,7 +635,7 @@ void Run() {
 
 std::string NormalizeDirectory(const std::string& directory) {
     try {
-        return fs::path(directory).lexically_normal().make_preferred().string();
+        return winfile::ToPath(directory).lexically_normal().make_preferred().string();
     } catch (...) {
         return directory;
     }

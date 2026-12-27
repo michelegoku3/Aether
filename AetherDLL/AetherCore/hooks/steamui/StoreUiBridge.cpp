@@ -452,6 +452,7 @@ void RunCdpSession(const cdp::WsUrlParts& parts, std::atomic<bool>& stopFlag) {
     SendCdpCommand("Target.setDiscoverTargets", "{\"discover\":true}");
 
     std::string messageBuf;
+    bool droppingOversized = false;
     std::vector<char> chunk(16384);
 
     while (!stopFlag.load(std::memory_order_acquire)) {
@@ -470,10 +471,17 @@ void RunCdpSession(const cdp::WsUrlParts& parts, std::atomic<bool>& stopFlag) {
         }
         if (bufType == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE ||
             bufType == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+            if (droppingOversized) {
+                if (bufType == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+                    droppingOversized = false;
+                }
+                continue;
+            }
             if (messageBuf.size() + bytesRead <= kMaxCdpFrameBytes) {
                 messageBuf.append(chunk.data(), bytesRead);
             } else {
                 messageBuf.clear();
+                droppingOversized = (bufType == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE);
                 AC_LOG_WARN(kModule, "Dropped oversized CDP frame (>4 MiB).");
                 continue;
             }

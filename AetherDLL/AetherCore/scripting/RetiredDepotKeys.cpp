@@ -36,7 +36,7 @@ std::string StorePath() {
     const std::string dataDir = backup::io::CachedDeskDataDir();
     if (dataDir.empty())
         return std::string();
-    return (std::filesystem::path(dataDir) / "state" / "retired_depot_keys.json").string();
+    return (winfile::ToPath(dataDir) / "state" / "retired_depot_keys.json").string();
 }
 
 bool AcquireStoreLock(winfile::ScopedFileLock& lock, const std::string& storePath) {

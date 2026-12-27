@@ -412,7 +412,8 @@ bool InstallAppOverviewHooks() {
         return true;
     // The batch that calls this latches on the card hook alone, so a miss here
     // returns early and the whole group is attempted again on its next run.
-    if (!g_state.hookManager.TryHook("FillInAppOverview", "steamui", g_state.steamuiModule, o_FillInAppOverview,
+    const HMODULE steamui = g_state.steamuiModule.load(std::memory_order_acquire);
+    if (!g_state.hookManager.TryHook("FillInAppOverview", "steamui", steamui, o_FillInAppOverview,
                                      h_FillInAppOverview)) {
         return false;
     }
@@ -420,13 +421,13 @@ bool InstallAppOverviewHooks() {
     // that half of the pair off and `recheck_state` reports `unsupported`, while
     // the card write above keeps working. RecordMissed dedups by name, so the
     // attach worker's retries cannot grow the miss report.
-    g_state.hookManager.TryHook("MarkAppChange", "steamui", g_state.steamuiModule, o_MarkAppChange, h_MarkAppChange);
-    g_state.hookManager.TryHook("CSteamUIAppControllerRunFrame", "steamui", g_state.steamuiModule,
-                                o_CSteamUIAppControllerRunFrame, h_CSteamUIAppControllerRunFrame);
+    g_state.hookManager.TryHook("MarkAppChange", "steamui", steamui, o_MarkAppChange, h_MarkAppChange);
+    g_state.hookManager.TryHook("CSteamUIAppControllerRunFrame", "steamui", steamui, o_CSteamUIAppControllerRunFrame,
+                                h_CSteamUIAppControllerRunFrame);
     // The lookup that puts a taken-back card back. Optional like the pair above:
     // without it, a re-added `.lua` still needs a restart, and `overview_hidden`
     // in the status file says so.
-    g_state.hookManager.TryHook("GetAppByID", "steamui", g_state.steamuiModule, o_GetAppByID, h_GetAppByID);
+    g_state.hookManager.TryHook("GetAppByID", "steamui", steamui, o_GetAppByID, h_GetAppByID);
     return true;
 }
 

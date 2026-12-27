@@ -22,7 +22,7 @@ std::atomic<long long> s_lastConfigWriteTicks{0};
 
 long long FileWriteTicks(const std::string& configPath) {
     std::error_code ec;
-    const auto t = std::filesystem::last_write_time(configPath, ec);
+    const auto t = std::filesystem::last_write_time(winfile::ToPath(configPath), ec);
     if (ec)
         return 0;
     return t.time_since_epoch().count();

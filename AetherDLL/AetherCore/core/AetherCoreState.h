@@ -377,8 +377,8 @@ struct AetherCoreState {
 
     // ---- Loaded modules ---------------------------------------------------
     HMODULE selfModule = nullptr;
-    HMODULE steamclientModule = nullptr; // live steamclient64.dll hook target
-    HMODULE steamuiModule = nullptr;     // live steamui.dll hook target (overview)
+    std::atomic<HMODULE> steamclientModule{nullptr}; // live steamclient64.dll hook target
+    std::atomic<HMODULE> steamuiModule{nullptr};     // live steamui.dll hook target (overview)
 
     // ---- Lifecycle --------------------------------------------------------
     HANDLE initThread = nullptr;

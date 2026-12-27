@@ -76,19 +76,23 @@ template <typename K, typename V> class TtlCache {
         // COPIED under the same lock: returning through the iterator after
         // releasing the lock would be a use-after-invalidation race (a
         // concurrent Put/eviction can rehash or erase the entry).
-        V value{};
         lock.unlock();
         {
             std::unique_lock<std::shared_mutex> writeLock(mutex_);
             it = entries_.find(key);
-            if (it != entries_.end()) {
-                it->second.lastAccess = Clock::now();
-                value = it->second.value;
+            if (it == entries_.end() || Clock::now() >= it->second.expiresAt) {
+                if (it != entries_.end()) {
+                    entries_.erase(it);
+                    ++evictionCount_;
+                }
+                ++missCount_;
+                return std::nullopt;
             }
+            it->second.lastAccess = Clock::now();
+            V value = it->second.value;
+            ++hitCount_;
+            return value;
         }
-
-        ++hitCount_;
-        return value;
     }
 
     // Inserts or updates a value in the cache.

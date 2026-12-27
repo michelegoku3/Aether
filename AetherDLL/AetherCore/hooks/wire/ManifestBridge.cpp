@@ -20,6 +20,9 @@ namespace {
 constexpr const char* kModule = "Wire.Manifest";
 constexpr std::int32_t kNoChange = -1;
 constexpr std::uint32_t kSteamworksCommonRedistAppId = 228980u;
+// 4500ms budget is intentional: gives remote MRC + proactive manifest fallback
+// enough headroom to finish before AccessDenied passes through to Steam,
+// preventing CDN 401 retry storms on slower connections.
 constexpr auto kTotalRecvWait = std::chrono::milliseconds(4500);
 
 std::mutex s_mutex;

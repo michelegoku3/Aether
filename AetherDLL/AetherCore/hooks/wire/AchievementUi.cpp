@@ -391,10 +391,20 @@ void FlushHeld(std::uint32_t appId) {
             }
         }
         if (hold) {
-            State& s = S();
-            std::lock_guard<std::mutex> lock(s.mutex);
-            if (s.held.size() < kMaxHeld)
-                s.held.push_back(std::move(held));
+            std::optional<HeldReply> toForward;
+            {
+                State& s = S();
+                std::lock_guard<std::mutex> lock(s.mutex);
+                if (s.held.size() < kMaxHeld) {
+                    s.held.push_back(std::move(held));
+                } else {
+                    toForward = std::move(held);
+                }
+            }
+            if (toForward.has_value()) {
+                // Held queue full: answer with Valve's reply so the RPC job never hangs.
+                QueueFrame(toForward->header, toForward->body);
+            }
             continue;
         }
         // The data will not get any better: answer with Valve's own reply.

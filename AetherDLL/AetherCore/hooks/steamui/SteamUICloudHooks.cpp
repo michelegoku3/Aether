@@ -70,13 +70,14 @@ std::int32_t h_BulkGetLastKnownSyncState(void* self, steam::AppId appId) {
 } // namespace
 
 void InstallCloudHooks() {
-    if (!g_state.steamuiModule)
+    const HMODULE steamui = g_state.steamuiModule.load(std::memory_order_acquire);
+    if (!steamui)
         return;
     const bool enabledQueued = o_BulkIsCloudEnabledForApp != nullptr ||
-                               g_state.hookManager.TryHook("BulkIsCloudEnabledForApp", "steamui", g_state.steamuiModule,
+                               g_state.hookManager.TryHook("BulkIsCloudEnabledForApp", "steamui", steamui,
                                                            o_BulkIsCloudEnabledForApp, h_BulkIsCloudEnabledForApp);
     const bool syncQueued = o_BulkGetLastKnownSyncState != nullptr ||
-                            g_state.hookManager.TryHook("BulkGetLastKnownSyncState", "steamui", g_state.steamuiModule,
+                            g_state.hookManager.TryHook("BulkGetLastKnownSyncState", "steamui", steamui,
                                                         o_BulkGetLastKnownSyncState, h_BulkGetLastKnownSyncState);
     AC_LOG_INFO(kModule, "SteamUI bulk cloud hooks queued: BulkIsCloudEnabledForApp=%d BulkGetLastKnownSyncState=%d.",
                 enabledQueued ? 1 : 0, syncQueued ? 1 : 0);

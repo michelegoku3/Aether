@@ -108,7 +108,9 @@ const std::unordered_set<std::uint32_t>& SchemaBucketsLocked(steam::AppId appId)
             }
         }
     }
-    return g_schemaBuckets[appId];
+    static const std::unordered_set<std::uint32_t> kEmpty;
+    const auto it = g_schemaBuckets.find(appId);
+    return it != g_schemaBuckets.end() ? it->second : kEmpty;
 }
 
 // ---------------------------------------------------------------------------

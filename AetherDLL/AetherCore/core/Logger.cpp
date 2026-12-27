@@ -224,8 +224,9 @@ void CrashDrain() {
         return; // nested crash inside the drain: do not hang the report
     std::shared_ptr<LogWorker> w;
     {
-        std::lock_guard<std::mutex> life(s_lifeMutex);
-        w = WorkerSlot();
+        std::unique_lock<std::mutex> life(s_lifeMutex, std::try_to_lock);
+        if (life.owns_lock())
+            w = WorkerSlot();
     }
     if (w) {
         // Best-effort: pop what we can without blocking.

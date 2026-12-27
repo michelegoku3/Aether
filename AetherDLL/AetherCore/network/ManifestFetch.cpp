@@ -298,6 +298,7 @@ bool ValidateAndInstallManifestBytes(std::string_view body, std::uint64_t gid, s
     std::error_code sizeEc;
     const auto installedSize = fs::file_size(destination, sizeEc);
     if (sizeEc || installedSize != body.size()) {
+        winfile::Delete(destination.string());
         AC_LOG_WARN(kModule, "Manifest post-install verification failed for %s.", sourceLabel);
         return false;
     }
