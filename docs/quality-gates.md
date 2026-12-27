@@ -103,7 +103,8 @@ instead of checking.
   imports it → drop `export` (when used only there) or delete it.
 - **knip – unused dependency**: remove it from `package.json`.
 - **cargo audit**: update the crate (`cargo update -p <crate>`); when no fix
-  exists, `cargo audit --ignore RUSTSEC-XXXX` with a reason in `build_desk.cmd`.
+  exists, add the advisory to `AetherDesk/src-tauri/.cargo/audit.toml` with a
+  comment explaining why (shared by `build_desk.cmd` and CI).
 - **cargo machete**: remove the line from `Cargo.toml`. False positives
   (crates used only via macros) are declared in
   `[package.metadata.cargo-machete] ignored = ["..."]`.

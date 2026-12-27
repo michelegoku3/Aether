@@ -38,6 +38,9 @@ $label = if ($Component -eq 'Desk') { 'AetherDesk' } else { 'AetherDLL' }
 $prefix = if ($Component -eq 'Desk') { 'desk' } else { 'dll' }
 $testChannel = [bool]$Test
 $tag = if ($testChannel) { "t$prefix-$Version" } else { "$prefix-$Version" }
+$cmakeVersionPrefix = 'project(AetherDLL LANGUAGES C CXX RC VERSION '
+$cmakeVersionRegex = [regex]::Escape($cmakeVersionPrefix) + '([0-9]+\.[0-9]+\.[0-9]+)\)'
+$cmakeVersionPlanPattern = '(?m)^(' + [regex]::Escape($cmakeVersionPrefix) + ')[0-9]+\.[0-9]+\.[0-9]+(\))'
 
 # Replaces exactly the captured fields, never every "version" occurrence in the
 # file: package-lock.json contains hundreds of dependency versions.
@@ -73,7 +76,7 @@ function New-Plan {
     }
     $text = [System.IO.File]::ReadAllText($path)
     $updated = Set-VersionInText -Text $text -Pattern $Pattern -NewVersion $Version -Expected $Expected -Label $Label
-    return [pscustomobject]@{ Path = $path; Relative = $RelativePath; Text = $updated }
+    return [pscustomobject]@{ Path = $path; Relative = $RelativePath; OriginalText = $text; Text = $updated }
 }
 
 function Get-CurrentVersion {
@@ -82,7 +85,7 @@ function Get-CurrentVersion {
         $match = [regex]::Match($text, '(?m)^version\s*=\s*"([^"]+)"')
     } else {
         $text = [System.IO.File]::ReadAllText((Join-Path $root 'AetherDLL/CMakeLists.txt'))
-        $match = [regex]::Match($text, 'project\(AetherDLL LANGUAGES C CXX RC VERSION ([0-9.]+)\)')
+        $match = [regex]::Match($text, $cmakeVersionRegex)
     }
     if ($match.Success) {
         return $match.Groups[1].Value
@@ -174,12 +177,12 @@ if ($Component -eq 'Desk') {
     $planned += New-Plan 'AetherDesk/src-tauri/Cargo.lock' '(?ms)(\[\[package\]\]\r?\nname = "aether_desk"\r?\nversion = ")[^"]+(")' 1 'Cargo.lock'
 
     $lockPath = Join-Path $root 'AetherDesk/package-lock.json'
-    $lockText = [System.IO.File]::ReadAllText($lockPath)
-    $lockText = Set-VersionInText -Text $lockText -Pattern '(?m)\A(\{\r?\n  "name": "aetherdesk-ui",\r?\n  "version": ")[^"]+(")' -NewVersion $Version -Expected 1 -Label 'package-lock.json root'
+    $lockOriginal = [System.IO.File]::ReadAllText($lockPath)
+    $lockText = Set-VersionInText -Text $lockOriginal -Pattern '(?m)\A(\{\r?\n  "name": "aetherdesk-ui",\r?\n  "version": ")[^"]+(")' -NewVersion $Version -Expected 1 -Label 'package-lock.json root'
     $lockText = Set-VersionInText -Text $lockText -Pattern '(?m)("packages": \{\r?\n    "": \{\r?\n      "name": "aetherdesk-ui",\r?\n      "version": ")[^"]+(")' -NewVersion $Version -Expected 1 -Label 'package-lock.json package'
-    $planned += [pscustomobject]@{ Path = $lockPath; Relative = 'AetherDesk/package-lock.json'; Text = $lockText }
+    $planned += [pscustomobject]@{ Path = $lockPath; Relative = 'AetherDesk/package-lock.json'; OriginalText = $lockOriginal; Text = $lockText }
 } else {
-    $planned += New-Plan 'AetherDLL/CMakeLists.txt' '(?m)^(project\(AetherDLL LANGUAGES C CXX RC VERSION )[0-9]+\.[0-9]+\.[0-9]+(\))' 1 'AetherDLL/CMakeLists.txt'
+    $planned += New-Plan 'AetherDLL/CMakeLists.txt' $cmakeVersionPlanPattern 1 'AetherDLL/CMakeLists.txt'
 }
 
 $subject = "${prefix}: from $currentVersion to $Version"
@@ -208,11 +211,11 @@ if ($Push -or $Test) {
 
 if ($commitMode -eq 'none') {
     $answer = Read-Host 'Commit and push the release? (y/N)'
-    if ($answer -match '^(y|yes|s|si)$') {
+    if ($answer -match '^(y|yes)$') {
         $commitMode = 'release'
         if (-not $Test) {
             $testAnswer = Read-Host 'Tag the test channel (tdesk-/tdll-) instead of the stable one? (y/N)'
-            if ($testAnswer -match '^(y|yes|s|si)$') {
+            if ($testAnswer -match '^(y|yes)$') {
                 $testChannel = $true
                 $tag = "t$prefix-$Version"
             }
@@ -232,15 +235,29 @@ if ($commitMode -ne 'none') {
     }
 }
 
-foreach ($change in $planned) {
-    [System.IO.File]::WriteAllText($change.Path, $change.Text, $utf8)
-}
-
-foreach ($change in $planned) {
-    if ([System.IO.File]::ReadAllText($change.Path) -ne $change.Text) {
-        throw "Write verification failed: $($change.Relative)"
+$written = @()
+try {
+    foreach ($change in $planned) {
+        [System.IO.File]::WriteAllText($change.Path, $change.Text, $utf8)
+        $written += $change
     }
-    Write-Host "  updated $($change.Relative)"
+
+    foreach ($change in $planned) {
+        if ([System.IO.File]::ReadAllText($change.Path) -ne $change.Text) {
+            throw "Write verification failed: $($change.Relative)"
+        }
+        Write-Host "  updated $($change.Relative)"
+    }
+} catch {
+    $writeError = $_
+    foreach ($change in $written) {
+        try {
+            [System.IO.File]::WriteAllText($change.Path, $change.OriginalText, $utf8)
+        } catch {
+            Write-Warning "Rollback failed for $($change.Relative): $($_.Exception.Message)"
+        }
+    }
+    throw $writeError
 }
 
 if ($commitMode -eq 'none') {

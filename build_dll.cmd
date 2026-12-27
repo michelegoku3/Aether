@@ -42,13 +42,16 @@ set "DLL_DIR=%ROOT%AetherDLL"
 set "BUILD_LOG=%TEMP%\aetherdll_build_%RANDOM%_%RANDOM%.log"
 set "FORCE_COLOR=1"
 
-REM --- Flags (free order: /skipformat and /skiptests) -----------------
+REM --- Flags (any order: /skipformat and /skiptests) -----------------
 set "SKIP_FORMAT=0"
 set "SKIP_TESTS=0"
+:parse_args
+if "%~1"=="" goto :args_done
 if /i "%~1"=="/skipformat" set "SKIP_FORMAT=1"
-if /i "%~2"=="/skipformat" set "SKIP_FORMAT=1"
 if /i "%~1"=="/skiptests" set "SKIP_TESTS=1"
-if /i "%~2"=="/skiptests" set "SKIP_TESTS=1"
+shift
+goto :parse_args
+:args_done
 type nul > "%BUILD_LOG%"
 
 REM --- Guard: the AetherDLL folder must exist -------------------------
@@ -76,6 +79,9 @@ if defined VS_DIR goto :vs_found
 
 :vs_fallback
 if exist "C:\Program Files\Microsoft Visual Studio\18\Community" set "VS_DIR=C:\Program Files\Microsoft Visual Studio\18\Community"
+if not defined VS_DIR if exist "C:\Program Files\Microsoft Visual Studio\18\Professional" set "VS_DIR=C:\Program Files\Microsoft Visual Studio\18\Professional"
+if not defined VS_DIR if exist "C:\Program Files\Microsoft Visual Studio\18\Enterprise" set "VS_DIR=C:\Program Files\Microsoft Visual Studio\18\Enterprise"
+if not defined VS_DIR if exist "C:\Program Files\Microsoft Visual Studio\18\BuildTools" set "VS_DIR=C:\Program Files\Microsoft Visual Studio\18\BuildTools"
 if defined VS_DIR goto :vs_found
 echo [ERROR] No Visual Studio with C++ tools found. Install VS 2025 (Desktop C++ workload).
 echo.
@@ -94,20 +100,14 @@ if not defined CMAKE_EXE set "CMAKE_EXE=cmake"
 if exist "%VS_NINJA_DIR%\ninja.exe" set "PATH=%VS_NINJA_DIR%;%PATH%"
 
 REM --- Step 2: clang-format gate (optional) ------------------------------
-REM  The build normalizes formatting first (-i in place), the --dry-run check
-REM  right after proves it. CI keeps check-only (it cannot commit back fixes).
+REM  Formats sources in place in batched single-pass invocations; CI runs
+REM  check-only because it cannot commit fixes back.
 if "%SKIP_FORMAT%"=="1" goto :skip_format
 echo.
-echo [2/6] Formatting + checking C++ (clang-format, .clang-format at AetherDLL root)...
+echo [2/6] Formatting C++ (clang-format, .clang-format at AetherDLL root)...
 if not exist "%VS_CLANG_FORMAT%" goto :no_clang_format
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$c='%VS_CLANG_FORMAT%';" ^
-  "$files=@(Get-ChildItem -Path '.' -Include *.cpp,*.h -Recurse | Where-Object { $_.FullName -notmatch '\\out\\' -and $_.FullName -notmatch '\\build' -and $_.FullName -notmatch '\\generated\\' -and $_.FullName -notmatch '\\_deps\\' });" ^
-  "foreach ($f in $files) { & $c -i --style=file $f.FullName 2>$null };" ^
-  "$bad=@($files | Where-Object { & $c --dry-run --Werror --style=file $_.FullName 2>$null; $LASTEXITCODE -ne 0 });" ^
-  "if ($bad.Count -gt 0) { $bad | ForEach-Object { Write-Output ('  unformatted: ' + $_.FullName) } | Tee-Object -FilePath '%BUILD_LOG%' -Append; exit 1 }" ^
-  "Write-Output 'clang-format clean.' | Tee-Object -FilePath '%BUILD_LOG%' -Append" ^
-  "2>&1"
+set "RUN_PS=$c=$env:VS_CLANG_FORMAT; $files=@(Get-ChildItem -Path '.' -Include *.cpp,*.h -Recurse | Where-Object { $_.FullName -notmatch '\\out\\' -and $_.FullName -notmatch '\\build\\' -and $_.FullName -notmatch '\\generated\\' -and $_.FullName -notmatch '\\_deps\\' }); $failed=$false; for ($i=0; $i -lt $files.Count; $i+=40) { $end=[Math]::Min($i+39, $files.Count-1); $batch=@($files[$i..$end] | ForEach-Object { $_.FullName }); & $c -i --style=file @batch; if ($LASTEXITCODE -ne 0) { $failed=$true } }; if ($failed) { Write-Output 'clang-format failed.'; $global:LASTEXITCODE=1 } else { Write-Output ('clang-format clean (' + $files.Count + ' files).'); $global:LASTEXITCODE=0 }"
+call :run_logged
 if errorlevel 1 goto :fail
 goto :after_format
 
@@ -128,17 +128,15 @@ REM (minhook, protobuf) is silenced separately via /external:W0 and /w
 REM in cmake/Quality.cmake and CMakeLists.txt, not here.
 echo.
 echo [3/6] Configuring (cmake --preset x64-Release: /W4 /WX, clang-tidy, orphan headers)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
-  "& '%CMAKE_EXE%' -Wno-deprecated --preset x64-Release 2>&1 | Tee-Object -FilePath '%BUILD_LOG%' -Append; $code=$LASTEXITCODE; exit $code"
+set "RUN_PS=& $env:CMAKE_EXE -Wno-deprecated --preset x64-Release"
+call :run_logged
 if errorlevel 1 goto :fail
 
 REM --- Step 4: build (unit tests compile as part of ALL) --------------------
 echo.
 echo [4/6] Building (cmake --build --preset x64-Release)...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
-  "& '%CMAKE_EXE%' --build --preset x64-Release 2>&1 | Tee-Object -FilePath '%BUILD_LOG%' -Append; $code=$LASTEXITCODE; exit $code"
+set "RUN_PS=& $env:CMAKE_EXE --build --preset x64-Release"
+call :run_logged
 if errorlevel 1 goto :fail
 
 REM --- Step 5: unit tests (optional, explicit report) -----------------------
@@ -147,7 +145,7 @@ echo.
 echo [5/6] Running C++ unit tests (ctest)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
-  "& cmd.exe /d /s /c 'ctest --test-dir out/build/x64-Release --output-on-failure -C Release 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append | Where-Object { $_ -notmatch '^\s*Start\s+\d+:' -and $_ -notmatch '^\s*\d+/\d+ Test\s+#\d+:.*\sPassed\s' }; $code=$LASTEXITCODE; exit $code"
+  "& cmd.exe /d /s /c 'ctest --test-dir out/build/x64-Release --output-on-failure -C Release 2>&1' | Tee-Object -FilePath $env:BUILD_LOG -Append | Where-Object { $_ -notmatch '^\s*Start\s+\d+:' -and $_ -notmatch '^\s*\d+/\d+ Test\s+#\d+:.*\sPassed\s' }; $code=$LASTEXITCODE; exit $code"
 if errorlevel 1 goto :fail
 goto :after_tests
 
@@ -160,20 +158,8 @@ echo [5/6] Tests skipped.
 REM --- Step 6: package the 3 DLLs -------------------------------------------
 echo.
 echo [6/6] Packaging AetherDLL binaries...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$src='out/build/x64-Release/out/Release';" ^
-  "if(!(Test-Path $src)){throw \"DLL output folder not found: $src\"};" ^
-  "$required=@('AetherCore.dll','AetherPayload.dll','xinput1_4.dll');" ^
-  "$staging='build/portable/AetherDLL';" ^
-  "if(Test-Path $staging){Remove-Item -Recurse -Force $staging};" ^
-  "New-Item -ItemType Directory -Force -Path $staging | Out-Null;" ^
-  "foreach($n in $required){$b=Join-Path $src $n; if(!(Test-Path -LiteralPath $b -PathType Leaf)){throw \"Missing required file: $b\"}; Copy-Item -LiteralPath $b -Destination (Join-Path $staging $n)};" ^
-  "$ver=(Select-String -LiteralPath 'CMakeLists.txt' -Pattern 'project\(AetherDLL LANGUAGES C CXX RC VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value;" ^
-  "$zip=\"build/portable/AetherDLL-$ver.zip\";" ^
-  "if(Test-Path $zip){Remove-Item $zip -Force};" ^
-  "Compress-Archive -Path \"$staging/*\" -DestinationPath $zip -Force;" ^
-  "Write-Output \"Packaged $zip (version $ver)\" | Tee-Object -FilePath '%BUILD_LOG%' -Append" ^
-  "2>&1"
+set "RUN_PS=$src='out/build/x64-Release/out/Release'; if(!(Test-Path -LiteralPath $src)){throw ('DLL output folder not found: ' + $src)}; $required=@('AetherCore.dll','AetherPayload.dll','xinput1_4.dll'); $staging='build/portable/AetherDLL'; if(Test-Path -LiteralPath $staging){Remove-Item -LiteralPath $staging -Recurse -Force}; New-Item -ItemType Directory -Force -Path $staging | Out-Null; foreach($n in $required){$b=Join-Path $src $n; if(!(Test-Path -LiteralPath $b -PathType Leaf)){throw ('Missing required file: ' + $b)}; Copy-Item -LiteralPath $b -Destination (Join-Path $staging $n)}; $ver=(Select-String -LiteralPath 'CMakeLists.txt' -Pattern 'project\(AetherDLL LANGUAGES C CXX RC VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value; $zip=('build/portable/AetherDLL-' + $ver + '.zip'); if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}; Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -Force; Write-Output ('Packaged ' + $zip + ' (version ' + $ver + ')'); $global:LASTEXITCODE=0"
+call :run_logged
 if errorlevel 1 goto :fail
 
 echo.
@@ -189,3 +175,9 @@ echo [FAIL] AetherDLL build failed. See %BUILD_LOG%.
 echo.
 pause
 exit /b 1
+
+:run_logged
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
+  "& ([scriptblock]::Create($env:RUN_PS)) 2>&1 | Tee-Object -FilePath $env:BUILD_LOG -Append; $code=$LASTEXITCODE; exit $code"
+exit /b %ERRORLEVEL%

@@ -1,0 +1,9 @@
+[advisories]
+# AetherDesk is Windows-only. These advisories concern crates of the Linux
+# GTK/webkit stack that tauri declares for non-Windows targets: they are
+# never compiled into the Windows exe (they stay in Cargo.lock only because
+# cargo resolves tauri's full dependency graph).
+ignore = [
+    "RUSTSEC-2024-0429", # glib (unsound, Linux only)
+    "RUSTSEC-2024-0370", # proc-macro-error (unmaintained, glib/gtk macro, Linux only)
+]
