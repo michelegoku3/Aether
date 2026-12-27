@@ -16,7 +16,13 @@ import {
   cloudSyncAll,
 } from '../../util/cloudApi';
 import { isCancelledError, toErrorMessage } from '../../util/errors';
-import type { CloudOperationState, CloudSavesAction, StatusNotifier } from './cloudSavesState';
+import type {
+  CloudOpKind,
+  CloudOperationState,
+  CloudSavesAction,
+  PendingSteamCloseAction,
+  StatusNotifier,
+} from './cloudSavesState';
 
 interface UseCloudOperationRunnerArgs {
   dispatch: Dispatch<CloudSavesAction>;
@@ -24,6 +30,16 @@ interface UseCloudOperationRunnerArgs {
   notify: StatusNotifier;
   refresh: () => Promise<void>;
   markAppSyncedInRemoteCache: (appId: number, syncedAt: number | null) => void;
+}
+
+interface RunCloudOpOptions<T> {
+  op: CloudOpKind;
+  appId: number | null;
+  fallbackValue: T;
+  startAction?: CloudSavesAction;
+  handleCancel?: boolean;
+  onSteamRunning?: () => PendingSteamCloseAction;
+  run: (markSettledInModal: () => void) => Promise<T>;
 }
 
 export function useCloudOperationRunner({
@@ -35,32 +51,40 @@ export function useCloudOperationRunner({
 }: UseCloudOperationRunnerArgs) {
   const opFlight = useSingleFlight();
 
-  const backupGame = useCallback(
-    async (appId: number, scopeOverride?: CloudSyncScopeOverride | null): Promise<SyncRunResult | null> => {
+  const runCloudOp = useCallback(
+    async <T>({
+      op,
+      appId,
+      fallbackValue,
+      startAction,
+      handleCancel = false,
+      onSteamRunning,
+      run,
+    }: RunCloudOpOptions<T>): Promise<T> => {
       const outcome = await opFlight.run(async () => {
-        dispatch({ type: 'OP_START', op: 'backup', appId });
+        dispatch(startAction ?? { type: 'OP_START', op, appId });
         let settledInModal = false;
+        const markSettledInModal = () => {
+          settledInModal = true;
+        };
         try {
-          const result = await cloudBackupGame(appId, scopeOverride ?? null);
-          if (result.phase === 'conflict' && result.conflict) {
-            settledInModal = true;
-            dispatch({ type: 'OP_CONFLICT', conflict: result.conflict });
-            notify('Cloud save conflict detected. Choose which version to keep.', 'info');
-          } else {
-            if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
-              markAppSyncedInRemoteCache(appId, result.syncedAt);
-            }
-            notify(result.message || 'Cloud backup completed.', 'success');
-          }
-          await refresh();
-          return result;
+          return await run(markSettledInModal);
         } catch (err) {
-          if (isCancelledError(err)) {
+          if (handleCancel && isCancelledError(err)) {
             notify('Cloud sync cancelled.', 'info');
-            return null;
+            return fallbackValue;
           }
-          notify(toErrorMessage(err), 'error');
-          return null;
+          const msg = toErrorMessage(err);
+          if (onSteamRunning && msg.startsWith('STEAM_RUNNING:')) {
+            settledInModal = true;
+            dispatch({
+              type: 'OP_REQUIRE_STEAM_CLOSE',
+              pending: onSteamRunning(),
+            });
+            return fallbackValue;
+          }
+          notify(msg, 'error');
+          return fallbackValue;
         } finally {
           if (!settledInModal) {
             dispatch({ type: 'OP_FINISH' });
@@ -68,16 +92,56 @@ export function useCloudOperationRunner({
         }
       });
       if (!outcome.ran) {
-        logSm('info', 'cloud_saves', `event=rejected_busy op=backup app_id=${appId}`, 'ui-cloud');
-        return null;
+        const suffix = appId !== null ? ` app_id=${appId}` : '';
+        logSm('info', 'cloud_saves', `event=rejected_busy op=${op}${suffix}`, 'ui-cloud');
+        return fallbackValue;
       }
       return outcome.value;
     },
-    [dispatch, markAppSyncedInRemoteCache, notify, opFlight, refresh]
+    [dispatch, notify, opFlight]
+  );
+
+  const finishSyncResult = useCallback(
+    async (
+      appId: number,
+      result: SyncRunResult,
+      fallbackMessage: string,
+      allowConflict: boolean,
+      markSettledInModal: () => void
+    ): Promise<SyncRunResult> => {
+      if (allowConflict && result.phase === 'conflict' && result.conflict) {
+        markSettledInModal();
+        dispatch({ type: 'OP_CONFLICT', conflict: result.conflict });
+        notify('Cloud save conflict detected. Choose which version to keep.', 'info');
+      } else {
+        if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
+          markAppSyncedInRemoteCache(appId, result.syncedAt);
+        }
+        notify(result.message || fallbackMessage, 'success');
+      }
+      await refresh();
+      return result;
+    },
+    [dispatch, markAppSyncedInRemoteCache, notify, refresh]
+  );
+
+  const backupGame = useCallback(
+    (appId: number, scopeOverride?: CloudSyncScopeOverride | null): Promise<SyncRunResult | null> =>
+      runCloudOp<SyncRunResult | null>({
+        op: 'backup',
+        appId,
+        fallbackValue: null,
+        handleCancel: true,
+        run: async (markSettledInModal) => {
+          const result = await cloudBackupGame(appId, scopeOverride ?? null);
+          return finishSyncResult(appId, result, 'Cloud backup completed.', true, markSettledInModal);
+        },
+      }),
+    [finishSyncResult, runCloudOp]
   );
 
   const executeRestore = useCallback(
-    async (
+    (
       appId: number,
       options: {
         allowSteamKill: boolean;
@@ -85,61 +149,33 @@ export function useCloudOperationRunner({
         scopeOverride: CloudSyncScopeOverride | null;
         fromConflict: boolean;
       }
-    ): Promise<SyncRunResult | null> => {
-      const outcome = await opFlight.run(async () => {
-        if (options.fromConflict && options.conflictResolution) {
-          dispatch({ type: 'RESOLVE_CONFLICT_START', resolution: options.conflictResolution });
-        } else {
-          dispatch({ type: 'OP_START', op: 'restore', appId });
-        }
-        let transitionedToSteamClose = false;
-        try {
+    ): Promise<SyncRunResult | null> =>
+      runCloudOp<SyncRunResult | null>({
+        op: 'restore',
+        appId,
+        fallbackValue: null,
+        startAction:
+          options.fromConflict && options.conflictResolution
+            ? { type: 'RESOLVE_CONFLICT_START', resolution: options.conflictResolution }
+            : undefined,
+        handleCancel: true,
+        onSteamRunning: () => ({
+          kind: 'restore',
+          appId,
+          conflictResolution: options.conflictResolution,
+          scopeOverride: options.scopeOverride,
+        }),
+        run: async (markSettledInModal) => {
           const result = await cloudRestoreGame({
             appId,
             allowSteamKill: options.allowSteamKill,
             conflictResolution: options.conflictResolution,
             scopeOverride: options.scopeOverride,
           });
-          if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
-            markAppSyncedInRemoteCache(appId, result.syncedAt);
-          }
-          notify(result.message || 'Cloud restore completed.', 'success');
-          await refresh();
-          return result;
-        } catch (err) {
-          if (isCancelledError(err)) {
-            notify('Cloud sync cancelled.', 'info');
-            return null;
-          }
-          const msg = toErrorMessage(err);
-          if (msg.startsWith('STEAM_RUNNING:')) {
-            transitionedToSteamClose = true;
-            dispatch({
-              type: 'OP_REQUIRE_STEAM_CLOSE',
-              pending: {
-                kind: 'restore',
-                appId,
-                conflictResolution: options.conflictResolution,
-                scopeOverride: options.scopeOverride,
-              },
-            });
-            return null;
-          }
-          notify(msg, 'error');
-          return null;
-        } finally {
-          if (!transitionedToSteamClose) {
-            dispatch({ type: 'OP_FINISH' });
-          }
-        }
-      });
-      if (!outcome.ran) {
-        logSm('info', 'cloud_saves', `event=rejected_busy op=restore app_id=${appId}`, 'ui-cloud');
-        return null;
-      }
-      return outcome.value;
-    },
-    [dispatch, markAppSyncedInRemoteCache, notify, opFlight, refresh]
+          return finishSyncResult(appId, result, 'Cloud restore completed.', false, markSettledInModal);
+        },
+      }),
+    [finishSyncResult, runCloudOp]
   );
 
   const restoreGame = useCallback(
@@ -161,7 +197,7 @@ export function useCloudOperationRunner({
   );
 
   const smartSyncGame = useCallback(
-    async (
+    (
       appId: number,
       options?: {
         allowSteamKill?: boolean;
@@ -170,56 +206,23 @@ export function useCloudOperationRunner({
     ): Promise<SyncRunResult | null> => {
       const allowSteamKill = options?.allowSteamKill ?? false;
       const scopeOverride = options?.scopeOverride ?? null;
-      const outcome = await opFlight.run(async () => {
-        dispatch({ type: 'OP_START', op: 'smartSync', appId });
-        let settledInModal = false;
-        try {
+      return runCloudOp<SyncRunResult | null>({
+        op: 'smartSync',
+        appId,
+        fallbackValue: null,
+        handleCancel: true,
+        onSteamRunning: () => ({ kind: 'smartSync', appId, scopeOverride }),
+        run: async (markSettledInModal) => {
           const result = await cloudSmartSyncGame({
             appId,
             allowSteamKill,
             scopeOverride,
           });
-          if (result.phase === 'conflict' && result.conflict) {
-            settledInModal = true;
-            dispatch({ type: 'OP_CONFLICT', conflict: result.conflict });
-            notify('Cloud save conflict detected. Choose which version to keep.', 'info');
-          } else {
-            if (result.phase === 'synced' && (result.savesSynced || result.artifactsSynced)) {
-              markAppSyncedInRemoteCache(appId, result.syncedAt);
-            }
-            notify(result.message || 'Cloud sync completed.', 'success');
-          }
-          await refresh();
-          return result;
-        } catch (err) {
-          if (isCancelledError(err)) {
-            notify('Cloud sync cancelled.', 'info');
-            return null;
-          }
-          const msg = toErrorMessage(err);
-          if (msg.startsWith('STEAM_RUNNING:')) {
-            settledInModal = true;
-            dispatch({
-              type: 'OP_REQUIRE_STEAM_CLOSE',
-              pending: { kind: 'smartSync', appId, scopeOverride },
-            });
-            return null;
-          }
-          notify(msg, 'error');
-          return null;
-        } finally {
-          if (!settledInModal) {
-            dispatch({ type: 'OP_FINISH' });
-          }
-        }
+          return finishSyncResult(appId, result, 'Cloud sync completed.', true, markSettledInModal);
+        },
       });
-      if (!outcome.ran) {
-        logSm('info', 'cloud_saves', `event=rejected_busy op=smartSync app_id=${appId}`, 'ui-cloud');
-        return null;
-      }
-      return outcome.value;
     },
-    [dispatch, markAppSyncedInRemoteCache, notify, opFlight, refresh]
+    [finishSyncResult, runCloudOp]
   );
 
   const resolveConflict = useCallback(
@@ -255,40 +258,20 @@ export function useCloudOperationRunner({
   );
 
   const restoreSafetyBackup = useCallback(
-    async (appId: number, snapshotId: string, allowSteamKill = false): Promise<boolean> => {
-      const outcome = await opFlight.run(async () => {
-        dispatch({ type: 'OP_START', op: 'safetyRestore', appId });
-        let transitionedToSteamClose = false;
-        try {
+    (appId: number, snapshotId: string, allowSteamKill = false): Promise<boolean> =>
+      runCloudOp<boolean>({
+        op: 'safetyRestore',
+        appId,
+        fallbackValue: false,
+        onSteamRunning: () => ({ kind: 'safety', appId, snapshotId }),
+        run: async () => {
           await cloudRestoreSafetyBackup({ appId, snapshotId, allowSteamKill });
           notify(`Restored safety snapshot ${snapshotId}.`, 'success');
           await refresh();
           return true;
-        } catch (err) {
-          const msg = toErrorMessage(err);
-          if (msg.startsWith('STEAM_RUNNING:')) {
-            transitionedToSteamClose = true;
-            dispatch({
-              type: 'OP_REQUIRE_STEAM_CLOSE',
-              pending: { kind: 'safety', appId, snapshotId },
-            });
-            return false;
-          }
-          notify(msg, 'error');
-          return false;
-        } finally {
-          if (!transitionedToSteamClose) {
-            dispatch({ type: 'OP_FINISH' });
-          }
-        }
-      });
-      if (!outcome.ran) {
-        logSm('info', 'cloud_saves', `event=rejected_busy op=safetyRestore app_id=${appId}`, 'ui-cloud');
-        return false;
-      }
-      return outcome.value;
-    },
-    [dispatch, notify, opFlight, refresh]
+        },
+      }),
+    [notify, refresh, runCloudOp]
   );
 
   const confirmSteamClose = useCallback(async () => {
@@ -342,27 +325,21 @@ export function useCloudOperationRunner({
     [dispatch, operationRef, restoreGame, smartSyncGame]
   );
 
-  const syncAll = useCallback(async (): Promise<SyncRunResult[]> => {
-    const outcome = await opFlight.run(async () => {
-      dispatch({ type: 'OP_START', op: 'syncAll', appId: null });
-      try {
-        const results = await cloudSyncAll();
-        await refresh();
-        notify(`Synced ${results.length} game(s).`, 'success');
-        return results;
-      } catch (err) {
-        notify(toErrorMessage(err), 'error');
-        return [];
-      } finally {
-        dispatch({ type: 'OP_FINISH' });
-      }
-    });
-    if (!outcome.ran) {
-      logSm('info', 'cloud_saves', 'event=rejected_busy op=syncAll', 'ui-cloud');
-      return [];
-    }
-    return outcome.value;
-  }, [dispatch, notify, opFlight, refresh]);
+  const syncAll = useCallback(
+    (): Promise<SyncRunResult[]> =>
+      runCloudOp<SyncRunResult[]>({
+        op: 'syncAll',
+        appId: null,
+        fallbackValue: [],
+        run: async () => {
+          const results = await cloudSyncAll();
+          await refresh();
+          notify(`Synced ${results.length} game(s).`, 'success');
+          return results;
+        },
+      }),
+    [notify, refresh, runCloudOp]
+  );
 
   return {
     backupGame,

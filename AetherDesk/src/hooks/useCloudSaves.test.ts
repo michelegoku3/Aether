@@ -335,4 +335,143 @@ describe('useCloudSaves', () => {
     expect(result.current?.busy).toBe(false);
     expect(result.current?.remoteStatusByApp[620]?.status).toBe('upToDate');
   });
+
+  it('opens conflict modal when smartSyncGame returns a conflict', async () => {
+    const conflictInfo = {
+      appId: 620,
+      localSha256: '1111',
+      localUpdatedAt: 100,
+      localMachineId: 'pc-1',
+      remoteSha256: '2222',
+      remoteUpdatedAt: 200,
+      remoteMachineId: 'pc-2',
+    };
+    vi.spyOn(cloudApi, 'cloudSmartSyncGame').mockResolvedValueOnce({
+      appId: 620,
+      phase: 'conflict',
+      direction: 'backup',
+      conflict: conflictInfo,
+      syncedAt: null,
+      message: 'Conflict detected.',
+    });
+
+    const onStatus = vi.fn();
+    const statusWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(CloudSavesProvider, { onStatus } as unknown as Parameters<typeof CloudSavesProvider>[0], children);
+    const { result } = renderHook(() => useCloudSaves(), { wrapper: statusWrapper });
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    await act(async () => {
+      await result.current.smartSyncGame(620);
+    });
+
+    expect(result.current.conflict).toEqual(conflictInfo);
+    expect(result.current.busy).toBe(false);
+    expect(onStatus).toHaveBeenCalledWith('Cloud save conflict detected. Choose which version to keep.', 'info');
+  });
+
+  it('prompts Steam close on smartSyncGame STEAM_RUNNING and retries saves only', async () => {
+    const smartSyncSpy = vi
+      .spyOn(cloudApi, 'cloudSmartSyncGame')
+      .mockRejectedValueOnce(new Error('STEAM_RUNNING: Close Steam first'))
+      .mockResolvedValueOnce({
+        appId: 620,
+        phase: 'synced',
+        direction: 'restore',
+        savesSynced: true,
+        conflict: null,
+        syncedAt: 1_700_000_500,
+        message: 'Restored saves only.',
+      });
+
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    await act(async () => {
+      await result.current.smartSyncGame(620, {
+        scopeOverride: {
+          includeSaves: true,
+          includeAchievements: true,
+          includePlaytime: true,
+          includeLuaManifests: false,
+        },
+      });
+    });
+
+    expect(result.current.pendingSteamClose).toEqual({
+      kind: 'smartSync',
+      appId: 620,
+      scopeOverride: {
+        includeSaves: true,
+        includeAchievements: true,
+        includePlaytime: true,
+        includeLuaManifests: false,
+      },
+    });
+
+    await act(async () => {
+      await result.current.confirmRestoreSavesOnly();
+    });
+
+    expect(smartSyncSpy).toHaveBeenNthCalledWith(2, {
+      appId: 620,
+      allowSteamKill: false,
+      scopeOverride: {
+        includeSaves: true,
+        includeAchievements: false,
+        includePlaytime: false,
+        includeLuaManifests: false,
+      },
+    });
+    expect(result.current.pendingSteamClose).toBeNull();
+  });
+
+  it('prompts Steam close on restoreSafetyBackup STEAM_RUNNING and retries with allowSteamKill=true', async () => {
+    const safetySpy = vi
+      .spyOn(cloudApi, 'cloudRestoreSafetyBackup')
+      .mockRejectedValueOnce(new Error('STEAM_RUNNING: Close Steam first'))
+      .mockResolvedValueOnce(undefined);
+
+    const { result } = renderHook(() => useCloudSaves(), { wrapper });
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    await act(async () => {
+      const ok = await result.current.restoreSafetyBackup(620, 'snap-1');
+      expect(ok).toBe(false);
+    });
+
+    expect(result.current.pendingSteamClose).toEqual({
+      kind: 'safety',
+      appId: 620,
+      snapshotId: 'snap-1',
+    });
+
+    await act(async () => {
+      await result.current.confirmSteamClose();
+    });
+
+    expect(safetySpy).toHaveBeenNthCalledWith(2, {
+      appId: 620,
+      snapshotId: 'snap-1',
+      allowSteamKill: true,
+    });
+    expect(result.current.pendingSteamClose).toBeNull();
+  });
+
+  it('notifies cancellation when backupGame throws a cancelled error', async () => {
+    vi.spyOn(cloudApi, 'cloudBackupGame').mockRejectedValueOnce(new Error('CANCELLED: stopped by user'));
+    const onStatus = vi.fn();
+    const statusWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(CloudSavesProvider, { onStatus } as unknown as Parameters<typeof CloudSavesProvider>[0], children);
+    const { result } = renderHook(() => useCloudSaves(), { wrapper: statusWrapper });
+    await waitFor(() => expect(result.current.status?.setupState).toBe('ready'));
+
+    await act(async () => {
+      const res = await result.current.backupGame(620);
+      expect(res).toBeNull();
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(onStatus).toHaveBeenCalledWith('Cloud sync cancelled.', 'info');
+  });
 });

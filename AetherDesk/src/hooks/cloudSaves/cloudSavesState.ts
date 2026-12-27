@@ -22,7 +22,7 @@ export type PendingSteamCloseAction =
     }
   | { kind: 'safety'; appId: number; snapshotId: string };
 
-type CloudOpKind = 'backup' | 'restore' | 'smartSync' | 'safetyRestore' | 'syncAll';
+export type CloudOpKind = 'backup' | 'restore' | 'smartSync' | 'safetyRestore' | 'syncAll';
 
 /**
  * Mutually exclusive operation phases for cloud save workflows so impossible
