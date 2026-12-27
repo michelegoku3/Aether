@@ -27,7 +27,15 @@ if ([string]::IsNullOrWhiteSpace($info.FileVersion)) {
 }
 
 $fileParts = ($info.FileVersion -split '\.')
+if ($fileParts.Count -lt 3 -or ($fileParts[0..2] | Where-Object { $_ -notmatch '^\d+$' })) {
+    Write-Error "[AetherDLL] $name has malformed FileVersion '$($info.FileVersion)' (expected x.y.z[.w])"
+    exit 1
+}
 $expectedParts = ($ExpectedVersion -split '\.')
+if ($expectedParts.Count -lt 3 -or ($expectedParts[0..2] | Where-Object { $_ -notmatch '^\d+$' })) {
+    Write-Error "[AetherDLL] expected version '$ExpectedVersion' is malformed (expected x.y.z)"
+    exit 1
+}
 $components = [Math]::Min(3, $expectedParts.Count)
 for ($i = 0; $i -lt $components; $i++) {
     if ([int]$fileParts[$i] -ne [int]$expectedParts[$i]) {

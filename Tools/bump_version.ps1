@@ -196,10 +196,11 @@ if ($DryRun) {
     return
 }
 
-# The release step is opt-in: the default run only rewrites the files, exactly
-# as before, and -Yes answers both prompts for scripted runs.
+# The release step is opt-in: -Commit creates a local commit only, and
+# -Push/-Test opt into tagging and pushing a release. -Yes skips prompts
+# without escalating a local -Commit into a release push.
 $commitMode = 'none'
-if ($Push -or $Yes -or $Test) {
+if ($Push -or $Test) {
     $commitMode = 'release'
 } elseif ($Commit) {
     $commitMode = 'commit'
@@ -223,10 +224,12 @@ if ($commitMode -ne 'none') {
     if ($Version -eq $currentVersion) {
         throw "Version $Version is already the current version."
     }
-    if ($commitMode -eq 'release' -and -not (Test-VersionGreater -Candidate $Version -Current $currentVersion)) {
-        throw "Version $Version is not greater than the current $currentVersion."
+    if ($commitMode -eq 'release') {
+        if (-not (Test-VersionGreater -Candidate $Version -Current $currentVersion)) {
+            throw "Version $Version is not greater than the current $currentVersion."
+        }
+        Assert-ReleaseReady
     }
-    Assert-ReleaseReady
 }
 
 foreach ($change in $planned) {

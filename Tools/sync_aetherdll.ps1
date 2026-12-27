@@ -93,7 +93,12 @@ Write-Host "Repository root: $Root"
 # Sources to consider (build outputs and VCS metadata excluded)
 $sep = [regex]::Escape([string][IO.Path]::DirectorySeparatorChar)
 $files = Get-ChildItem -Path $dllDir -Recurse -File |
-    Where-Object { $_.FullName -notmatch ($sep + 'out' + $sep) -and $_.FullName -notmatch ($sep + '\.git' + $sep) }
+    Where-Object {
+        $_.FullName -notmatch ($sep + 'out' + $sep) -and
+        $_.FullName -notmatch ($sep + 'build' + $sep) -and
+        $_.FullName -notmatch ($sep + '\.vs' + $sep) -and
+        $_.FullName -notmatch ($sep + '\.git' + $sep)
+    }
 
 # Previous state: relative path -> SHA256
 $prev = @{}

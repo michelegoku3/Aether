@@ -200,8 +200,8 @@ echo [5/7] Auditing Rust dependencies (cargo audit + cargo machete)...
 cd /d "%DESK_DIR%\src-tauri"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$utf8=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$utf8; $OutputEncoding=$utf8;" ^
-  "& cmd.exe /d /s /c 'cargo audit --version >nul 2>&1 || cargo install cargo-audit --locked 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append;" ^
-  "& cmd.exe /d /s /c 'cargo machete --version >nul 2>&1 || cargo install cargo-machete --locked 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append;" ^
+  "& cmd.exe /d /s /c 'cargo audit --version >nul 2>&1 || cargo install cargo-audit --locked 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE };" ^
+  "& cmd.exe /d /s /c 'cargo machete --version >nul 2>&1 || cargo install cargo-machete --locked 2>&1' | Tee-Object -FilePath '%BUILD_LOG%' -Append; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE };" ^
   "$noFetch = if ((Test-Path '%AUDIT_DB%') -and ((Get-Date) - (Get-Item '%AUDIT_DB%').LastWriteTime).TotalDays -le 7) { '--no-fetch' } else { '' };" ^
   "& cmd.exe /d /s /c ('cargo audit --color always ' + $noFetch + ' --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2024-0370 2>&1 && cargo machete 2>&1') | Tee-Object -FilePath '%BUILD_LOG%' -Append; $code=$LASTEXITCODE; exit $code"
 set "AUDIT_EXIT=%ERRORLEVEL%"
@@ -271,9 +271,9 @@ exit /b 0
 :fail
 echo.
 echo BUILD FAILED.
+if exist "%BUILD_LOG%" echo Build log preserved at: %BUILD_LOG%
 echo.
 echo Press any key to close this window...
-if exist "%BUILD_LOG%" del /q "%BUILD_LOG%" >nul 2>&1
 endlocal
 pause >nul
 exit /b 1
