@@ -932,3 +932,56 @@ fn tiered_progress_stats_take_highest_unlocked_and_clamp_cleanly_on_relock() {
         Some(&KvValue::Int32(0))
     );
 }
+
+#[test]
+fn build_mirror_json_emits_integer_steamid64_and_round_trips() {
+    let unlocked = BTreeMap::from([(0, 1_700_000_000), (33, 0)]);
+    let stats = BTreeMap::from([(12, 42)]);
+    let raw = build_mirror_json(2124490, 99, &unlocked, &stats, 1_700_000_500);
+    assert!(raw.ends_with('\n'));
+
+    let val: serde_json::Value = serde_json::from_str(&raw).expect("valid mirror JSON");
+    assert_eq!(val["_format"], "aether-achievement-mirror-v1");
+    assert_eq!(val["appid"], 2124490);
+    assert_eq!(val["account_id"], 99);
+    assert_eq!(
+        val["steamid64"].as_u64(),
+        Some(crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE + 99)
+    );
+    assert_eq!(val["updated"], "unix:1700000500");
+    assert_eq!(val["updated_unix"], 1_700_000_500);
+    assert_eq!(val["achievements"][0]["id"], 0);
+    assert_eq!(val["achievements"][0]["unlocked_at"], "unix:1700000000");
+    assert_eq!(val["achievements"][1]["bucket"], 1);
+    assert_eq!(val["achievements"][1]["bit"], 1);
+    assert_eq!(val["achievements"][1]["unlocked_at"], "unknown");
+    assert_eq!(val["stats"][0]["sid"], 12);
+    assert_eq!(val["stats"][0]["value"], 42);
+
+    let parsed = parse_backup_json(&raw).expect("round-trips via parse_backup_json");
+    assert_eq!(parsed.unlocks, unlocked);
+    assert_eq!(parsed.stats, stats);
+}
+
+#[test]
+fn resolve_accounts_selects_most_recent_vdf_account_from_single_read() {
+    let temp = TempDir::new().unwrap();
+    let steam = temp.path().join("steam");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(steam.join("config")).unwrap();
+    let id1 = crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE + 101;
+    let id2 = crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE + 202;
+    let vdf = format!(
+        "\"users\"\n{{\n\t\"{id1}\"\n\t{{\n\t\t\"AccountName\"\t\t\"first\"\n\t\t\"PersonaName\"\t\t\"First\"\n\t\t\"MostRecent\"\t\t\"0\"\n\t}}\n\t\"{id2}\"\n\t{{\n\t\t\"AccountName\"\t\t\"second\"\n\t\t\"PersonaName\"\t\t\"Second\"\n\t\t\"MostRecent\"\t\t\"1\"\n\t}}\n}}\n"
+    );
+    std::fs::write(steam.join("config").join("loginusers.vdf"), vdf).unwrap();
+
+    // Registry user outside this Steam tree is ignored in favor of MostRecent.
+    let (selected, options) =
+        resolve_accounts(&steam, &data, 480, None, Some(999)).expect("accounts");
+    assert_eq!(selected, 202);
+    assert_eq!(options.len(), 2);
+    assert!(options
+        .iter()
+        .any(|o| o.account_id == 202 && o.is_active && o.persona_name == "Second"));
+}

@@ -3,7 +3,8 @@
 use super::store::AchievementChange;
 use crate::achievements::kv1::{parse_binary, serialize_binary, KvDict, KvDocument, KvValue};
 use crate::achievements::schema::{ParsedSchema, SchemaAchievement, StatValueKind};
-use crate::steam::loginusers::steam_id64_from_account_id;
+use crate::steam::loginusers::STEAM_ID64_INDIVIDUAL_BASE;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn compute_progress_stat_updates(
@@ -234,6 +235,34 @@ pub fn patch_user_stats_kv1(
     Ok(serialize_binary(&doc))
 }
 
+#[derive(Serialize)]
+struct MirrorAchievementEntry {
+    id: u32,
+    unlock_time: u32,
+    unlocked_at: String,
+    bucket: u32,
+    bit: u32,
+}
+
+#[derive(Serialize)]
+struct MirrorStatEntry {
+    sid: u32,
+    value: u32,
+}
+
+#[derive(Serialize)]
+struct MirrorSnapshot {
+    _format: &'static str,
+    _note: &'static str,
+    appid: u32,
+    account_id: u32,
+    steamid64: u64,
+    updated: String,
+    updated_unix: u32,
+    achievements: Vec<MirrorAchievementEntry>,
+    stats: Vec<MirrorStatEntry>,
+}
+
 pub(super) fn build_mirror_json(
     app_id: u32,
     account_id: u32,
@@ -241,40 +270,35 @@ pub(super) fn build_mirror_json(
     preserved_stats: &BTreeMap<u32, u32>,
     now_unix: u32,
 ) -> String {
-    let steam64 = steam_id64_from_account_id(account_id);
-    let mut out = String::new();
-    out.push_str("{\n");
-    out.push_str("  \"_format\": \"aether-achievement-mirror-v1\",\n");
-    out.push_str("  \"_note\": \"snapshot synced by AetherDesk; rebuild the .bin with Tools/achievement_decoder.py rebuild\",\n");
-    out.push_str(&format!("  \"appid\": {app_id},\n"));
-    out.push_str(&format!("  \"account_id\": {account_id},\n"));
-    out.push_str(&format!("  \"steamid64\": {steam64},\n"));
-    out.push_str(&format!("  \"updated\": \"unix:{now_unix}\",\n"));
-    out.push_str(&format!("  \"updated_unix\": {now_unix},\n"));
-    out.push_str("  \"achievements\": [\n");
-    let total = unlocked.len();
-    for (idx, (&id, &unlock_time)) in unlocked.iter().enumerate() {
-        let bucket = id / 32;
-        let bit = id % 32;
-        let comma = if idx + 1 < total { "," } else { "" };
-        out.push_str(&format!(
-            "    {{\"id\": {id}, \"unlock_time\": {unlock_time}, \"unlocked_at\": \"{}\", \"bucket\": {bucket}, \"bit\": {bit}}}{comma}\n",
-            if unlock_time != 0 {
-                format!("unix:{unlock_time}")
-            } else {
-                "unknown".to_string()
-            }
-        ));
-    }
-    out.push_str("  ],\n");
-    out.push_str("  \"stats\": [\n");
-    let st_total = preserved_stats.len();
-    for (idx, (&sid, &val)) in preserved_stats.iter().enumerate() {
-        let comma = if idx + 1 < st_total { "," } else { "" };
-        out.push_str(&format!(
-            "    {{\"sid\": {sid}, \"value\": {val}}}{comma}\n"
-        ));
-    }
-    out.push_str("  ]\n}\n");
+    let snapshot = MirrorSnapshot {
+        _format: "aether-achievement-mirror-v1",
+        _note: "snapshot synced by AetherDesk; rebuild the .bin with Tools/achievement_decoder.py rebuild",
+        appid: app_id,
+        account_id,
+        steamid64: STEAM_ID64_INDIVIDUAL_BASE + u64::from(account_id),
+        updated: format!("unix:{now_unix}"),
+        updated_unix: now_unix,
+        achievements: unlocked
+            .iter()
+            .map(|(&id, &unlock_time)| MirrorAchievementEntry {
+                id,
+                unlock_time,
+                unlocked_at: if unlock_time != 0 {
+                    format!("unix:{unlock_time}")
+                } else {
+                    "unknown".to_string()
+                },
+                bucket: id / 32,
+                bit: id % 32,
+            })
+            .collect(),
+        stats: preserved_stats
+            .iter()
+            .map(|(&sid, &value)| MirrorStatEntry { sid, value })
+            .collect(),
+    };
+    let mut out =
+        serde_json::to_string_pretty(&snapshot).expect("mirror snapshot serializes to JSON");
+    out.push('\n');
     out
 }

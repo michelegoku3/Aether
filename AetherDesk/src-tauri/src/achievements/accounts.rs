@@ -2,7 +2,7 @@
 
 use crate::achievements::state::backup_dir_for_app;
 use crate::steam::loginusers::{
-    account_id_from_steam_id64, detect_active_steam_id, read_accounts,
+    account_id_from_steam_id64, detect_active_steam_id, parse_accounts,
     select_active_steam_id_from_vdf, steam_id64_from_account_id,
 };
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,11 @@ pub(super) fn resolve_accounts(
     requested_account_id: Option<u32>,
     registry_active_account_id: Option<u32>,
 ) -> Result<(u32, Vec<AchievementAccountOption>), String> {
-    let login_accounts = read_accounts(steam_root);
+    let loginusers_text = fs::read_to_string(steam_root.join("config").join("loginusers.vdf")).ok();
+    let login_accounts = loginusers_text
+        .as_deref()
+        .map(parse_accounts)
+        .unwrap_or_default();
     let mut cached_ids = BTreeSet::new();
     scan_cached_accounts_in_dir(
         &steam_root.join("appcache").join("stats"),
@@ -109,15 +113,14 @@ pub(super) fn resolve_accounts(
 
     // Active preference: if the VDF defines accounts, pick MostRecent/active within the Steam tree first;
     // only use registry active user when it belongs to this Steam tree or loginusers.vdf is absent.
-    let vdf_active = crate::steam::loginusers::read_accounts(steam_root);
-    let vdf_most_recent = fs::read_to_string(steam_root.join("config").join("loginusers.vdf"))
-        .ok()
-        .and_then(|txt| select_active_steam_id_from_vdf(&txt))
+    let vdf_most_recent = loginusers_text
+        .as_deref()
+        .and_then(select_active_steam_id_from_vdf)
         .and_then(|s| s.parse::<u64>().ok())
         .and_then(account_id_from_steam_id64);
 
     let active_id = if let Some(reg_id) = registry_active_account_id {
-        if vdf_active.is_empty() || seen.contains(&reg_id) {
+        if login_accounts.is_empty() || seen.contains(&reg_id) {
             Some(reg_id)
         } else {
             vdf_most_recent.or_else(|| options.first().map(|o| o.account_id))
