@@ -15,7 +15,9 @@ mod manifest;
 
 pub(crate) use bootstrapper::require_stable_channel;
 
+use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -127,19 +129,14 @@ impl DowngradeGuard {
     }
 }
 
-/// Runs the end-to-end native Steam client update/downgrade to the approved
-/// Stable build published in `MigoReleases/state/steam_update.json`.
-pub async fn run_steam_downgrade<F>(
-    steam_path: &str,
-    allow_steam_kill: bool,
-    on_progress: F,
-) -> Result<String, String>
-where
-    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
-{
-    let _guard = DowngradeGuard::try_acquire()?;
-    let progress = Arc::new(on_progress);
+struct SyncTarget {
+    steam_dir: PathBuf,
+    target_build: u64,
+    manifest_url: String,
+    direction: SteamSyncDirection,
+}
 
+async fn resolve_sync_target(steam_path: &str) -> Result<SyncTarget, String> {
     let steam_dir = resolve_steam_path(steam_path).map_err(|e| e.message(steam_path))?;
     let initial_channel = detect_local_steam_channel(&steam_dir);
     let initial_build = detect_local_steam_build(&steam_dir);
@@ -192,16 +189,14 @@ where
 
     crate::desk_log_info!(
         log_cat,
-        "Starting pinned Steam client {} (dir='{}', channel={:?}, local_build={:?}, target_build={}, allow_steam_kill={}, elevated={})",
+        "Starting pinned Steam client {} (dir='{}', channel={:?}, local_build={:?}, target_build={}, elevated={})",
         noun,
         steam_dir.display(),
         initial_channel,
         initial_build,
         target_build,
-        allow_steam_kill,
         crate::core::elevation::is_elevated()
     );
-
     crate::desk_log_info!(
         log_cat,
         "Resolved {} target: build {} from {}",
@@ -210,6 +205,25 @@ where
         manifest_url
     );
 
+    Ok(SyncTarget {
+        steam_dir,
+        target_build,
+        manifest_url,
+        direction,
+    })
+}
+
+async fn fetch_and_stage_packages<F>(
+    work_dir: &Path,
+    manifest_url: &str,
+    target_build: u64,
+    progress: Arc<F>,
+    noun: &'static str,
+    log_cat: &'static str,
+) -> Result<(PathBuf, HashMap<String, PathBuf>, usize), String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
     progress(SteamDowngradeProgress {
         phase: SteamDowngradePhase::FetchingManifest,
         completed_packages: 0,
@@ -217,8 +231,7 @@ where
         target_build,
     });
 
-    let work_dir = std::env::temp_dir().join(format!("aether-steam-downgrade-{target_build}"));
-    fs::create_dir_all(&work_dir).map_err(|e| {
+    fs::create_dir_all(work_dir).map_err(|e| {
         format!(
             "Failed to create temporary {noun} folder '{}': {e}",
             work_dir.display()
@@ -228,7 +241,7 @@ where
     let manifest_client =
         crate::updater::http::update_client_with(MANIFEST_TIMEOUT, MANIFEST_TIMEOUT);
     let manifest_response = manifest_client
-        .get(&manifest_url)
+        .get(manifest_url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch pinned Steam manifest: {e}"))?;
@@ -256,20 +269,36 @@ where
     );
 
     let total_packages = parsed.packages.len();
-    let verified_files = download_and_verify_packages(
-        &work_dir,
-        parsed.packages,
-        target_build,
-        Arc::clone(&progress),
-        log_cat,
-    )
-    .await?;
+    let verified_files =
+        download_and_verify_packages(work_dir, parsed.packages, target_build, progress, log_cat)
+            .await?;
 
     crate::desk_log_info!(
         log_cat,
         "All {} packages verified via SHA-256. Proceeding to close Steam.",
         verified_files.len()
     );
+
+    Ok((manifest_path, verified_files, total_packages))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_and_run_bootstrapper<F>(
+    steam_dir: &Path,
+    work_dir: &Path,
+    manifest_path: PathBuf,
+    verified_files: HashMap<String, PathBuf>,
+    allow_steam_kill: bool,
+    direction: SteamSyncDirection,
+    target_build: u64,
+    total_packages: usize,
+    progress: &F,
+) -> Result<(backup::DowngradeBackup, u64), String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
+    let log_cat = direction.log_category();
+    let noun = direction.noun();
 
     progress(SteamDowngradeProgress {
         phase: SteamDowngradePhase::ClosingSteam,
@@ -278,7 +307,7 @@ where
         target_build,
     });
 
-    let close_dir = steam_dir.clone();
+    let close_dir = steam_dir.to_path_buf();
     let close_reason = format!("a Steam client {noun}");
     tokio::task::spawn_blocking(move || {
         crate::core::steam_process::ensure_steam_closed_with_message(
@@ -292,11 +321,11 @@ where
     .map_err(|e| format!("Steam shutdown task failed: {e}"))??;
     crate::core::steam_monitor::mark(false);
 
-    let pre_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
+    let pre_cleanup = cleanup_stale_steam_old_backups(steam_dir);
     log_old_backup_cleanup("Pre-sync cleanup", &pre_cleanup, log_cat);
 
     let stamp = utc_backup_stamp();
-    let backup = backup_steam_config(&steam_dir, &work_dir, &stamp)?;
+    let backup = backup_steam_config(steam_dir, work_dir, &stamp)?;
     crate::desk_log_info!(
         log_cat,
         "Backed up Steam config to '{}' (had_steam_cfg={}, had_beta_marker={})",
@@ -329,14 +358,14 @@ where
         target_build,
     });
 
-    let bootstrap_log_offset = snapshot_bootstrap_log_offset(&steam_dir);
+    let bootstrap_log_offset = snapshot_bootstrap_log_offset(steam_dir);
     crate::desk_log_info!(
         log_cat,
         "Captured bootstrap_log.txt baseline offset={} bytes before launching bootstrapper",
         bootstrap_log_offset
     );
 
-    let run_dir = steam_dir.clone();
+    let run_dir = steam_dir.to_path_buf();
     let bootstrapper_result =
         tokio::task::spawn_blocking(move || run_bootstrapper_blocking(&run_dir, port, direction))
             .await
@@ -347,7 +376,7 @@ where
 
     if let Err(err) = bootstrapper_result {
         crate::desk_log_error!(log_cat, "Bootstrapper failed: {}", err);
-        restore_cfg_if_intact(&steam_dir, &backup, "Bootstrapper error", log_cat);
+        restore_cfg_if_intact(steam_dir, &backup, "Bootstrapper error", log_cat);
         return Err(err);
     }
 
@@ -360,7 +389,7 @@ where
 
     // Wait for any relaunched bootstrapper/helper process to exit cleanly
     // before reading logs, checking files, or modifying `steam.cfg`.
-    let settle_dir = steam_dir.clone();
+    let settle_dir = steam_dir.to_path_buf();
     let settle_result = tokio::task::spawn_blocking(move || {
         crate::core::steam_process::settle_steam_after_bootstrapper(&settle_dir)
     })
@@ -370,7 +399,7 @@ where
     if let Err(err) = settle_result {
         crate::desk_log_error!(log_cat, "Post-bootstrapper settle failed: {}", err);
         restore_cfg_if_intact(
-            &steam_dir,
+            steam_dir,
             &backup,
             "Post-bootstrapper settle error",
             log_cat,
@@ -378,8 +407,28 @@ where
         return Err(err);
     }
 
+    Ok((backup, bootstrap_log_offset))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn verify_and_finalize_sync<F>(
+    steam_dir: &Path,
+    work_dir: &Path,
+    backup: &backup::DowngradeBackup,
+    bootstrap_log_offset: u64,
+    direction: SteamSyncDirection,
+    target_build: u64,
+    total_packages: usize,
+    progress: &F,
+) -> Result<String, String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
+    let log_cat = direction.log_category();
+    let noun = direction.noun();
+
     let bootstrap_delta = read_bootstrap_log_delta(
-        &steam_dir,
+        steam_dir,
         bootstrap_log_offset,
         BOOTSTRAP_LOG_MAX_DELTA_BYTES,
     );
@@ -399,10 +448,10 @@ where
         crate::desk_log_warn!(log_cat, "bootstrap_log cleanup warning: {}", warning);
     }
 
-    let post_cleanup = cleanup_stale_steam_old_backups(&steam_dir);
+    let post_cleanup = cleanup_stale_steam_old_backups(steam_dir);
     log_old_backup_cleanup("Post-sync cleanup", &post_cleanup, log_cat);
 
-    let integrity = verify_installed_steam_files(&steam_dir);
+    let integrity = verify_installed_steam_files(steam_dir);
     crate::desk_log_info!(
         log_cat,
         "Post-sync core file check: checked={}, ok={}, missing_or_empty={:?}",
@@ -411,7 +460,7 @@ where
         integrity.missing_or_empty
     );
 
-    let resulting_build = detect_local_steam_build(&steam_dir);
+    let resulting_build = detect_local_steam_build(steam_dir);
     crate::desk_log_info!(
         log_cat,
         "Post-{noun} build check: expected={}, detected={:?}",
@@ -439,7 +488,7 @@ where
                 "Post-sync decision: AbortRestoreSteamCfg ({})",
                 reason
             );
-            if let Err(err) = restore_steam_cfg_if_present(&steam_dir, &backup) {
+            if let Err(err) = restore_steam_cfg_if_present(steam_dir, backup) {
                 crate::desk_log_warn!(log_cat, "Failed to restore previous steam.cfg: {}", err);
             } else if backup.had_steam_cfg {
                 crate::desk_log_info!(log_cat, "Restored previous steam.cfg");
@@ -452,7 +501,7 @@ where
                 "Post-sync decision: AbortLeaveUnlocked ({})",
                 reason
             );
-            match SteamUpdateGuard::new(&steam_dir).unblock_updates() {
+            match SteamUpdateGuard::new(steam_dir).unblock_updates() {
                 Ok(()) => crate::desk_log_warn!(
                     log_cat,
                     "Intentionally left steam.cfg unlocked (not restored) so Steam can self-repair on next launch"
@@ -467,13 +516,13 @@ where
         }
     }
 
-    SteamUpdateGuard::new(&steam_dir).block_updates()?;
+    SteamUpdateGuard::new(steam_dir).block_updates()?;
     crate::desk_log_info!(
         log_cat,
         "Froze Steam updates via steam.cfg (BootStrapperInhibitAll=Enable + BootStrapperForceSelfUpdate=Disable)"
     );
 
-    if let Err(err) = fs::remove_dir_all(&work_dir) {
+    if let Err(err) = fs::remove_dir_all(work_dir) {
         crate::desk_log_warn!(
             log_cat,
             "Could not clean up temporary {noun} cache '{}': {}",
@@ -490,7 +539,7 @@ where
     });
 
     let action = direction.past_tense();
-    let spawn_dir = steam_dir.clone();
+    let spawn_dir = steam_dir.to_path_buf();
     let spawned =
         tokio::task::spawn_blocking(move || crate::core::steam_process::spawn_steam(&spawn_dir))
             .await
@@ -505,6 +554,60 @@ where
     );
 
     Ok(format!("Steam {action} to build {target_build}"))
+}
+
+/// Runs the end-to-end native Steam client update/downgrade to the approved
+/// Stable build published in `MigoReleases/state/steam_update.json`.
+pub async fn run_steam_downgrade<F>(
+    steam_path: &str,
+    allow_steam_kill: bool,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(SteamDowngradeProgress) + Send + Sync + 'static,
+{
+    let _guard = DowngradeGuard::try_acquire()?;
+    let progress = Arc::new(on_progress);
+    let target = resolve_sync_target(steam_path).await?;
+    let log_cat = target.direction.log_category();
+    let noun = target.direction.noun();
+    let work_dir =
+        std::env::temp_dir().join(format!("aether-steam-downgrade-{}", target.target_build));
+
+    let (manifest_path, verified_files, total_packages) = fetch_and_stage_packages(
+        &work_dir,
+        &target.manifest_url,
+        target.target_build,
+        Arc::clone(&progress),
+        noun,
+        log_cat,
+    )
+    .await?;
+
+    let (backup, bootstrap_log_offset) = prepare_and_run_bootstrapper(
+        &target.steam_dir,
+        &work_dir,
+        manifest_path,
+        verified_files,
+        allow_steam_kill,
+        target.direction,
+        target.target_build,
+        total_packages,
+        progress.as_ref(),
+    )
+    .await?;
+
+    verify_and_finalize_sync(
+        &target.steam_dir,
+        &work_dir,
+        &backup,
+        bootstrap_log_offset,
+        target.direction,
+        target.target_build,
+        total_packages,
+        progress.as_ref(),
+    )
+    .await
 }
 
 #[cfg(test)]
