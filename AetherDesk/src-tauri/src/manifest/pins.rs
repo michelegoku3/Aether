@@ -114,9 +114,13 @@ impl LuaManifestPins {
         document::editor_rows_from_content(content)
     }
 
+    pub fn updates_are_enabled_in_content(content: &str) -> bool {
+        document::updates_are_enabled(content)
+    }
+
     pub fn updates_are_enabled(&self) -> Result<bool, String> {
         let content = self.read_lua()?;
-        Ok(document::updates_are_enabled(&content))
+        Ok(Self::updates_are_enabled_in_content(&content))
     }
 
     pub fn set_updates_enabled(&self, enabled: bool) -> Result<usize, String> {

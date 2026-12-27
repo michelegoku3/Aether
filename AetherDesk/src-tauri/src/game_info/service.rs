@@ -40,9 +40,11 @@ impl GameInfoService {
             .get(app_id)
             .unwrap_or_else(|| GameInfo::new(app_id));
 
+        let settings = load_settings(&self.app);
+
         // Local filesystem data is cheap and deterministic; merge it first so
         // network-derived metadata can use the best available name for heuristics.
-        self.merge_local_info(&mut info);
+        self.merge_local_info(&mut info, &settings);
 
         let needs_store_items =
             !GameInfoCache::is_fresh(info.store_items_updated_at_unix, GAME_INFO_TTL_SECONDS);
@@ -53,21 +55,21 @@ impl GameInfoService {
 
         let store_items_lookup = async {
             if needs_store_items {
-                self.fetch_store_items_meta(app_id).await
+                self.fetch_store_items_meta(app_id, &settings).await
             } else {
                 None
             }
         };
         let appdetails_lookup = async {
             if needs_appdetails {
-                self.fetch_appdetails_data(app_id).await
+                self.fetch_appdetails_data(app_id, &settings).await
             } else {
                 None
             }
         };
         let hubcap_lookup = async {
             if needs_hubcap {
-                self.fetch_hubcap_manifest(app_id).await
+                self.fetch_hubcap_manifest(app_id, &settings).await
             } else {
                 None
             }
@@ -102,15 +104,14 @@ impl GameInfoService {
         Ok(info)
     }
 
-    fn merge_local_info(&self, info: &mut GameInfo) {
+    fn merge_local_info(&self, info: &mut GameInfo, settings: &crate::core::settings::AppSettings) {
         // Best-effort enrichment: a missing/misconfigured Steam path simply
         // skips the local merge instead of failing the whole GameInfo call.
-        let settings = load_settings(&self.app);
         let Ok(steam_root) = crate::steam::resolve::resolve_steam_path(&settings.steam_path) else {
             return;
         };
 
-        let scanner = SteamLibraryScanner::new(steam_root);
+        let scanner = SteamLibraryScanner::new(steam_root.clone());
         let Some(game) = scanner
             .scan_installed_games()
             .into_iter()
@@ -140,17 +141,23 @@ impl GameInfoService {
             info.app_id
         ));
 
-        let lua_installed = std::path::Path::new(&settings.steam_path)
+        let lua_path = steam_root
             .join("config")
             .join("stplug-in")
-            .join(format!("{}.lua", info.app_id))
-            .is_file();
-        let rows = LuaManifestPins::new(settings.steam_path.clone(), info.app_id)
-            .rows_from_file()
-            .unwrap_or_default();
-        let updates_enabled = LuaManifestPins::new(settings.steam_path, info.app_id)
-            .updates_are_enabled()
-            .ok();
+            .join(format!("{}.lua", info.app_id));
+        let (lua_installed, manifest_pin_count, updates_enabled) =
+            match std::fs::read_to_string(&lua_path) {
+                Ok(content) => {
+                    let pin_count = if LuaManifestPins::validate_content(&content).is_ok() {
+                        LuaManifestPins::rows_from_content(&content).len()
+                    } else {
+                        0
+                    };
+                    let enabled = LuaManifestPins::updates_are_enabled_in_content(&content);
+                    (true, pin_count, Some(enabled))
+                }
+                Err(_) => (lua_path.is_file(), 0, None),
+            };
 
         info.local = Some(GameInfoLocal {
             installed: game.installed,
@@ -158,7 +165,7 @@ impl GameInfoService {
             library_path: non_empty_string(&game.library_path),
             game_path: non_empty_string(&game.game_path),
             lua_installed,
-            manifest_pin_count: rows.len(),
+            manifest_pin_count,
             updates_enabled,
         });
         let now = GameInfoCache::now_unix();
@@ -166,8 +173,11 @@ impl GameInfoService {
         info.local_updated_at_unix = Some(now);
     }
 
-    async fn fetch_store_items_meta(&self, app_id: u32) -> Option<store_items::StoreItemMeta> {
-        let settings = load_settings(&self.app);
+    async fn fetch_store_items_meta(
+        &self,
+        app_id: u32,
+        settings: &crate::core::settings::AppSettings,
+    ) -> Option<store_items::StoreItemMeta> {
         let country_code = steam_country_code_for_currency(&settings.store_currency);
         store_items::fetch_store_items_for_country(vec![app_id], country_code)
             .await
@@ -175,8 +185,11 @@ impl GameInfoService {
             .cloned()
     }
 
-    async fn fetch_hubcap_manifest(&self, app_id: u32) -> Option<bool> {
-        let settings = load_settings(&self.app);
+    async fn fetch_hubcap_manifest(
+        &self,
+        app_id: u32,
+        settings: &crate::core::settings::AppSettings,
+    ) -> Option<bool> {
         if settings.hubcap_api_key.trim().is_empty() {
             return None;
         }
@@ -188,8 +201,11 @@ impl GameInfoService {
         )
     }
 
-    async fn fetch_appdetails_data(&self, app_id: u32) -> Option<serde_json::Value> {
-        let settings = load_settings(&self.app);
+    async fn fetch_appdetails_data(
+        &self,
+        app_id: u32,
+        settings: &crate::core::settings::AppSettings,
+    ) -> Option<serde_json::Value> {
         let country_code = steam_country_code_for_currency(&settings.store_currency);
         let client = http::shared_client(APPDETAILS_TIMEOUT_SECONDS);
         api::fetch_app_details_for_country(&client, app_id, Some(country_code))
