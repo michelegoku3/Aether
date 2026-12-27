@@ -34,6 +34,7 @@ add_library(AetherCore SHARED
     scripting/LuaData.cpp
     scripting/RetiredDepotKeys.cpp
     scripting/DirWatch.cpp
+    scripting/WatchDispatcher.cpp
 
     # Network
     network/RuntimeHttp.cpp
