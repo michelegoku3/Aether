@@ -15,6 +15,10 @@ use crate::core::state_io::write_atomic;
 use super::hashing::optional_hash;
 use super::paths::normalized_relative;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RecoveryFile {
@@ -23,6 +27,10 @@ pub(crate) struct RecoveryFile {
     pub(crate) original_sha256: Option<String>,
     pub(crate) applied_sha256: Option<String>,
     pub(crate) pending_sha256: Option<String>,
+    // True when a non-crack-only game file already held crack bytes before
+    // tracking began, so no clean original backup exists on disk.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) unbacked_original: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,6 +48,16 @@ pub(crate) fn known_content(record: &RecoveryFile, hash: &str) -> bool {
     .into_iter()
     .flatten()
     .any(|known| known == hash)
+}
+
+/// True when the recorded original hash is byte-for-byte identical to the
+/// applied or pending crack hash, which means a pre-existing crack file was
+/// previously backed up as if it were the original game file.
+pub(crate) fn has_poisoned_original(record: &RecoveryFile) -> bool {
+    let Some(orig) = record.original_sha256.as_deref() else {
+        return false;
+    };
+    record.applied_sha256.as_deref() == Some(orig) || record.pending_sha256.as_deref() == Some(orig)
 }
 
 pub(crate) fn verify_original(path: &Path, record: &RecoveryFile) -> Result<(), String> {
@@ -82,6 +100,7 @@ pub(crate) fn load_recovery(backup: &GameBackup, app_id: u32) -> Result<Recovery
                         original_sha256,
                         applied_sha256,
                         pending_sha256: None,
+                        unbacked_original: false,
                     },
                 );
             }
@@ -97,6 +116,9 @@ pub(crate) fn load_recovery(backup: &GameBackup, app_id: u32) -> Result<Recovery
     for (path, record) in &state.files {
         if record.had_original != record.original_sha256.is_some() {
             return Err("Incomplete original ownership in crack recovery state".into());
+        }
+        if record.had_original && record.unbacked_original {
+            return Err("Conflicting original ownership in crack recovery state".into());
         }
         if normalized_relative(path)? != *path {
             return Err("Non-normalized crack recovery path".into());
