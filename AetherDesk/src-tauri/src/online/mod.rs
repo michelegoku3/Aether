@@ -10,6 +10,7 @@
 
 pub mod bundle;
 pub mod config;
+pub(crate) mod conflict_cleanup;
 pub mod deploy;
 pub mod detect;
 pub mod engine;

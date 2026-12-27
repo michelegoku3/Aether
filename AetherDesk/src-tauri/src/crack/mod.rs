@@ -16,6 +16,13 @@ pub mod locate;
 pub mod paths;
 pub mod recovery;
 
+#[cfg(test)]
+pub(crate) use apply::apply_staged_files;
+pub(crate) use apply::{
+    active_tracked_paths, clear_deleted_recovery_entries, remove_applied_crack_files_into,
+    verified_original_paths_on_disk, CrackCleanupPolicy, CrackRemovalOutcome,
+};
+
 use crate::core::backup::GameBackup;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]

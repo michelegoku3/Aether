@@ -327,7 +327,7 @@ pub async fn clean_online_conflicts(
     if !confirm.unwrap_or(false) {
         return Ok(OnlineActionResult {
             success: false,
-            message: crate::online::revert::CONFIRM_CLEAN_MESSAGE.into(),
+            message: crate::online::conflict_cleanup::CONFIRM_CLEAN_MESSAGE.into(),
             record: None,
             confirmation_required: true,
             warning: None,
@@ -355,7 +355,7 @@ pub async fn clean_online_conflicts(
             app_id,
             Some(&game.name),
         )?;
-        let result = crate::online::revert::clean_online_conflicts(
+        let result = crate::online::conflict_cleanup::clean_online_conflicts(
             app_id,
             &backup_root,
             &state_path,
