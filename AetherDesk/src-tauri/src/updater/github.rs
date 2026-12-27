@@ -1,3 +1,7 @@
+pub use super::integrity::{verify_binary_pe_version_matches_tag, verify_file_sha256};
+use super::version_tag::{
+    DESK_TAG_PREFIXES, DLL_TAG_PREFIXES, TDESK_TAG_PREFIXES, TDLL_TAG_PREFIXES,
+};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -13,11 +17,6 @@ const REPO_OWNER: &str = "michelegoku3";
 const REPO_NAME: &str = "Aether";
 const USER_AGENT: &str = "AetherDesk-Updater";
 
-const DLL_TAG_PREFIXES: &[&str] = &["dll-", "dll-v"];
-const DESK_TAG_PREFIXES: &[&str] = &["desk-", "desk-v"];
-const TDLL_TAG_PREFIXES: &[&str] = &["tdll-", "tdll-v"];
-const TDESK_TAG_PREFIXES: &[&str] = &["tdesk-", "tdesk-v"];
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct GithubAsset {
     pub name: String,
@@ -25,99 +24,6 @@ pub struct GithubAsset {
     /// Optional SHA-256 digest returned by the GitHub Releases API (`"sha256:<hex>"`).
     #[serde(default)]
     pub digest: Option<String>,
-}
-
-/// Verifies a downloaded update ZIP against its published SHA-256 digest when
-/// available. Fails closed on any mismatch; logs the computed digest when the
-/// release metadata did not publish one (e.g. older releases or atom fallback).
-pub fn verify_file_sha256(
-    path: &std::path::Path,
-    expected_digest: Option<&str>,
-    label: &str,
-) -> Result<bool, String> {
-    let actual_hex = crate::external_tools::manifest::sha256_file(path)?;
-    let Some(raw) = expected_digest.map(str::trim).filter(|s| !s.is_empty()) else {
-        crate::desk_log_info!(
-            "updater",
-            "sm=updater_integrity label={} state=no_published_digest sha256={}",
-            label,
-            actual_hex
-        );
-        return Ok(false);
-    };
-    let expected_hex = raw
-        .strip_prefix("sha256:")
-        .or_else(|| raw.strip_prefix("SHA256:"))
-        .unwrap_or(raw);
-    if !actual_hex.eq_ignore_ascii_case(expected_hex) {
-        crate::desk_log_error!(
-            "updater",
-            "sm=updater_integrity label={} state=sha256_mismatch expected={} actual={}",
-            label,
-            expected_hex,
-            actual_hex
-        );
-        return Err(format!(
-            "{label} failed SHA-256 integrity check (expected {expected_hex}, got {actual_hex})"
-        ));
-    }
-    crate::desk_log_info!(
-        "updater",
-        "sm=updater_integrity label={} state=sha256_verified sha256={}",
-        label,
-        actual_hex
-    );
-    Ok(true)
-}
-
-/// Compares a Windows PE binary's embedded file version against the expected
-/// release tag. Returns `Ok(())` when the embedded version matches the tag's
-/// `major.minor.patch` triple or when the file has no PE version resource
-/// (e.g. synthetic test stubs). Fails closed on a real version mismatch.
-pub fn verify_binary_pe_version_matches_tag(
-    binary_path: &std::path::Path,
-    expected_tag: &str,
-    label: &str,
-) -> Result<(), String> {
-    let Some((maj, min, pat)) = crate::updater::dll_version::read_file_version(binary_path) else {
-        crate::desk_log_debug!(
-            "updater",
-            "sm=updater_integrity label={} event=pe_version_absent tag={}",
-            label,
-            expected_tag
-        );
-        return Ok(());
-    };
-    let embedded = format!("{maj}.{min}.{pat}");
-    let expected = GithubReleaseManager::component_version_from_tag(expected_tag);
-    // Strip any prerelease/build suffix from the tag version before comparing
-    // against the numeric Windows PE FileVersion triple.
-    let expected_core = expected
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(expected.as_str())
-        .trim_start_matches('v');
-    if !expected_core.is_empty() && embedded != expected_core {
-        crate::desk_log_error!(
-            "updater",
-            "sm=updater_integrity label={} state=pe_version_mismatch tag={} expected={} embedded={}",
-            label,
-            expected_tag,
-            expected_core,
-            embedded
-        );
-        return Err(format!(
-            "{label} binary version ({embedded}) does not match release tag {expected_tag} (expected {expected_core})"
-        ));
-    }
-    crate::desk_log_info!(
-        "updater",
-        "sm=updater_integrity label={} state=pe_version_verified tag={} embedded={}",
-        label,
-        expected_tag,
-        embedded
-    );
-    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -504,100 +410,32 @@ impl GithubReleaseManager {
     }
 
     fn tag_has_prefix(tag: &str, prefixes: &[&str]) -> bool {
-        let lower = tag.to_lowercase();
-        prefixes.iter().any(|prefix| lower.starts_with(prefix))
+        super::version_tag::tag_has_prefix(tag, prefixes)
     }
 
     /// Returns the version portion of a tag, stripping the component and
     /// optional `v` prefix. Handles both stable (`desk-`, `dll-`) and test
     /// (`tdesk-`, `tdll-`) streams.
     pub fn component_version_from_tag(tag: &str) -> String {
-        let lower = tag.to_lowercase();
-        let without_component = if let Some(rest) = lower.strip_prefix("tdesk-") {
-            rest
-        } else if let Some(rest) = lower.strip_prefix("tdll-") {
-            rest
-        } else if let Some(rest) = lower.strip_prefix("desk-") {
-            rest
-        } else if let Some(rest) = lower.strip_prefix("dll-") {
-            rest
-        } else {
-            lower.as_str()
-        };
-        without_component
-            .strip_prefix('v')
-            .unwrap_or(without_component)
-            .to_string()
+        super::version_tag::component_version_from_tag(tag)
     }
 
     pub fn is_test_tag(tag: &str) -> bool {
-        Self::tag_has_prefix(tag, TDESK_TAG_PREFIXES)
-            || Self::tag_has_prefix(tag, TDLL_TAG_PREFIXES)
+        super::version_tag::is_test_tag(tag)
     }
 
     pub fn display_version_from_tag(tag_or_version: &str) -> String {
-        let version = Self::component_version_from_tag(tag_or_version);
-        if version.trim().is_empty() || version == "n/a" {
-            "N/A".to_string()
-        } else {
-            format!("v{}", version)
-        }
+        super::version_tag::display_version_from_tag(tag_or_version)
     }
 
     /// True only when the GitHub tag represents a version NEWER than the
     /// installed one.
     pub fn latest_is_newer_than(installed: &str, latest_tag: &str) -> bool {
-        let installed_norm = Self::normalize_version(installed);
-        let latest_norm = Self::component_version_from_tag(latest_tag);
-        if installed_norm.is_empty()
-            || latest_norm.is_empty()
-            || installed_norm.eq_ignore_ascii_case("n/a")
-            || latest_norm.eq_ignore_ascii_case("n/a")
-        {
-            return false;
-        }
-        Self::compare_version_tags(&latest_norm, &installed_norm) == std::cmp::Ordering::Greater
-    }
-
-    fn normalize_version(version: &str) -> String {
-        let lower = version.trim().to_ascii_lowercase();
-        lower
-            .trim_start_matches("tdesk-")
-            .trim_start_matches("tdll-")
-            .trim_start_matches("desk-")
-            .trim_start_matches("dll-")
-            .trim_start_matches('v')
-            .to_string()
-    }
-
-    fn version_sort_key_from_tag(tag: &str) -> Vec<u64> {
-        Self::component_version_from_tag(tag)
-            .split('.')
-            .map(|part| {
-                part.chars()
-                    .take_while(|ch| ch.is_ascii_digit())
-                    .collect::<String>()
-                    .parse::<u64>()
-                    .unwrap_or(0)
-            })
-            .collect()
+        super::version_tag::latest_is_newer_than(installed, latest_tag)
     }
 
     fn compare_version_tags(a: &str, b: &str) -> std::cmp::Ordering {
-        let a_key = Self::version_sort_key_from_tag(a);
-        let b_key = Self::version_sort_key_from_tag(b);
-        let max_len = a_key.len().max(b_key.len());
-
-        for index in 0..max_len {
-            let a_part = *a_key.get(index).unwrap_or(&0);
-            let b_part = *b_key.get(index).unwrap_or(&0);
-            match a_part.cmp(&b_part) {
-                std::cmp::Ordering::Equal => continue,
-                ordering => return ordering,
-            }
-        }
-
-        std::cmp::Ordering::Equal
+        super::version_tag::compare_version_tags(a, b)
     }
 
     /// Single entry point for release lookups: one in-flight request per
@@ -1266,23 +1104,5 @@ mod list_reuse_tests {
         assert!(age < RELEASES_LIST_REUSE);
         reset_releases_cache_for_tests();
         assert!(recently_fetched_releases().is_none());
-    }
-
-    #[test]
-    fn verify_file_sha256_rejects_mismatch_and_accepts_match() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("pkg.zip");
-        std::fs::write(&file, b"hello-aether").unwrap();
-        let actual = crate::external_tools::manifest::sha256_file(&file).unwrap();
-
-        assert!(verify_file_sha256(&file, Some(&format!("sha256:{actual}")), "test").unwrap());
-        assert!(!verify_file_sha256(&file, None, "test").unwrap());
-        let err = verify_file_sha256(
-            &file,
-            Some("sha256:0000000000000000000000000000000000000000000000000000000000000000"),
-            "test",
-        )
-        .unwrap_err();
-        assert!(err.contains("SHA-256 integrity check"));
     }
 }
