@@ -14,7 +14,9 @@ use super::kv1_patch::{
     build_mirror_json, compute_progress_stat_updates, patch_user_stats_kv1, raw_stat_bits,
 };
 use crate::achievements::kv1::parse_binary;
-use crate::achievements::schema::{load_schema_for_app, resolve_icon_urls, SchemaSource};
+use crate::achievements::schema::{
+    load_schema_for_app, resolve_icon_urls, ParsedSchema, SchemaSource,
+};
 use crate::achievements::state::{
     backup_user_bin_path, backup_user_json_path, load_reconciled_user_state, parse_backup_json,
     parse_user_stats_bin, steam_user_bin_path, StateSources,
@@ -239,6 +241,95 @@ impl FileRollback {
     }
 }
 
+struct CommitContext<'a> {
+    steam_root: &'a Path,
+    data_root: &'a Path,
+    app_id: u32,
+    account_id: u32,
+    changes: &'a [AchievementChange],
+    allow_steam_kill: bool,
+    now_unix: u32,
+    steam_gate_fn: fn(&Path, bool) -> Result<(), String>,
+}
+
+fn collect_preserved_stats(
+    steam_bytes: Option<&[u8]>,
+    backup_bytes: Option<&[u8]>,
+    backup_json_path: &Path,
+    schema: &ParsedSchema,
+) -> BTreeMap<u32, u32> {
+    let mut preserved_stats = BTreeMap::new();
+    if let Some(bytes) = steam_bytes.or(backup_bytes) {
+        if let Ok(parsed) = parse_user_stats_bin(bytes, &schema.achievement_buckets) {
+            preserved_stats = parsed.raw_stats;
+        }
+    }
+    if let Ok(text) = fs::read_to_string(backup_json_path) {
+        if let Ok(parsed_json) = parse_backup_json(&text) {
+            for (sid, val) in parsed_json.stats {
+                if !schema.achievement_buckets.contains(&sid) {
+                    preserved_stats.entry(sid).or_insert(val);
+                }
+            }
+        }
+    }
+    preserved_stats
+}
+
+fn commit_three_targets<F>(
+    backup_json_path: &Path,
+    backup_bin_path: &Path,
+    steam_bin_path: &Path,
+    mirror_json: &[u8],
+    patched_bin: &[u8],
+    mut write_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &[u8]) -> Result<(), String>,
+{
+    if let Some(parent) = backup_json_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create achievement backup folder {}: {e}",
+                parent.display()
+            )
+        })?;
+    }
+    if let Some(parent) = steam_bin_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create Steam stats cache folder {}: {e}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let rb_json = FileRollback::capture(backup_json_path.to_path_buf())?;
+    let rb_bbin = FileRollback::capture(backup_bin_path.to_path_buf())?;
+    let rb_sbin = FileRollback::capture(steam_bin_path.to_path_buf())?;
+
+    if let Err(err) = write_fn(backup_json_path, mirror_json) {
+        crate::desk_log_warn!("achievements", "Commit aborted on backup JSON write: {err}");
+        return Err(err);
+    }
+    if let Err(err) = write_fn(backup_bin_path, patched_bin) {
+        crate::desk_log_warn!("achievements", "Commit aborted on backup BIN write: {err}");
+        rb_json.restore();
+        return Err(err);
+    }
+    if let Err(err) = write_fn(steam_bin_path, patched_bin) {
+        crate::desk_log_warn!(
+            "achievements",
+            "Commit aborted on Steam BIN write (rolling back backups): {err}"
+        );
+        rb_bbin.restore();
+        rb_json.restore();
+        rb_sbin.restore();
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub fn commit_achievement_changes_blocking(
     steam_root: &Path,
     data_root: &Path,
@@ -249,7 +340,7 @@ pub fn commit_achievement_changes_blocking(
     now_unix: u32,
     steam_gate_fn: fn(&Path, bool) -> Result<(), String>,
 ) -> Result<SaveAchievementsReport, String> {
-    commit_achievement_changes_with_writer(
+    let ctx = CommitContext {
         steam_root,
         data_root,
         app_id,
@@ -258,25 +349,28 @@ pub fn commit_achievement_changes_blocking(
         allow_steam_kill,
         now_unix,
         steam_gate_fn,
-        write_atomic,
-    )
+    };
+    commit_achievement_changes_with_writer(&ctx, write_atomic)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn commit_achievement_changes_with_writer<F>(
-    steam_root: &Path,
-    data_root: &Path,
-    app_id: u32,
-    account_id: u32,
-    changes: &[AchievementChange],
-    allow_steam_kill: bool,
-    now_unix: u32,
-    steam_gate_fn: fn(&Path, bool) -> Result<(), String>,
-    mut write_fn: F,
+    ctx: &CommitContext<'_>,
+    write_fn: F,
 ) -> Result<SaveAchievementsReport, String>
 where
     F: FnMut(&Path, &[u8]) -> Result<(), String>,
 {
+    let CommitContext {
+        steam_root,
+        data_root,
+        app_id,
+        account_id,
+        changes,
+        allow_steam_kill,
+        now_unix,
+        steam_gate_fn,
+    } = *ctx;
+
     if app_id == 0 || account_id == 0 {
         return Err("Valid AppID and Steam account ID are required.".to_string());
     }
@@ -340,23 +434,12 @@ where
 
     let desired_stats =
         compute_progress_stat_updates(&schema, changes, &desired_unlocks, &current_stats);
-
-    // Preserve raw int/float stat buckets from the freshest binary cache or JSON.
-    let mut preserved_stats = BTreeMap::new();
-    if let Some(bytes) = steam_bytes.as_deref().or(backup_bytes.as_deref()) {
-        if let Ok(parsed) = parse_user_stats_bin(bytes, &schema.achievement_buckets) {
-            preserved_stats = parsed.raw_stats;
-        }
-    }
-    if let Ok(text) = fs::read_to_string(&backup_json_path) {
-        if let Ok(parsed_json) = parse_backup_json(&text) {
-            for (sid, val) in parsed_json.stats {
-                if !schema.achievement_buckets.contains(&sid) {
-                    preserved_stats.entry(sid).or_insert(val);
-                }
-            }
-        }
-    }
+    let mut preserved_stats = collect_preserved_stats(
+        steam_bytes.as_deref(),
+        backup_bytes.as_deref(),
+        &backup_json_path,
+        &schema,
+    );
 
     // Patch from steam_bytes if present & valid, else fallback to backup_bytes, else fresh KV1 cache.
     let base_bytes = match steam_bytes.as_deref() {
@@ -406,47 +489,15 @@ where
         now_unix,
     );
 
-    if let Some(parent) = backup_json_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create achievement backup folder {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-    if let Some(parent) = steam_bin_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create Steam stats cache folder {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-
     // 3. Capture rollback state and commit atomically across all 3 targets.
-    let rb_json = FileRollback::capture(backup_json_path.clone())?;
-    let rb_bbin = FileRollback::capture(backup_bin_path.clone())?;
-    let rb_sbin = FileRollback::capture(steam_bin_path.clone())?;
-
-    if let Err(err) = write_fn(&backup_json_path, mirror_json.as_bytes()) {
-        crate::desk_log_warn!("achievements", "Commit aborted on backup JSON write: {err}");
-        return Err(err);
-    }
-    if let Err(err) = write_fn(&backup_bin_path, &patched_bin) {
-        crate::desk_log_warn!("achievements", "Commit aborted on backup BIN write: {err}");
-        rb_json.restore();
-        return Err(err);
-    }
-    if let Err(err) = write_fn(&steam_bin_path, &patched_bin) {
-        crate::desk_log_warn!(
-            "achievements",
-            "Commit aborted on Steam BIN write (rolling back backups): {err}"
-        );
-        rb_bbin.restore();
-        rb_json.restore();
-        rb_sbin.restore();
-        return Err(err);
-    }
+    commit_three_targets(
+        &backup_json_path,
+        &backup_bin_path,
+        &steam_bin_path,
+        mirror_json.as_bytes(),
+        &patched_bin,
+        write_fn,
+    )?;
 
     let lua_managed = is_app_lua_managed(steam_root, app_id);
     crate::desk_log_info!(

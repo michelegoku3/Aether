@@ -407,27 +407,27 @@ fn rolls_back_backup_files_if_steam_cache_write_fails() {
     std::fs::write(&bb, &orig_bin).unwrap();
     std::fs::write(&bj, orig_json).unwrap();
 
-    let err = commit_achievement_changes_with_writer(
-        &steam,
-        &data,
-        app,
-        acct,
-        &[AchievementChange {
+    let ctx = CommitContext {
+        steam_root: &steam,
+        data_root: &data,
+        app_id: app,
+        account_id: acct,
+        changes: &[AchievementChange {
             id: 0,
             unlocked: true,
             unlock_time: Some(12345),
         }],
-        false,
-        12345,
-        noop_gate,
-        |path, bytes| {
-            if path == sb {
-                Err("simulated steam bin write error".to_string())
-            } else {
-                write_atomic(path, bytes)
-            }
-        },
-    )
+        allow_steam_kill: false,
+        now_unix: 12345,
+        steam_gate_fn: noop_gate,
+    };
+    let err = commit_achievement_changes_with_writer(&ctx, |path, bytes| {
+        if path == sb {
+            Err("simulated steam bin write error".to_string())
+        } else {
+            write_atomic(path, bytes)
+        }
+    })
     .expect_err("must fail when Steam bin write fails");
     assert!(err.contains("simulated steam bin write error"));
     assert_eq!(std::fs::read(&sb).unwrap(), orig_bin);
