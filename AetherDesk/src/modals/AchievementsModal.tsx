@@ -4,7 +4,7 @@ import { ModalShell } from '../ui/ModalShell';
 import { TrophyIcon } from '../ui/icons';
 import { SteamCloseConfirmModal } from './SteamCloseConfirmModal';
 import { SaveAchievementsConfirmModal } from './SaveAchievementsConfirmModal';
-import { formatUnlockTime, stripErrorCode } from './achievementsFormat';
+import { computeAchievementProgress, formatUnlockTime, stripErrorCode } from './achievementsFormat';
 import { toErrorMessage } from '../util/errors';
 import type {
   AchievementChange,
@@ -111,8 +111,8 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
     }
   };
 
-  const handleUnlockAllClick = () => {
-    if (bulkAction === 'unlockAll') {
+  const toggleBulkAction = (action: Exclude<BulkActionState, null>, targetUnlocked: boolean) => {
+    if (bulkAction === action) {
       setPending({});
       setBulkAction(null);
       return;
@@ -120,29 +120,12 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
     if (!snapshot) return;
     const next: Record<number, boolean> = {};
     for (const item of snapshot.achievements) {
-      if (!item.unlocked) {
-        next[item.id] = true;
+      if (item.unlocked !== targetUnlocked) {
+        next[item.id] = targetUnlocked;
       }
     }
     setPending(next);
-    setBulkAction(Object.keys(next).length > 0 ? 'unlockAll' : null);
-  };
-
-  const handleLockAllClick = () => {
-    if (bulkAction === 'lockAll') {
-      setPending({});
-      setBulkAction(null);
-      return;
-    }
-    if (!snapshot) return;
-    const next: Record<number, boolean> = {};
-    for (const item of snapshot.achievements) {
-      if (item.unlocked) {
-        next[item.id] = false;
-      }
-    }
-    setPending(next);
-    setBulkAction(Object.keys(next).length > 0 ? 'lockAll' : null);
+    setBulkAction(Object.keys(next).length > 0 ? action : null);
   };
 
   const matchesSearch = useCallback(
@@ -258,22 +241,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
       ? 'Details for this hidden achievement stay veiled until unlocked or revealed.'
       : item.description || item.apiName;
 
-    const displayCurrent = item.progress
-      ? isModified && effectiveUnlocked
-        ? Math.max(item.progress.current, item.progress.max)
-        : item.progress.current
-      : 0;
-
-    const progressPct =
-      item.progress && item.progress.max > item.progress.min
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(((displayCurrent - item.progress.min) / (item.progress.max - item.progress.min)) * 100)
-            )
-          )
-        : 0;
+    const { displayCurrent, progressPct } = computeAchievementProgress(item.progress, isModified, effectiveUnlocked);
 
     return (
       <label
@@ -454,7 +422,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
                   disabled={
                     loading || saving || (bulkAction !== 'unlockAll' && snapshot.achievements.every((a) => a.unlocked))
                   }
-                  onClick={handleUnlockAllClick}
+                  onClick={() => toggleBulkAction('unlockAll', true)}
                 >
                   {bulkAction === 'unlockAll' ? 'Discard' : 'Unlock All'}
                 </button>
@@ -464,7 +432,7 @@ export const AchievementsModal = ({ appId, gameName, onClose, onStatus }: Achiev
                   disabled={
                     loading || saving || (bulkAction !== 'lockAll' && snapshot.achievements.every((a) => !a.unlocked))
                   }
-                  onClick={handleLockAllClick}
+                  onClick={() => toggleBulkAction('lockAll', false)}
                 >
                   {bulkAction === 'lockAll' ? 'Discard' : 'Lock All'}
                 </button>
