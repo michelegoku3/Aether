@@ -1,0 +1,707 @@
+/* ==========================================
+   DYNAMIC POPUP MODAL STYLING
+   ========================================== */
+
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background-color: rgba(0, 0, 0, 0.75); /* Semi-transparent background overlay */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999; /* Always on top of everything */
+}
+
+/* Background scroll lock while a modal is open.
+   The overlay is position:fixed, but it is still a DOM CHILD of the scrollable
+   view (store/settings/aether/...), so a wheel event over the popup bubbles to
+   that view and scrolls the content behind the overlay — overscroll-behavior
+   on the overlay cannot help because the overlay itself is not a scroll
+   container. Locking the view's overflow while it contains a .modal-overlay
+   (CSS :has, supported by the WebView2/Chromium engine) stops the chaining for
+   EVERY modal, present or future, with a single rule. The fixed overlay and
+   its own scroll areas (build list, table, ...) are unaffected: ancestor
+   overflow does not clip position:fixed descendants. */
+.store-view:has(.modal-overlay),
+.settings-view:has(.modal-overlay),
+.aether-view:has(.modal-overlay),
+.home-view:has(.modal-overlay),
+.log-view-container:has(.modal-overlay) {
+  overflow: hidden;
+}
+
+.modal-container {
+  background-color: var(--bg-surface); /* Clean container background */
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  width: 640px; /* Sized for the source row (Hubcap/LuaTools/Ryuu) */
+  max-width: 95%;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  animation: modalScaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.version-modal-container {
+  width: 840px;
+  /* The popup sizes to its content and never exceeds the viewport: it only
+     grows as tall as the visible components need (1 depot → small popup,
+     many builds → taller, capped at viewport − 48px). Anything beyond the
+     cap scrolls inside the modal body, never the window behind it. */
+  max-height: calc(100vh - 48px);
+  height: auto;
+  overflow: hidden;
+}
+
+@keyframes modalScaleIn {
+  from {
+    transform: scale(0.95);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.modal-header {
+  padding: 16px 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.modal-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-muted);
+}
+
+.modal-close-btn {
+  background: none;
+  border: none;
+  font-size: 24px;
+  color: var(--color-muted);
+  cursor: pointer;
+  line-height: 1;
+  transition: color 0.2s ease;
+}
+
+.modal-close-btn:hover {
+  color: var(--text-strong);
+}
+
+.modal-separator {
+  height: 1px;
+  background-color: var(--border-color);
+  width: 100%;
+}
+
+.modal-body {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Library game action popup */
+.game-action-modal {
+  width: 620px;
+  overflow: hidden;
+}
+
+.game-action-hero-wrap {
+  position: relative;
+}
+
+.game-action-hero-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 5;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.game-action-hero-close svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.game-action-hero-close:hover:not(:disabled) {
+  background: rgba(var(--color-cyan-rgb), 0.85);
+  color: #050505;
+}
+
+.game-action-hero-close:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.game-action-hero {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 6.4;
+  height: 235px;
+  max-height: 235px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--overlay-soft);
+  overflow: hidden;
+}
+
+.game-action-hero-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.game-action-hero-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-cyan);
+  font-size: 52px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  background: radial-gradient(circle at center, rgba(var(--color-cyan-rgb), 0.16), transparent 55%), var(--bg-panel);
+}
+
+.game-action-hero-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 32px 22px 16px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.78));
+  color: var(--text-strong);
+  font-size: 18px;
+  font-weight: 800;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+}
+
+.game-action-body {
+  padding: 34px 48px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 32px;
+}
+
+.game-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+}
+
+.game-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 172px);
+  gap: 28px 34px;
+}
+
+/* Right-hand column of square icon buttons (Repair, Download): the two form
+   one group centered against the 2x2 button grid, with the same 26px rhythm
+   the row uses. */
+.game-action-icon-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.game-action-icon-wrap {
+  display: block;
+  width: 50px;
+  height: 50px;
+}
+
+.game-action-icon-wrap .game-action-btn {
+  width: 100%;
+  height: 100%;
+}
+
+.game-action-btn.game-action-icon-btn {
+  width: 50px;
+  height: 50px;
+  min-width: 50px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.game-action-icon-btn svg {
+  display: block;
+  flex-shrink: 0;
+  transform: translate(-0.5px, 0.5px);
+}
+
+/* Tooltip wrapper around action buttons: carries the `title` so hints still
+   show when the inner button is disabled (disabled controls don't fire hover
+   in Chromium/WebView2). The wrapper mirrors the button footprint. */
+.game-action-btn-wrap {
+  display: block;
+  width: 172px;
+  height: 72px;
+}
+
+.game-action-btn-wrap .game-action-btn {
+  width: 100%;
+  height: 100%;
+}
+
+.game-action-btn {
+  width: 172px;
+  height: 72px;
+  background-color: var(--bg-field);
+  border: 2px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  line-height: 1.2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 10px 14px;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.game-action-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+/* Change Version of a game whose Lua needs a pin repaired: red outline, the
+   same red as the `Fix Pins` badge, and the one action that fixes it. */
+.game-action-btn.fix-pins-outline {
+  border-color: var(--color-invalid-red);
+}
+
+.game-action-btn.fix-pins-outline:hover:not(:disabled) {
+  border-color: var(--color-invalid-red-hover);
+  color: var(--color-invalid-red-hover);
+  background-color: var(--color-invalid-red-soft);
+}
+
+.game-action-btn.danger:hover:not(:disabled) {
+  border-color: var(--color-denuvo);
+  color: var(--color-denuvo);
+  background-color: rgba(var(--color-denuvo-rgb), 0.08);
+}
+
+.game-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Specific version manifest editor */
+.version-table-wrapper {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--bg-panel);
+}
+
+.version-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.version-table th,
+.version-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+}
+
+.version-table th:nth-child(1),
+.version-table td:nth-child(1),
+.version-table th:nth-child(3),
+.version-table td:nth-child(3) {
+  width: 112px;
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: center;
+}
+
+.version-table th:nth-child(2),
+.version-table td:nth-child(2) {
+  width: auto;
+}
+
+.version-table th:nth-child(2) {
+  text-align: center;
+}
+
+.version-table th {
+  position: sticky;
+  top: 0;
+  background-color: var(--bg-surface-alt);
+  color: var(--color-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  font-size: 10px;
+  z-index: 2;
+}
+
+.version-table tr:last-child td {
+  border-bottom: none;
+}
+
+.version-table tr.disabled {
+  opacity: 0.45;
+}
+
+.version-appid {
+  color: var(--text-strong);
+  font-family: monospace;
+  font-weight: 700;
+  text-align: center;
+}
+
+.version-manifest-input {
+  width: 100%;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-family: monospace;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.version-manifest-input:focus {
+  border-color: var(--color-cyan);
+}
+
+.version-manifest-input::placeholder {
+  color: var(--text-faint);
+}
+
+/* Malformed pin: the value in the file cannot be executed, so the field shows
+   red and the row is tinted. `:focus` above stays cyan on purpose — while the
+   user is typing the repair, the focus ring is the more useful signal. */
+.version-manifest-input--invalid,
+.version-manifest-input--invalid:focus {
+  border-color: var(--color-invalid-red);
+  background-color: var(--color-invalid-red-soft);
+}
+
+.version-table tr.version-row-invalid td {
+  background-color: var(--color-invalid-red-soft);
+}
+
+.version-table tr.version-row-invalid .version-appid {
+  color: var(--color-invalid-red-hover);
+}
+
+/* Amber twin of the red state: a commented malformed call (see the component
+   docs). Same shape, lower severity — the file loads, but the call is a trap. */
+.version-manifest-input--warn,
+.version-manifest-input--warn:focus {
+  border-color: var(--color-warn-amber);
+  background-color: var(--color-warn-amber-soft);
+}
+
+.version-table tr.version-row-warn td {
+  background-color: var(--color-warn-amber-soft);
+}
+
+/* Non-host depot: only the left depot ID + badge carry the maintenance amber
+   marker, and locked inputs stay subtly muted until the user confirms editing. */
+.version-table tr.version-row-nonhost .version-appid {
+  color: var(--color-installing-amber);
+}
+
+.version-appid-value {
+  display: block;
+  line-height: 1.25;
+}
+
+.version-host-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(var(--color-installing-amber-rgb), 0.45);
+  background-color: rgba(var(--color-installing-amber-rgb), 0.14);
+  color: var(--color-installing-amber);
+  font-family:
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.version-manifest-input--nonhost-locked {
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.version-switch--nonhost-locked input:disabled + span {
+  cursor: pointer;
+}
+
+.version-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.version-actions .panel-btn {
+  flex: 0 0 230px;
+}
+
+.version-switch-cell {
+  text-align: center;
+}
+
+.version-switch {
+  position: relative;
+  display: inline-flex;
+  width: 42px;
+  height: 24px;
+  align-items: center;
+}
+
+.version-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.version-switch span {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background-color: var(--border-strong);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  transition: all 0.2s ease;
+}
+
+.version-switch span::before {
+  content: '';
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  left: 2px;
+  top: 2px;
+  background-color: #ffffff;
+  border-radius: 50%;
+  transition: all 0.2s ease;
+}
+
+.version-switch input:checked + span {
+  background-color: var(--color-cyan);
+  border-color: var(--color-cyan);
+  box-shadow: 0 0 10px rgba(var(--color-cyan-rgb), 0.35);
+}
+
+.version-switch input:checked + span::before {
+  transform: translateX(18px);
+}
+
+.version-switch input:disabled + span {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Source Selector Panel (Darker Box background than app background) */
+.source-box {
+  background-color: var(--bg-panel); /* Darker than the surface and sidebar backgrounds */
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.source-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-muted);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.source-buttons-row {
+  display: flex;
+  gap: 10px;
+}
+
+.source-btn {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-color);
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  padding: 8px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.source-available-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 11px;
+  height: 11px;
+  background-color: var(--color-cyan);
+  border-radius: 50%;
+  box-shadow: 0 0 8px var(--color-cyan);
+  z-index: 10;
+  border: 1.5px solid var(--bg-surface);
+  pointer-events: none;
+}
+
+.source-btn:hover {
+  border-color: var(--border-bright);
+  color: var(--text-strong);
+}
+
+.source-btn.active {
+  background-color: var(--color-cyan);
+  border-color: var(--color-cyan);
+  color: var(--text-strong);
+}
+
+/* Disabled source (any source mid-download): clearly non-clickable, with no
+   hover highlight. */
+.source-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.source-btn:disabled:hover {
+  border-color: var(--border-color);
+  color: var(--color-muted);
+}
+
+/* Large Action Buttons Option layout */
+.big-action-btn {
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  min-height: 100px; /* slightly diminished from 112px, still equal */
+  transition: all 0.2s ease;
+}
+
+.big-action-btn:not(:disabled):hover {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover); /* Subtle blue highlight background tint */
+}
+
+.big-action-btn:disabled {
+  cursor: not-allowed;
+}
+
+/* LuaTools login choices are buttons, so their text must not inherit the
+   browser's dark default button color. Keep the heading readable while the
+   explanatory copy retains the standard muted settings color. */
+.luatools-login-choice {
+  color: var(--text-strong);
+  text-align: left;
+}
+
+.luatools-login-choice > div {
+  width: 100%;
+}
+
+.luatools-login-choice strong {
+  color: var(--text-strong);
+}
+
+.action-icon {
+  font-size: 20px;
+  width: 36px;
+  height: 36px;
+  background-color: #1e1e24;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--color-cyan);
+}
+
+.big-action-btn:not(:disabled):hover .action-icon {
+  background-color: var(--color-cyan);
+  color: var(--text-strong);
+}
+
+.action-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+}
+
+.action-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.action-desc {
+  font-size: 12.5px;
+  color: var(--color-muted);
+  line-height: 1.45;
+}

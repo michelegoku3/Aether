@@ -1,0 +1,360 @@
+/* Settings compact controls. */
+
+.settings-small-btn {
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-color);
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.settings-small-btn:hover {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+/* Fixed-size row action (Browse / Auto Detect / Clear Cache): the surface comes
+   from .settings-small-btn, the geometry lives here once. */
+.settings-action-btn {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 33px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+/* Steam path field: live validation status below the input (palette mirrors
+   .settings-alert error; valid paths show nothing by design). */
+.steam-path-status {
+  margin-top: 6px;
+}
+
+.steam-path-invalid {
+  color: var(--color-danger);
+}
+
+.steam-path-checking {
+  color: var(--color-muted);
+}
+
+/* Keep long Info values compact; inner scroll handles overflow. */
+.info-value {
+  max-height: 49px;
+}
+
+/* Separators in Settings and modals use the same visible rule as Store/Library. */
+.settings-separator,
+.modal-separator {
+  height: 1px;
+  min-height: 1px;
+  flex-shrink: 0;
+  background-color: var(--overlay-soft);
+  width: 100%;
+  margin: 2px 0;
+}
+
+/* Specific version modal: height is derived from the depot row count.
+   The component sets `--version-table-max-height` inline from `rows.length`,
+   so the modal is compact for 1–2 depots and scrolls only when many depots
+   would exceed the viewport. */
+.version-modal-container .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* In the version modal, status alerts and the transient apply report must
+   always stay visible above the scrollable build/table list, so they do not
+   shrink. */
+.version-modal-container .settings-alert,
+.version-modal-container .version-report {
+  flex-shrink: 0;
+}
+
+/* The table shows every depot and only scrolls once the modal hits its
+   viewport cap: no fixed max-height, the wrapper simply fills the space the
+   auto-height modal allocates to it. */
+.version-modal-container .version-table-wrapper {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+/* Equal card action buttons: Download is the reference width; Modify and Info
+   use the same footprint so cards do not jitter based on label length. */
+.game-download-btn {
+  width: 76px;
+  min-width: 76px;
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
+}
+
+/* Compact Settings controls. Keep the definitions consolidated to avoid cascade
+   surprises after iterative UI changes. */
+.settings-select {
+  /* Widened so "Top sellers" / "Euro (€)" / "Dollar ($)" fit; the store front
+     filter dropdown below shares the exact same footprint so both controls
+     render with identical widths. */
+  width: 115px;
+  min-width: 115px;
+  height: 30px;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 4px 10px;
+  color: var(--text-strong);
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+
+.settings-select:focus {
+  border-color: var(--color-cyan);
+}
+
+.settings-number-input {
+  width: 45px;
+  min-width: 45px;
+  max-width: 45px;
+  height: 25px;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 2px 6px;
+  color: var(--text-strong);
+  font-size: 13px;
+  outline: none;
+  text-align: center;
+}
+
+.settings-number-input:focus {
+  border-color: var(--color-cyan);
+}
+
+/* Options revealed by a toggle (theme/wallpaper pickers, conditional fields,
+   Store front criterion): one continuous rail on the left keeps the group
+   together while the controls stay on the right edge. */
+.settings-sub-options {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0 8px 14px;
+}
+
+/* The rail uses the theme accent, so it is Aether's structural language, not
+   a decoration of one theme; `opacity` keeps it quieter than the controls. */
+.settings-sub-options::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--color-cyan);
+  opacity: 0.25;
+}
+
+.settings-sub-options .settings-desc {
+  margin: 0;
+}
+
+.settings-sub-options .settings-toggle-row {
+  width: 100%;
+}
+
+/* Text + button on one row: text fills remaining space, the 96px button stays
+   on the right. */
+.settings-appearance-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.settings-appearance-row .settings-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  /* The description wraps instead of squeezing the 96px button. */
+  line-height: 1.4;
+}
+
+.settings-path {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--color-text); /* Fixed bright white for every path (not theme-dependent) */
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 5px;
+  border-radius: 4px;
+  /* Only the path is ellipsized: inline-block + max-width lets the rest of
+     the sentence wrap. Full path remains available via tooltip (title).
+     ~420px ≈ 67 monospace chars at 11px; shrinks on narrower windows. */
+  display: inline-block;
+  max-width: min(420px, 100%);
+  vertical-align: bottom;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-assets-missing {
+  color: #c9a227;
+}
+
+/* Appearance picker buttons (Theme / Wallpaper / Icon / Kit) share this class
+   so they always have identical dimensions, matching the row action buttons. */
+.appearance-pick-btn {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 33px;
+  /* Auto basis: in a column, a pixel basis would become the height. */
+  flex: 0 0 auto;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+/* Geometry is a layout invariant: shipped themes, and the copies already in
+   AetherData, still set 115x30 with !important. The extra class outranks them
+   so a theme cannot stretch the pickers. */
+.settings-appearance-row .appearance-pick-btn {
+  width: 96px !important;
+  min-width: 96px !important;
+  max-width: 96px !important;
+  height: 33px !important;
+  flex: 0 0 auto !important;
+}
+
+.appearance-pick-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+.appearance-pick-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Store front filter dropdown: identical footprint to the currency selector
+   (both are 150px wide so "Top sellers" and "Dollar ($)" are fully readable). */
+
+.settings-front-filter-select {
+  width: 115px;
+  min-width: 115px;
+  height: 30px;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 4px 10px;
+  color: var(--text-strong);
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+}
+
+.settings-front-filter-select:focus {
+  border-color: var(--color-cyan);
+}
+
+/* Alternate backdrop-focused card layout. */
+.store-game-card.backdrop-card {
+  min-height: 150px;
+  overflow: hidden;
+  background-color: var(--bg-panel);
+  isolation: isolate;
+}
+
+/* Backdrop opacity (0..100) and bottom fade (0..100) are driven by CSS
+   variables set on the grid container from Settings (live preview). The
+   multipliers map 0..100 to the original fixed alpha values:
+   fade 100 → 0.18 / 0.72 / 0.92 (fully dark bottom), fade 0 → fully
+   transparent overlay. */
+.game-card-backdrop-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: calc(var(--alt-card-opacity, 100) / 100);
+}
+
+.store-game-card.backdrop-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, calc(var(--alt-card-fade, 50) * 0.0018)) 0%,
+    rgba(0, 0, 0, calc(var(--alt-card-fade, 50) * 0.0072)) 58%,
+    rgba(0, 0, 0, calc(var(--alt-card-fade, 50) * 0.0092)) 100%
+  );
+  pointer-events: none;
+}
+
+.store-game-card.backdrop-card .game-info-wrapper {
+  position: relative;
+  z-index: 2;
+  align-self: stretch;
+  justify-content: flex-end;
+  padding: 18px 20px;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+}
+
+.store-game-card.backdrop-card .game-name {
+  font-size: 18px;
+}
+
+.store-game-card.backdrop-card .game-appid {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.store-game-card.backdrop-card .game-card-actions {
+  margin-top: 2px;
+}
+
+.store-game-card.backdrop-card .badge-available,
+.store-game-card.backdrop-card .badge-installed,
+.store-game-card.backdrop-card .badge-installing,
+.store-game-card.backdrop-card .badge-fix-pins {
+  z-index: 3;
+}
+
+/* Alternate cards are taller than classic cards; give the grid matching rows
+   so cards never overlap vertically. */
+.store-grid.alt-card-grid {
+  grid-auto-rows: 150px;
+  gap: 18px 16px;
+}
+
+.store-game-card.backdrop-card {
+  height: 150px;
+  min-height: 150px;
+  overflow: visible;
+}
+
+.game-card-backdrop-bg,
+.store-game-card.backdrop-card::after {
+  border-radius: inherit;
+  overflow: hidden;
+}

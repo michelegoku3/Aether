@@ -5,6 +5,7 @@ use crate::core::custom_css::{
 };
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 const CYBERPUNK_THEME: &str = include_str!("../../assets/defaults/themes/cyberpunk.css");
@@ -55,6 +56,39 @@ fn ensure_default_assets_creates_dirs_and_seeds_defaults() {
     cleanup_appearance_dirs();
 }
 
+fn assemble_live_stylesheet(entry: &Path) -> String {
+    let source = fs::read_to_string(entry).expect("style.css should be readable");
+    let base_dir = entry.parent().expect("style.css must have a parent dir");
+    let mut chunks = Vec::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("@import") {
+            continue;
+        }
+        let spec = trimmed
+            .strip_prefix("@import")
+            .and_then(|s| s.trim().strip_suffix(';'))
+            .map(str::trim)
+            .and_then(|s| {
+                s.strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+                    .or_else(|| s.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+            })
+            .expect("every @import in style.css must use a quoted relative path");
+        chunks.push(fs::read_to_string(base_dir.join(spec)).expect("partial should be readable"));
+    }
+    assert!(
+        !chunks.is_empty(),
+        "style.css must resolve at least one stylesheet partial"
+    );
+    let assembled = chunks.join("\n");
+    assert!(
+        !assembled.contains("@import"),
+        "assembled stylesheet must not contain @import directives"
+    );
+    assembled
+}
+
 #[test]
 fn theme_kit_is_the_live_stylesheet_and_is_refreshed_on_start() {
     let _guard = lock();
@@ -64,9 +98,10 @@ fn theme_kit_is_the_live_stylesheet_and_is_refreshed_on_start() {
 
     let kit = theme_kit_dir().join("default.css");
     let seeded = fs::read_to_string(&kit).expect("the kit stylesheet should be readable");
+    let expected =
+        assemble_live_stylesheet(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/style.css"));
     assert_eq!(
-        seeded,
-        include_str!("../../../src/style.css"),
+        seeded, expected,
         "the kit must ship the stylesheet the app itself loads"
     );
 
@@ -384,12 +419,11 @@ fn root_tokens(css: &str) -> Vec<String> {
 
 #[test]
 fn default_themes_define_every_shared_token() {
-    const STYLESHEET: &str = include_str!("../../../src/style.css");
     // Geometry and the live-preview switches are component defaults, not
     // palette: a theme has no reason to touch them.
     const RUNTIME_TOKENS: &[&str] = &["--sidebar-width", "--alt-card-opacity", "--alt-card-fade"];
 
-    let base = root_tokens(STYLESHEET);
+    let base = root_tokens(crate::core::custom_css::DEFAULT_STYLESHEET);
     assert!(
         base.len() > 50,
         "stylesheet should expose the shared palette"

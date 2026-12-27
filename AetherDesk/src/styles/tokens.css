@@ -1,0 +1,146 @@
+/* Modern Reset and CSS Variables */
+:root {
+  --bg-app: #0c0c0e;
+  --bg-sidebar: #131316;
+  --bg-item-hover: #1e1e24;
+  --bg-item-active: #23232a;
+  /* Shared control surfaces: the dark button/pill surface, its hover tint and
+     the deeper field background. One value each, so a control never drifts
+     from the next one. */
+  --bg-control: #1c1c21;
+  --bg-control-hover: #192128;
+  --bg-field: #141417;
+  --color-text: #e1e1e6;
+  --color-muted: #8f8f9e;
+  --color-cyan: #00b4d8;
+  /* Installed (green badge, and the outline the Fix Pins badge wears when the
+     game is installed). One accent, two carriers. */
+  --color-installed-green: #10b981;
+  /* Steam is still writing the game (Installing badge and filter). */
+  --color-installing-amber: #f59e0b;
+  /* Semantic accents: one accent per MEANING, never per decoration.
+     --color-uco2 identifies the UCO2 pipeline everywhere (option state,
+     badges, panel accents) — the online choice popup and the UCO2 panel
+     share it as the single source of truth. */
+  --color-uco2: #9c6bff;
+  --color-denuvo: #ff3b5f;
+  --color-nsfw-pink: #ff5e8a;
+  --color-nsfw-pink-hover: #ff8fb0;
+  --color-delisted-white: #f2f2f5;
+  --color-delisted-white-hover: #ffffff;
+  /* Broken Lua pins (a malformed setManifestid line makes AetherDLL reject the
+     whole file). One accent, used by the Library card marker and by the
+     offending row/field in the version editor. */
+  --color-invalid-red: #ff3b3b;
+  --color-invalid-red-hover: #ff6b6b;
+  --color-invalid-red-soft: rgba(255, 59, 59, 0.12);
+  /* Amber: a problem that does not break the current run (an inactive, i.e.
+     commented, malformed pin). */
+  --color-warn-amber: #e5c07b;
+  --color-warn-amber-soft: rgba(229, 192, 123, 0.12);
+  --border-color: #22222a;
+  /* GameCard geometry: the cover radius must nest inside the card radius
+     minus its 1px border; the inset variant is used when a marker border
+     (NSFW/delisted) adds extra padding. */
+  --radius-card: 10px;
+  --radius-card-cover: 9px;
+  --radius-card-cover-inset: 5px;
+  /* Single source of truth for the sidebar width: the personal wallpaper
+     starts right after it (`left: var(--sidebar-width)`), so the background
+     is centered on the content area and never overflows under the sidebar. */
+  --sidebar-width: 215px;
+  /* Alternative game card defaults (0..100), overridden per-grid by the
+     Settings live preview via inline CSS variables. */
+  --alt-card-opacity: 100;
+  --alt-card-fade: 50;
+
+  /* Surface scale: panels sit below the app background, raised controls
+     above it. Components read these, never a literal, so a theme remaps the
+     whole depth ladder in one place. */
+  --bg-panel: #08080a;
+  --bg-surface: #131316;
+  --bg-surface-alt: #121216;
+  --bg-raised: #17171b;
+  --bg-control-alt: #1b1b1f;
+  --bg-control-strong: #1a1a20;
+  --scrollbar-thumb: #1c1c24;
+  /* Border tiers: subtle dividers, strong outlines, hover accents. */
+  --border-subtle: #1a1a22;
+  --border-strong: #2e2e38;
+  --border-bright: #3e3e4a;
+  /* Text tiers for content painted on the surface scale. */
+  --text-strong: #ffffff;
+  --text-dim: #999999;
+  --text-faint: #777777;
+  /* Accent triplet: tints compose from the same hue, so a theme changes the
+     accent once instead of chasing rgba() literals. */
+  --color-cyan-rgb: 0, 180, 216;
+  --color-cyan-bright: #00b3ff;
+  /* Semantic status colors. Every translucent tint is built from the
+     matching -rgb triplet. */
+  --color-danger: #ef4444;
+  --color-danger-rgb: 239, 68, 68;
+  --color-denuvo-hover: #ff6b8a;
+  --color-denuvo-rgb: 255, 59, 95;
+  --color-invalid-red-rgb: 255, 59, 59;
+  --color-nsfw-pink-rgb: 255, 94, 138;
+  --color-delisted-white-rgb: 242, 242, 245;
+  --color-success: #34d399;
+  --color-installed-green-rgb: 16, 185, 129;
+  --color-installing-amber-rgb: 245, 158, 11;
+  --color-warning: #e0b06a;
+  --color-warning-soft: #2a2418;
+  --color-warning-hover: #f0c079;
+  --color-gold: #ffd24d;
+  --color-gold-rgb: 255, 210, 77;
+  --color-gold-ink: #1b1204;
+  /* Translucent whites for hovers and hairline highlights. */
+  --overlay-soft: rgba(255, 255, 255, 0.08);
+  --overlay: rgba(255, 255, 255, 0.14);
+  --overlay-strong: rgba(255, 255, 255, 0.15);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  /* Root scroller lock: without it, scroll chaining from a modal's internal
+     scroll area can reach <html> and scroll the whole window behind the
+     fixed overlay. Body is already overflow:hidden; html needs it too. */
+  overflow: hidden;
+  height: 100%;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--bg-app);
+  color: var(--color-text);
+  overflow: hidden;
+  height: 100%;
+}
+
+/* Custom Dark & Cyan Scrollbar Styling for Edge/WebView2 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-app);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 5px;
+  border: 2px solid var(--bg-app);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-cyan);
+}
+
+/* Firefox scrollbar compatibility support */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--bg-app);
+}

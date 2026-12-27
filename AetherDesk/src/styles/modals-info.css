@@ -1,0 +1,879 @@
+/* ==========================================
+   Apply Crack modal
+   ========================================== */
+.crack-modal-container {
+  width: 620px;
+}
+
+/* Dashed drop zone: click to browse, or drag & drop a file onto it. */
+.crack-drop-zone {
+  width: 100%;
+  min-height: 160px;
+  border: 2px dashed var(--border-color);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  cursor: pointer;
+  text-align: center;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.crack-drop-zone:hover,
+.crack-drop-zone:focus-visible {
+  border-color: var(--color-cyan);
+  background-color: rgba(var(--color-cyan-rgb), 0.05);
+  outline: none;
+}
+
+.crack-drop-zone.drag-over {
+  border-color: var(--color-cyan);
+  background-color: rgba(var(--color-cyan-rgb), 0.1);
+}
+
+.crack-drop-zone.has-file {
+  border-style: solid;
+  border-color: var(--color-cyan);
+}
+
+.crack-drop-hint {
+  color: var(--color-muted);
+  font-size: 14px;
+}
+
+.crack-drop-filename {
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+/* Fixed-width action buttons: identical regardless of the label length. */
+.crack-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.crack-actions .panel-btn {
+  flex: 0 0 220px;
+}
+
+/* Stacked filenames inside the drop zone (multi-file support). */
+.crack-drop-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.crack-drop-filename {
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.crack-options-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Achievement compatibility opt-in row: text on the left, toggle on the right.
+   The toggle itself reuses the app's `.version-switch` (dark track in the
+   palette, cyan when active). */
+.crack-achievement-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 1px 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.crack-achievement-text {
+  color: var(--color-muted);
+  font-size: 12.5px;
+}
+
+/* Custom Checkboxes for Crack Modal options (intuitively designed, dark theme compatible, cyan when checked) */
+.crack-checkbox-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.crack-checkbox-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.crack-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  background-color: var(--border-subtle); /* Dark theme color, no bright white eyesore */
+  border: 1.5px solid var(--color-cyan, #00b4d8); /* Primary color so the box is visible */
+  border-radius: 4px;
+  transition: all 0.2s ease;
+}
+
+/* Crisp SVG checkmark icon when checked */
+.crack-checkbox-box::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  border: solid var(--bg-surface);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform 0.15s ease;
+}
+
+.crack-checkbox-input:checked + .crack-checkbox-box {
+  background-color: var(--color-cyan, #00b4d8);
+  border-color: var(--color-cyan, #00b4d8);
+  box-shadow: 0 0 10px rgba(var(--color-cyan-rgb), 0.35);
+}
+
+.crack-checkbox-input:checked + .crack-checkbox-box::after {
+  transform: rotate(45deg) scale(1);
+}
+
+.crack-checkbox-input:disabled + .crack-checkbox-box {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* Clear ("x") button inside the home search input. */
+.home-search-wrapper .home-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  border-radius: 50%;
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.home-search-wrapper .home-search-clear:hover {
+  color: var(--text-strong);
+  background-color: var(--overlay-soft);
+}
+
+/* Windows Defender exclusion modal. */
+.av-modal-container {
+  width: 560px;
+}
+
+.av-modal-text {
+  color: var(--color-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.av-modal-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  margin-top: 6px;
+}
+
+.av-modal-actions .panel-btn {
+  flex: 0 0 auto;
+}
+
+.av-link-btn {
+  background: none;
+  border: none;
+  color: var(--color-cyan);
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+  transition: color 0.2s ease;
+}
+
+.av-link-btn:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+.av-link-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* =========================================================
+   Uninstall modals — compact, ordered confirm dialogs
+   ========================================================= */
+.uninstall-modal {
+  width: min(460px, calc(100vw - 48px));
+  overflow: hidden;
+}
+
+.uninstall-modal .modal-header {
+  padding: 18px 22px 14px;
+}
+
+.uninstall-modal .modal-title {
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.uninstall-modal-body {
+  padding: 20px 24px 24px !important;
+  gap: 14px !important;
+}
+
+.uninstall-modal-lead {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.uninstall-modal-copy {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  /* Cleanup dialogs put a blank line before the final "Continue?": keep it. */
+  white-space: pre-line;
+}
+
+.uninstall-modal-copy code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--color-cyan);
+  background: rgba(var(--color-cyan-rgb), 0.08);
+  border: 1px solid rgba(var(--color-cyan-rgb), 0.18);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.uninstall-option-card {
+  margin-top: 2px;
+  padding: 4px 0;
+}
+
+/* Label left, custom checkbox right (reuses .crack-checkbox-* visuals). */
+.uninstall-userdata-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+
+.uninstall-userdata-text {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.uninstall-userdata-row:hover .uninstall-userdata-text {
+  color: var(--text-strong);
+}
+
+.uninstall-userdata-row .crack-checkbox-box {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.uninstall-userdata-row .crack-checkbox-input:disabled + .crack-checkbox-box {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.uninstall-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: stretch;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.uninstall-btn {
+  flex: 1 1 0;
+  min-height: 42px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-control);
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 10px 14px;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    opacity 0.2s ease;
+}
+
+.uninstall-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+.uninstall-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.uninstall-btn-primary {
+  background: rgba(var(--color-cyan-rgb), 0.14);
+  border-color: rgba(var(--color-cyan-rgb), 0.45);
+  color: var(--color-cyan);
+}
+
+.uninstall-btn-primary:hover:not(:disabled) {
+  background: rgba(var(--color-cyan-rgb), 0.22);
+  border-color: var(--color-cyan);
+  color: var(--text-strong);
+}
+
+.uninstall-btn-danger {
+  background: rgba(var(--color-denuvo-rgb), 0.12);
+  border-color: rgba(var(--color-denuvo-rgb), 0.45);
+  color: var(--color-denuvo-hover);
+}
+
+.uninstall-btn-danger:hover:not(:disabled) {
+  background: rgba(var(--color-denuvo-rgb), 0.2);
+  border-color: var(--color-denuvo);
+  color: var(--text-strong);
+}
+
+.uninstall-btn-secondary {
+  background: var(--bg-field);
+  color: var(--color-muted);
+}
+
+.uninstall-btn-secondary:hover:not(:disabled) {
+  color: var(--text-strong);
+  border-color: var(--border-bright);
+  background: var(--bg-control-strong);
+}
+
+/* Card action row: supports secondary Info + primary action without duplicating card markup. */
+.game-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.game-download-btn.secondary {
+  border-color: var(--border-bright);
+  color: var(--color-muted);
+}
+
+.game-download-btn.secondary:hover {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+  color: var(--color-cyan);
+}
+
+/* Game Info modal */
+.info-modal-container {
+  width: 860px;
+  max-height: 88vh;
+}
+
+.info-modal-body {
+  overflow-y: auto;
+  max-height: calc(88vh - 58px);
+}
+
+.info-loading {
+  color: var(--color-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 18px 0;
+}
+
+.info-hero {
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+  min-height: 130px;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.info-hero .game-cover-wrapper {
+  width: 92px;
+  min-height: 130px;
+  border-radius: 9px 0 0 9px;
+}
+
+.info-hero-text {
+  padding: 14px 16px 14px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.info-hero-text h2 {
+  color: var(--text-strong);
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.info-hero-text p {
+  color: var(--color-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.info-section {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.info-section-title {
+  padding: 10px 14px;
+  color: var(--color-cyan);
+  font-size: 11px;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.info-section-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.info-row {
+  display: grid;
+  grid-template-columns: 155px minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.info-row:last-child {
+  border-bottom: none;
+}
+
+.info-label {
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.info-value {
+  color: var(--text-strong);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Long lists (e.g. Categories) are clamped to at most 2 lines. */
+.info-value-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.info-screenshot-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 12px 14px 14px;
+}
+
+.info-screenshot-link {
+  flex: 0 0 220px;
+  height: 124px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface-alt);
+  transition:
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.info-screenshot-link:hover {
+  border-color: var(--color-cyan);
+  transform: translateY(-1px);
+}
+
+.info-screenshot-link img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* Info modal layout hardening: the modal itself stays inside the window and only
+   the body scrolls, so Screenshots and Cache Freshness are reachable even at the
+   minimum supported app size. */
+.info-modal-container {
+  width: min(860px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 56px);
+  overflow: hidden;
+}
+
+.info-modal-container .modal-header {
+  flex: 0 0 auto;
+}
+
+.info-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* The hero cover uses the same contained, rounded visual language as Store and
+   Library cards instead of being flush/squared against the hero panel edge. */
+.info-hero {
+  align-items: center;
+  min-height: 154px;
+  padding: 12px;
+  overflow: hidden;
+}
+
+.info-hero .game-cover-wrapper {
+  flex: 0 0 92px;
+  width: 92px;
+  height: 130px;
+  min-height: 130px;
+  border-radius: var(--radius-card-cover);
+}
+
+.info-hero-text {
+  padding: 0;
+}
+
+.info-screenshot-strip {
+  max-width: 100%;
+  padding: 12px 14px 16px;
+  scroll-snap-type: x proximity;
+}
+
+.info-screenshot-link {
+  scroll-snap-align: start;
+}
+
+@media (max-width: 760px) {
+  .info-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .info-row {
+    grid-template-columns: 130px minmax(0, 1fr);
+  }
+
+  .info-screenshot-link {
+    flex-basis: 180px;
+    height: 102px;
+  }
+}
+
+/* Settings dropdown used for Store currency. */
+
+/* Final Info modal layout: fixed-to-viewport container, body scrolls. */
+.info-modal-container {
+  height: min(780px, calc(100vh - 56px));
+  max-height: calc(100vh - 56px);
+}
+
+.info-section-full {
+  grid-column: 1 / -1;
+}
+
+/* Long values should never stretch the card excessively; they get their own
+   internal scroll area instead. */
+.info-row {
+  align-items: start;
+}
+
+.info-value {
+  max-height: 98px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* Screenshot strip is a full-width normal InfoSection between hero and details. */
+.info-screenshot-strip {
+  min-height: 172px;
+  align-items: center;
+}
+
+.info-screenshot-link {
+  flex: 0 0 270px;
+  height: 152px;
+  padding: 0;
+  cursor: zoom-in;
+  appearance: none;
+}
+
+/* Fullscreen screenshot preview. */
+.info-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 34px 84px;
+}
+
+/* Stage: sized by the screenshot's aspect ratio (inline style, known from the
+   cached thumbnail) and capped by the viewport on both axes. The thumbnail
+   placeholder and the full image are stacked in the same box, so switching
+   never leaves an empty frame and nothing jumps when the full image lands.
+   The fallback (no ratio yet) is the classic 16:9 Steam screenshot. */
+.info-lightbox-content {
+  position: relative;
+  display: grid;
+  width: min(1200px, 100%, calc(90vh * 16 / 9));
+  max-width: 100%;
+  max-height: 90vh;
+  aspect-ratio: 16 / 9;
+  min-width: 240px;
+  min-height: 160px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--overlay);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.75);
+  background: #050507;
+}
+
+.info-lightbox-content img {
+  grid-area: 1 / 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.info-lightbox-placeholder {
+  filter: blur(1.5px);
+  transform: scale(1.01); /* hides the blurred edge fringe */
+}
+
+.info-lightbox-full {
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.info-lightbox-content.is-loaded .info-lightbox-full {
+  opacity: 1;
+}
+
+.info-lightbox-content.is-loaded .info-lightbox-placeholder {
+  visibility: hidden;
+}
+
+.info-lightbox-content.is-error .info-lightbox-full {
+  visibility: hidden;
+}
+
+.info-lightbox-error {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 90, 90, 0.5);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.info-lightbox-spinner {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: var(--color-cyan);
+  animation: info-lightbox-spin 0.8s linear infinite;
+  z-index: 2;
+  pointer-events: none;
+}
+
+@keyframes info-lightbox-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.info-lightbox-counter {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid var(--overlay);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.info-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.68);
+  color: var(--text-strong);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 3;
+}
+
+.info-lightbox-close:hover {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+}
+
+/* Prev/Next live on the overlay, anchored to the viewport edges (inside the
+   25% hover zones that reveal them) independently of the image width. */
+.info-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 10;
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.9));
+  transition:
+    opacity 0.25s ease,
+    color 0.2s ease,
+    transform 0.2s ease,
+    filter 0.2s ease;
+}
+
+.info-lightbox-nav.visible,
+.info-lightbox-nav:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.info-lightbox-nav:hover {
+  color: var(--color-cyan);
+  filter: drop-shadow(0 0 16px rgba(var(--color-cyan-rgb), 0.95)) drop-shadow(0 2px 10px rgba(0, 0, 0, 0.9));
+  transform: translateY(-50%) scale(1.18);
+}
+
+.info-lightbox-nav.prev {
+  left: 20px;
+}
+
+.info-lightbox-nav.next {
+  right: 20px;
+}
+
+/* Square Local Import FAB button in Store bottom-right corner */
+.store-local-fab {
+  position: fixed;
+  bottom: 28px;
+  right: 32px;
+  width: 44px;
+  height: 44px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--color-cyan);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 50;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  transition: all 0.2s ease;
+}
+
+.store-local-fab:hover {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+  color: var(--text-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(var(--color-cyan-rgb), 0.3);
+}
+
+@media (max-width: 760px) {
+  .info-screenshot-link {
+    flex-basis: 220px;
+    height: 124px;
+  }
+}

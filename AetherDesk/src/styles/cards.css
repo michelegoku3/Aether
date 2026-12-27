@@ -1,0 +1,592 @@
+/* ==========================================
+   STORE VIEW STYLING (10 rows x 2 columns grid)
+   ========================================== */
+
+.store-view {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden; /* Bulletproof: prevent any horizontal scrollbar on small windows */
+  padding: 24px 32px; /* Narrower margins */
+  display: flex;
+  flex-direction: column;
+  gap: 12px; /* Reduced spacing */
+}
+
+.store-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.store-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.store-subtitle {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.store-separator {
+  height: 1px;
+  min-height: 1px;
+  flex-shrink: 0;
+  background-color: var(--overlay-soft);
+  width: 100%;
+  margin: 2px 0; /* Same separator used by Store and Library */
+}
+
+/* Search bar styling */
+.store-search-form {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  position: relative;
+  z-index: 20;
+}
+
+.store-suggest-wrap {
+  position: relative;
+  flex-grow: 1;
+}
+
+.store-search-input {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  box-sizing: border-box;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 36px 10px 16px;
+  color: var(--text-strong);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.store-search-input:focus {
+  border-color: var(--color-cyan);
+}
+
+.store-search-btn {
+  background-color: var(--color-cyan);
+  border: none;
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 24px;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.store-search-btn:hover {
+  opacity: 0.9;
+}
+
+/* 10 rows x 2 columns Grid Layout */
+.store-grid {
+  display: grid;
+  grid-template-columns: repeat(
+    2,
+    minmax(0, 1fr)
+  ); /* Crucial: minmax(0, 1fr) lets columns shrink below text width, preventing overflow! */
+  grid-auto-rows: 130px; /* Increased card height */
+  gap: 16px;
+  margin-top: 4px; /* Reduced grid top margin */
+  width: 100%;
+  max-width: 100%; /* Forces the grid container to strictly stay within the store width */
+}
+
+/* Game Card Component (Horizontal Layout) */
+.store-game-card {
+  /* Do NOT use `content-visibility: auto` on this card: per the spec
+     (CSS Containment L2) it ALWAYS enables `layout`/`style`/`paint`
+     containment on the element, even inside the viewport — only skipping
+     rendering is conditioned on visibility. Paint containment clips
+     `overflow: visible` and the AVAILABLE / INSTALLED / FIX PINS badges
+     (positioned -8px past the border) end up cut off.
+     Covers are already lazy (`GameCover`) and the grid sets the height, so
+     the paint cost of off-viewport cards is already negligible. */
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-card);
+  display: flex;
+  overflow: visible; /* Changed to visible to let the superimposed badge pop out! */
+  position: relative; /* Added relative positioning context for the absolute badge */
+  min-width: 0; /* Crucial: allows the card to shrink below text width, preventing overflow! */
+  width: 100%;
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease;
+}
+
+/* Marker borders (NSFW pink, delisted white): the cover sits flush against
+   the card edge and would overlap the 1px border, so marked cards inset
+   their content slightly and the border stays fully visible. */
+.store-game-card.nsfw {
+  border-color: var(--color-nsfw-pink);
+  box-shadow: 0 0 10px rgba(var(--color-nsfw-pink-rgb), 0.25);
+  padding: 4px;
+}
+
+.store-game-card.nsfw:hover {
+  border-color: var(--color-nsfw-pink-hover);
+}
+
+.store-game-card.delisted {
+  border-color: var(--color-delisted-white);
+  box-shadow: 0 0 10px rgba(var(--color-delisted-white-rgb), 0.18);
+  padding: 4px;
+}
+
+.store-game-card.delisted:hover {
+  border-color: var(--color-delisted-white-hover);
+}
+
+.store-game-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+}
+
+/* `Fix Pins`: white on red in the top-right corner, same shape and position as
+   the Installed/Available badges (only one of the three is ever shown). It is
+   clickable and opens the version editor, where the malformed line is marked
+   in red. Shown only for a Lua that exists and whose malformed call is active:
+   an `Available` game has no file yet, so nothing to repair. */
+.badge-fix-pins {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background-color: var(--color-invalid-red);
+  color: var(--text-strong);
+  font-size: 10px;
+  font-weight: 700;
+  font-family: inherit;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(var(--color-invalid-red-rgb), 0.4);
+  letter-spacing: 0.5px;
+  border: 1px solid var(--overlay-strong);
+  z-index: 10;
+  cursor: pointer;
+  animation: badgePopIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  transition:
+    background-color 0.15s,
+    transform 0.15s;
+}
+
+/* Installed game with pins to fix: one badge, wearing Installed's green as its
+   outline. The padding shrinks by the extra border so the badge keeps the same
+   footprint as the other two. */
+.badge-fix-pins--installed {
+  border: 2px solid var(--color-installed-green);
+  padding: 3px 9px;
+  box-shadow:
+    0 4px 10px rgba(var(--color-invalid-red-rgb), 0.4),
+    0 0 0 1px rgba(var(--color-installed-green-rgb), 0.35);
+}
+
+.badge-fix-pins:hover {
+  background-color: var(--color-invalid-red-hover);
+  transform: translateY(-1px);
+}
+
+/* Superimposed availability badge in the top-right corner, protruding slightly */
+.badge-available {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background-color: var(--color-cyan);
+  color: var(--text-strong);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(var(--color-cyan-rgb), 0.4);
+  z-index: 10;
+  letter-spacing: 0.5px;
+  border: 1px solid var(--overlay-strong);
+  animation: badgePopIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+/* Same visual language as the cyan Available badge, but red for Denuvo-protected games. */
+.badge-available.denuvo {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 4px 10px rgba(var(--color-denuvo-rgb), 0.4);
+}
+
+.badge-installed {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background-color: var(--color-installed-green);
+  color: var(--text-strong);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(var(--color-installed-green-rgb), 0.4);
+  z-index: 10;
+  letter-spacing: 0.5px;
+  border: 1px solid var(--overlay-strong);
+  animation: badgePopIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+/* Steam is writing this game right now: it has an appmanifest, no complete
+   content yet. Same shape as the other two badges, amber instead of green, so
+   the state reads at a glance without competing with the Installed colour. */
+.badge-installing {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background-color: var(--color-installing-amber);
+  color: var(--color-gold-ink);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(var(--color-installing-amber-rgb), 0.4);
+  z-index: 10;
+  letter-spacing: 0.5px;
+  border: 1px solid var(--overlay-strong);
+  animation: badgePopIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.library-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  position: relative;
+}
+
+.library-count {
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 500;
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-search-panel {
+  flex: 0 1 380px;
+  width: 380px;
+  max-width: 100%;
+  position: relative;
+  z-index: 20;
+}
+
+.library-search-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.library-search-input {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0 34px 0 14px;
+  color: var(--text-strong);
+  font-size: 13px;
+  outline: none;
+  box-sizing: border-box;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.library-search-input:focus {
+  border-color: var(--color-cyan);
+  box-shadow: 0 0 0 2px rgba(var(--color-cyan-rgb), 0.08);
+}
+
+.library-search-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.library-search-input::placeholder {
+  color: var(--color-muted);
+}
+
+/* Square icon buttons in the Library toolbar (filter cycle + refresh).
+   Same footprint so the pair stays visually balanced. */
+.library-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 0;
+  flex-shrink: 0;
+}
+
+.library-icon-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-strong);
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.2s ease;
+}
+
+.library-icon-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.library-icon-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+}
+
+.library-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.library-icon-btn--hidden {
+  display: none;
+}
+
+/* Active filter states use a colored glyph so the mode is obvious at a glance. */
+.library-icon-btn.active.filter-installed {
+  color: var(--color-installed-green);
+  border-color: rgba(var(--color-installed-green-rgb), 0.55);
+  background-color: rgba(var(--color-installed-green-rgb), 0.1);
+}
+
+.library-icon-btn.active.filter-installed:hover:not(:disabled) {
+  color: var(--color-success);
+  border-color: var(--color-installed-green);
+}
+
+.library-icon-btn.active.filter-missing {
+  color: var(--color-denuvo);
+  border-color: rgba(var(--color-denuvo-rgb), 0.55);
+  background-color: rgba(var(--color-denuvo-rgb), 0.1);
+}
+
+.library-icon-btn.active.filter-missing:hover:not(:disabled) {
+  color: var(--color-denuvo-hover);
+  border-color: var(--color-denuvo);
+}
+
+/* Installing: the amber the badge uses, so the filter and the cards agree. */
+.library-icon-btn.active.filter-installing {
+  color: var(--color-installing-amber);
+  border-color: rgba(var(--color-installing-amber-rgb), 0.55);
+  background-color: rgba(var(--color-installing-amber-rgb), 0.1);
+}
+
+.library-icon-btn.active.filter-installing:hover:not(:disabled) {
+  color: var(--color-installing-amber);
+  border-color: var(--color-installing-amber);
+}
+
+@keyframes badgePopIn {
+  from {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* Vertical 2:3 Cover Artwork */
+.game-cover-wrapper {
+  width: 90px; /* Increased image width for more breathing room */
+  /* No fixed height: in the card's row flexbox the wrapper stretches to the
+     full card height, and the rounded corners keep it visually inside the
+     card (the image must never stick out of it or square off its corners). */
+  position: relative;
+  background-color: var(--bg-control-alt);
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card-cover);
+}
+
+/* Marked cards (NSFW pink / delisted white) inset their content by 4px, so
+   the cover radius tightens to nest cleanly inside the marker border. */
+.store-game-card.nsfw .game-cover-wrapper,
+.store-game-card.delisted .game-cover-wrapper {
+  border-radius: var(--radius-card-cover-inset);
+}
+
+.game-cover-image {
+  display: block; /* no inline-image baseline gap below the cover */
+  width: 100%;
+  height: 100%;
+  object-fit: cover; /* aspect ratio always preserved: crop, never deform */
+  object-position: center;
+  position: relative;
+  z-index: 2;
+  background-color: var(--bg-control-strong);
+}
+
+.game-cover-image.landscape {
+  object-fit: contain;
+  padding: 6px;
+  background-color: transparent;
+}
+
+.game-cover-backdrop {
+  position: absolute;
+  inset: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+  object-fit: cover;
+  filter: blur(12px);
+  opacity: 0.35;
+  transform: scale(1.08);
+  z-index: 1;
+}
+
+.game-cover-wrapper.landscape::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.35));
+  z-index: 1;
+  pointer-events: none;
+}
+
+.game-cover-fallback {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 800;
+  color: #2d2d35;
+  background-color: var(--bg-control-strong);
+  z-index: 1;
+}
+
+/* Game Info Column */
+.game-info-wrapper {
+  flex-grow: 1;
+  padding: 15px 20px; /* Slight increase in padding */
+  display: flex;
+  flex-direction: column;
+  justify-content: center; /* Centering content vertically */
+  gap: 12px; /* Breathing room between details and button */
+  min-width: 0; /* Prevents text overflow breaks */
+}
+
+.game-details {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0; /* Crucial: allows details text to shrink, letting text-overflow trigger! */
+  width: 100%;
+}
+
+.game-name {
+  font-size: 17px; /* Increased font size slightly */
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.game-appid {
+  font-size: 12.5px; /* Increased font size slightly */
+  font-family: monospace;
+  color: var(--color-muted);
+}
+
+/* Mini Compact Download Button */
+.game-download-btn {
+  background: none;
+  border: 1px solid var(--color-cyan);
+  border-radius: 6px;
+  color: var(--color-cyan);
+  font-size: 13px; /* Increased slightly */
+  font-weight: 600;
+  padding: 5px 14px;
+  cursor: pointer;
+  align-self: flex-start;
+  transition: all 0.2s ease;
+}
+
+.game-download-btn:hover {
+  background-color: var(--color-cyan);
+  color: var(--text-strong);
+}
+
+.store-no-results {
+  grid-column: span 2;
+  text-align: center;
+  padding: 40px 0;
+  color: var(--color-muted);
+  font-size: 14px;
+}
+
+/* Pagination row */
+.store-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  margin-top: 15px;
+  padding-bottom: 10px;
+}
+
+.pagination-btn {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 16px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pagination-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+}
+
+.pagination-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.pagination-info {
+  font-size: 13px;
+  color: var(--color-muted);
+  font-weight: 500;
+}

@@ -337,7 +337,7 @@ rewrites them on exit and while an update runs.
 | A Desk-only setting | `core/settings_model.rs` + repository + Settings UI. |
 | A store provider | `providers/<name>.rs` implementing `ManifestSource` + its dispatch from `application/store/` + tests. A provider whose build runs remotely (`acquire_server_job` in `application/store/concurrency.rs`) keeps the per-AppID lock for the whole job and releases the provider lane right after the start, so a minutes-long build cannot starve the others. |
 | A manifest consumer | `manifest/resolver.rs` (never a private lookup) + the completeness gate. |
-| A modal or view | `src/modals/` or `src/views/` + a section in `style.css` + a Vitest test next to it. |
+| A modal or view | `src/modals/` or `src/views/` + a partial under `src/styles/` (imported by `src/style.css`) + a Vitest test next to it. |
 | A field shown in the Library | `steam/` (source of truth) → `commands/library.rs` → `src/types/` and the hook. |
 | A process-lifetime cache | the cache module's `clear_*` + `core/cache_reset.rs` + an inline test. |
 | An on-demand external tool | `external_tools/catalog.rs` (pinned version + URL + SHA-256) + `external_tools/installer.rs` + `ExternalToolInstallModal` + `Licenses/CREDITS.md`. |

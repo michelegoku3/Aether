@@ -1,0 +1,1014 @@
+/* ==========================================
+   LOGS VIEW (Real-Time Terminal Console)
+   ========================================== */
+.log-view-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  padding: 24px 32px;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.log-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.log-view-container .settings-select {
+  width: 105px;
+  min-width: 105px;
+}
+
+.log-view-terminal-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 15px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(20, 20, 24, 0.92);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--color-muted);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    opacity 0.15s ease;
+}
+
+.log-view-terminal-wrap:hover .log-copy-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.log-copy-btn:hover {
+  color: var(--text-strong);
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+.log-copy-btn.copied {
+  color: var(--color-installed-green);
+  border-color: var(--color-installed-green);
+}
+
+.log-view-terminal {
+  flex: 1 1 auto;
+  min-height: 0;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 14px 10px 14px 18px;
+  overflow-y: auto;
+  font-family: 'Consolas', 'Cascadia Code', 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.4);
+}
+
+.log-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-line.error {
+  color: var(--color-danger);
+  font-weight: 600;
+}
+
+.log-line.warn {
+  color: var(--color-installing-amber);
+  font-weight: 500;
+}
+
+.log-line.debug {
+  color: var(--color-muted);
+}
+
+.log-line.trace {
+  color: var(--text-faint);
+}
+
+.log-empty-state {
+  margin: auto;
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+/* Shared button hover (Online panel footer and any .modal-btn usage):
+   lights up and outlines with the primary color, like the other buttons. */
+.modal-btn {
+  transition:
+    filter 0.15s ease,
+    transform 0.05s ease,
+    box-shadow 0.15s ease;
+}
+.modal-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+  box-shadow:
+    0 0 0 1px var(--color-cyan),
+    0 0 12px rgba(var(--color-cyan-rgb), 0.35);
+}
+.modal-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.modal-btn:disabled {
+  cursor: not-allowed;
+}
+
+/* ==========================================
+   ONLINE CHOICE POPUP (option rows)
+   ==========================================
+   Palette discipline (see :root tokens):
+   - HOVER    → neutral elevation only (bg token + lighter border + brighter
+                text), exactly like .nav-item:hover. An accent on hover would
+                compete with the selected state and with UCO2's purple.
+   - SELECTED → primary accent (cyan) for the three presence modes; semantic
+                --color-uco2 for the UCO2 toggle. One accent per meaning.
+   - DISABLED → faded, non interactive.
+   Geometry: three FIXED columns (title 110px / badge 62px / hint flex) so
+   titles, ACTIVE badges and hints start at the exact same x in every row. */
+.online-choice-option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 8px;
+  background: var(--bg-control-alt);
+  border: 1px solid var(--border-strong);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+/* Hover: only on NOT-yet-selected rows — a selected row is not
+   clickable (no-op), so no hover feedback and default cursor.
+   The selected UCO2 row is the exception: clicking reopens its panel. */
+.online-choice-option:hover:not(:disabled):not(.online-choice-option--selected) {
+  background-color: var(--bg-item-hover);
+  border-color: var(--border-bright);
+  color: var(--text-strong);
+}
+
+.online-choice-option:disabled {
+  cursor: not-allowed;
+}
+
+/* Selected: UNIFORM 1px border on all sides (no inner bar thickening
+   the left side) + light accent tint. The tint derives from the token via
+   color-mix, like .settings-alert: change the token, the tint follows.
+   `--selected` is the common marker (excludes hover);
+   `--selected-uco2` is only the accent refinement (BEM stack). */
+.online-choice-option--selected {
+  border-color: var(--color-cyan);
+  background-color: color-mix(in srgb, var(--color-cyan) 8%, transparent);
+  color: var(--text-strong);
+  cursor: default;
+}
+
+.online-choice-option--selected-uco2 {
+  border-color: var(--color-uco2);
+  background-color: color-mix(in srgb, var(--color-uco2) 8%, transparent);
+  color: var(--text-strong);
+  /* Active UCO2 stays interactive (clicking reopens the panel): pointer
+     cursor and hover that intensifies its OWN tint, never neutral gray. */
+  cursor: pointer;
+}
+
+.online-choice-option--selected-uco2:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-uco2) 14%, transparent);
+}
+
+.online-choice-option--blocked {
+  opacity: 0.4;
+}
+
+.online-choice-option__title {
+  flex: 0 0 110px;
+  flex-shrink: 0;
+}
+
+.repair-option__title {
+  flex: 0 0 168px;
+  flex-shrink: 0;
+}
+
+.online-choice-option__badge-col {
+  flex: 0 0 62px;
+  flex-shrink: 0;
+}
+
+.online-choice-option__hint {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-muted);
+  line-height: 1.4;
+}
+
+.online-choice-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--color-cyan);
+}
+
+.online-choice-badge--uco2 {
+  color: var(--color-uco2);
+}
+
+/* Inline path that opens a folder.
+   Interactivity only: color and background come from `.settings-path`. */
+.settings-path-clickable {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  transition: background 0.15s ease;
+}
+.settings-path-clickable:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Variant for paths whose truncation is already done in JS (e.g. OnlinePanel
+   uses shortenPath): no CSS ellipsis, text may wrap. */
+.settings-path--wide {
+  max-width: none;
+  white-space: normal;
+  overflow: visible;
+}
+
+/* ── Change Version modal: tabs (Manual / Auto) ──────────────────────── */
+
+.version-tabs {
+  display: flex;
+  gap: 6px;
+  /* Horizontal padding matches the modal body (24px) so the tab strip is
+     exactly as wide as the content below it. */
+  padding: 12px 24px 0;
+}
+
+.version-tab {
+  flex: 1 1 0%;
+  background-color: var(--bg-surface-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 12px;
+  border-radius: 8px 8px 0 0;
+  border-bottom: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.version-tab:hover {
+  color: var(--color-text);
+}
+
+.version-tab.active {
+  background-color: var(--bg-control);
+  color: var(--color-cyan-bright);
+  border-color: rgba(var(--color-cyan-rgb), 0.4);
+  box-shadow: inset 0 -2px 0 var(--color-cyan-bright);
+}
+
+/* Wrapper of the disabled Auto tab: anchors the tooltip that explains why the
+   tab is broken and the maintenance badge that protrudes from its corner. */
+.version-tab-wrap {
+  position: relative;
+}
+
+/* Same shape, weight and pop-in as the Installed/Installing/Available badges on
+   the game cards, amber because maintenance is a temporary state rather than a
+   fault. It sits past the corner of the tab: the strip keeps 12px of top
+   padding and never clips, which is what the overhang needs. */
+.version-tab-badge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  background-color: var(--color-installing-amber);
+  color: var(--color-gold-ink);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(var(--color-installing-amber-rgb), 0.4);
+  z-index: 10;
+  letter-spacing: 0.5px;
+  border: 1px solid var(--overlay-strong);
+  animation: badgePopIn 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  /* Decorative only: the hover that shows the reason belongs to the wrapper. */
+  pointer-events: none;
+}
+
+.version-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 2px;
+}
+
+/* Auto+Builds merged tab */
+
+.version-auto-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
+.version-build-input-wrap {
+  position: relative;
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.version-build-input-wrap .version-build-input {
+  width: 100%;
+  padding-right: 34px; /* leave room for the clear × */
+}
+
+.version-build-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  border-radius: 50%;
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.version-build-clear:hover {
+  color: var(--text-strong);
+  background-color: var(--overlay-soft);
+}
+
+.version-star-filter-btn {
+  background-color: var(--bg-surface-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-faint);
+  font-size: 18px;
+  width: 38px;
+  min-width: 38px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+}
+
+.version-star-filter-btn:hover {
+  color: var(--color-gold);
+  border-color: rgba(var(--color-gold-rgb), 0.27);
+}
+
+.version-star-filter-btn.active {
+  color: var(--color-gold);
+  background-color: rgba(var(--color-gold-rgb), 0.08);
+  border-color: rgba(var(--color-gold-rgb), 0.4);
+}
+
+.version-build-input {
+  width: 100%;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+  padding: 10px 14px;
+  outline: none;
+  transition: border-color 0.2s ease;
+}
+
+.version-build-input:focus {
+  border-color: var(--color-cyan-bright);
+}
+
+.version-report {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Builds list */
+
+.version-refresh-btn {
+  background-color: var(--bg-surface-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-dim);
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.version-refresh-btn:hover {
+  color: var(--text-strong);
+  border-color: rgba(var(--color-cyan-rgb), 0.4);
+}
+
+.version-builds-empty {
+  color: var(--text-faint);
+  font-size: 13px;
+  text-align: center;
+  padding: 24px 0;
+}
+
+.version-build-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.version-build-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--bg-panel);
+  padding: 10px 12px;
+  transition: border-color 0.2s ease;
+}
+
+.version-build-row:hover {
+  border-color: rgba(var(--color-cyan-rgb), 0.27);
+}
+
+.version-build-star {
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition:
+    color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.version-build-star:hover {
+  transform: scale(1.15);
+}
+
+.version-build-star.saved {
+  color: var(--color-gold);
+}
+
+.version-build-main {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.version-build-title {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.version-build-meta {
+  display: flex;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.version-build-date {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.version-build-bid {
+  color: var(--color-cyan-bright);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.version-build-use {
+  flex: 0 0 auto;
+  padding: 7px 16px;
+  font-size: 12px;
+}
+
+/* Live progress bar shown during apply_game_version, driven by
+   `versioning://progress` events from the backend. Uses the same cyan accent
+   as every other progress indicator; the label sits underneath so the message
+   never gets clipped by the bar. */
+.version-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+  flex-shrink: 0;
+}
+
+.version-progress-bar {
+  width: 100%;
+  height: 6px;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.version-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--color-cyan), var(--color-cyan-bright));
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.version-progress-label {
+  font-size: 11.5px;
+  color: var(--color-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.acquisition-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.acquisition-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.acquisition-cancel-btn:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: rgba(255, 92, 92, 0.55);
+  background: rgba(255, 92, 92, 0.16);
+}
+
+.acquisition-cancel-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* The AETHER panel shows the same bar for a portable AetherDesk update, in the
+   column width the panel alerts use. */
+.aether-update-progress {
+  width: 460px;
+  align-self: center;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ */
+/* Online modals — OnlineChoiceModal (oc-*) / OnlinePanel (op-*)      */
+/* ------------------------------------------------------------------ */
+
+.oc-container {
+  width: 600px;
+  max-height: 86vh;
+}
+
+.oc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.oc-header-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-muted);
+}
+
+.oc-close {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 20px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.oc-body {
+  padding: 22px 24px;
+}
+
+.oc-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.oc-banner-text {
+  flex: 1;
+}
+
+.oc-banner-clean {
+  flex: none;
+  padding: 4px 12px;
+  background: var(--color-warning);
+  color: var(--color-warning-soft);
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.oc-banner-clean:hover:not(:disabled) {
+  background: var(--color-warning-hover);
+}
+
+.oc-banner-clean:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.oc-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.op-container {
+  width: 720px;
+  max-height: 86vh;
+}
+
+.op-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.op-header-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.op-close {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 20px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.op-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  max-height: 62vh;
+}
+
+.op-box {
+  background: var(--bg-raised);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.op-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.65;
+  margin-bottom: 8px;
+}
+
+.op-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.op-label {
+  font-size: 12px;
+  opacity: 0.75;
+  min-width: 150px;
+}
+
+.op-input {
+  background: var(--bg-control-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--color-text);
+  padding: 6px 8px;
+  font-size: 13px;
+  flex: 1;
+  min-width: 160px;
+}
+
+.op-chip {
+  padding: 2px 10px;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.op-chip--off {
+  background: var(--border-strong);
+  color: var(--text-dim);
+}
+
+.op-warn {
+  color: var(--color-warning);
+}
+
+.op-error {
+  color: var(--color-danger);
+}
+
+.op-ok {
+  color: var(--color-success);
+}
+
+.op-muted {
+  opacity: 0.6;
+}
+
+.op-path-link {
+  word-break: break-all;
+}
+
+.op-sub {
+  margin-top: 6px;
+}
+
+.op-notices {
+  margin-top: 4px;
+}
+
+.op-note-warn {
+  margin-top: 4px;
+  color: var(--color-warning);
+}
+
+.op-footer {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-color);
+}
+
+.op-footer-btn {
+  flex: 1;
+  max-width: 160px;
+  min-width: 140px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.op-btn {
+  background: var(--color-cyan);
+  color: var(--bg-panel);
+  border: none;
+  border-radius: 8px;
+}
+
+.op-btn--ghost {
+  background: var(--border-color);
+  color: var(--color-text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+.op-btn--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.op-checkbox-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.op-checkbox-desc {
+  flex: 1;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.op-checkbox-label {
+  margin-left: auto;
+}
+
+/* =========================================================
+   Workshop report popup
+   ========================================================= */
+.workshop-report-modal {
+  width: min(640px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+
+.workshop-report-body {
+  padding: 20px 24px 24px !important;
+  gap: 14px !important;
+  min-height: 0;
+}
+
+.workshop-report-summary {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.workshop-report-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.workshop-report-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workshop-report-section-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.workshop-report-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--bg-panel);
+  padding: 12px 14px;
+}
+
+.workshop-report-row-main {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.workshop-report-row-name {
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workshop-report-row-meta {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 3px;
+}
+
+.workshop-report-row-manifest {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.workshop-report-row-reason {
+  color: var(--color-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-top: 4px;
+}
+
+.workshop-report-badge {
+  flex: 0 0 auto;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  color: var(--color-muted);
+  background: rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+}
+
+.workshop-report-badge.error {
+  color: var(--color-invalid-red-hover);
+  border-color: rgba(var(--color-invalid-red-rgb), 0.35);
+  background: var(--color-invalid-red-soft);
+}
+
+.workshop-report-note {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}

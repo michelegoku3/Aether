@@ -1,0 +1,685 @@
+/* ==========================================
+   SETTINGS VIEW STYLING
+   ========================================== */
+
+.settings-view {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.settings-subtitle {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.settings-separator {
+  height: 1px;
+  background-color: var(--border-color);
+  width: 100%;
+  margin: 2px 0;
+}
+
+.settings-alert {
+  padding: 12px 20px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  white-space: pre-wrap;
+  animation: fadeIn 0.2s ease;
+}
+
+/* Compact variant for alerts inside popups/modals: less chrome, smaller text.
+   Replaces the repeated inline `padding/fontSize` styles (DRY). */
+.settings-alert--compact {
+  padding: 10px 15px;
+  font-size: 12px;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.settings-alert.info {
+  background-color: rgba(var(--color-cyan-rgb), 0.08);
+  border-color: rgba(var(--color-cyan-rgb), 0.25);
+  color: var(--color-cyan);
+}
+
+.settings-alert.success {
+  background-color: rgba(var(--color-installed-green-rgb), 0.08);
+  border-color: rgba(var(--color-installed-green-rgb), 0.25);
+  color: var(--color-installed-green);
+}
+
+.settings-alert.error {
+  background-color: rgba(var(--color-danger-rgb), 0.08);
+  border-color: rgba(var(--color-danger-rgb), 0.25);
+  color: var(--color-danger);
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 10px;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Provider panels (Hubcap, Ryuu, LuaTools) read as separate blocks inside the
+   Providers section: the wider gap keeps their labels from crowding the
+   previous panel's input. */
+.settings-providers {
+  gap: 15px;
+}
+
+/* Settings toggle row: label on the left, switch on the right.
+   Mirrors the CrackModal achievement row; the switch itself reuses the
+   shared `.version-switch` (dark track, cyan when active). */
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 0;
+  user-select: none;
+}
+
+/* A row nested directly under a description (Providers account state): the
+   parent already supplies the gap, so the row's own padding would double it. */
+.settings-toggle-row--flush {
+  padding: 0;
+}
+
+.settings-toggle-text {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+/* Stacked variant of a settings row (label above description above input),
+   used by free-text fields such as Custom game display name and Steam
+   Installation Path. Replaces the repeated inline style object (DRY). */
+.settings-field-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.settings-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.settings-desc {
+  font-size: 11.5px;
+  color: var(--color-muted);
+  line-height: 1.4;
+}
+
+/* Provider key panels: label with a right-aligned badge (usage count, daily
+   limit), so the three panels share one header rhythm. */
+.settings-provider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.settings-provider-badge {
+  font-size: 12px;
+  color: var(--color-muted);
+  font-weight: 700;
+  margin-left: 12px;
+  white-space: nowrap;
+}
+
+.settings-provider-badge--expired {
+  color: var(--color-danger);
+}
+
+/* Inline validation message under a settings input (e.g. a malformed App ID).
+   Mirrors the `.settings-alert.error` accent without the alert chrome. */
+.settings-error {
+  font-size: 11.5px;
+  color: var(--color-danger);
+  line-height: 1.4;
+}
+
+/* Note under a settings control: same muted copy as a description, spaced by
+   the parent group's standard 6px gap like every other stacked element. */
+.settings-note {
+  font-size: 11.5px;
+  color: var(--color-muted);
+  line-height: 1.4;
+}
+
+.settings-input {
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 16px;
+  color: var(--text-strong);
+  font-size: 14px;
+  outline: none;
+  width: 100%;
+  transition: border-color 0.2s ease;
+}
+
+.settings-input:focus {
+  border-color: var(--color-cyan);
+}
+
+/* `<select>` sharing the text-input look: only the cursor differs. */
+.settings-input--select {
+  cursor: pointer;
+}
+
+/* Wrapper for inputs with an inline reveal button (API keys): the button
+   sits inside the field, on the right, and leaves room for the text. */
+.settings-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+/* The Steam path row is a flex column aligned to flex-start, which would shrink
+   the wrapper (and its full-width input) to its content. */
+.settings-field-column .settings-input-wrap {
+  width: 100%;
+}
+
+.settings-input-wrap .settings-input {
+  padding-right: 40px;
+}
+
+.settings-input-eye {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--color-muted);
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.settings-input-eye:hover {
+  color: var(--text-strong);
+  background-color: var(--overlay-soft);
+}
+
+/* Clear ("x") inside a settings text field: the eye's hit area, text glyph. */
+.settings-input-clear {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.save-settings-btn {
+  background-color: var(--color-cyan);
+  border: none;
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 12px 28px;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.save-settings-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.save-settings-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+/* Secondary counterpart of .save-settings-btn (Reset): same geometry, control
+   surface instead of the primary accent, hover matching the compact buttons. */
+.settings-secondary-btn {
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 12px 28px;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.settings-secondary-btn:hover {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.settings-actions .save-settings-btn,
+.settings-actions .settings-secondary-btn {
+  flex: 1 1 0;
+  max-width: 200px;
+}
+
+/* ==========================================
+   AETHER VIEW STYLING (Centered Box Panels)
+   ========================================== */
+
+.aether-view {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 40px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center; /* Beautifully centered both vertically and horizontally */
+  gap: 24px; /* Spaced out sections */
+}
+
+.aether-title {
+  font-size: 32px;
+  font-weight: 800;
+  color: var(--text-strong);
+  letter-spacing: 2px;
+  margin-bottom: 8px; /* Elegant gap below the big title */
+}
+
+/* Designed to look like download sources / card panels */
+.aether-panel {
+  width: 460px; /* Generously sized boxes */
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+  transition: border-color 0.2s ease;
+}
+
+.aether-panel:hover {
+  border-color: var(--border-strong);
+}
+
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.panel-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-strong);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.panel-meta {
+  font-size: 12px;
+  color: var(--color-muted);
+  font-family: monospace;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+}
+
+.panel-btn {
+  flex: 1 1 0%; /* Crucial: forces both buttons to occupy EXACTLY the same width, regardless of text length! */
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-color);
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 12px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: center;
+  position: relative; /* Added relative positioning anchor for absolute child indicators (like btn-update-dot) */
+  transition: all 0.2s ease;
+}
+
+.panel-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+  color: var(--color-cyan);
+}
+
+.panel-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+  color: var(--color-muted);
+}
+
+/* ==========================================
+   GLOBAL UPDATE NOTIFICATION BADGES
+   ========================================== */
+
+/* Glowing Cyan Notification Dot inside Sidebar element row */
+.sidebar-update-dot {
+  width: 8px;
+  height: 8px;
+  background-color: var(--color-cyan);
+  border-radius: 50%;
+  margin-right: 4px;
+  box-shadow: 0 0 8px var(--color-cyan);
+  animation: sidebarPulseGlow 1.5s infinite ease-in-out;
+  flex-shrink: 0;
+}
+
+@keyframes sidebarPulseGlow {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.85);
+    opacity: 0.8;
+  }
+}
+
+/* Glowing, superimposed Cyan Notification Dot in top-right corner of Update button */
+.btn-update-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 11px;
+  height: 11px;
+  background-color: var(--color-cyan);
+  border-radius: 50%;
+  box-shadow: 0 0 10px var(--color-cyan);
+  z-index: 10;
+  border: 1.5px solid var(--bg-surface); /* Clean border blend with panel button bg */
+  animation: btnPulseGlow 1.5s infinite ease-in-out;
+}
+
+@keyframes btnPulseGlow {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-cyan);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 12px var(--color-cyan);
+  }
+  100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-cyan);
+  }
+}
+
+/* Testing-build update dots are red (cyan is reserved for stable updates). */
+.sidebar-update-dot.test {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 8px var(--color-denuvo);
+  animation-name: testPulseGlow;
+}
+
+.btn-update-dot.test {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 10px var(--color-denuvo);
+  border-color: var(--bg-surface);
+  animation-name: testPulseGlow;
+}
+
+@keyframes testPulseGlow {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-denuvo);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 12px var(--color-denuvo);
+  }
+  100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-denuvo);
+  }
+}
+
+/* Verified Steam client update dots are green (cyan = Desk/DLL, red = test). */
+.sidebar-update-dot.steam-safe {
+  background-color: var(--color-installed-green);
+  box-shadow: 0 0 8px var(--color-installed-green);
+  animation-name: steamSafePulseGlow;
+}
+
+.btn-update-dot.steam-safe {
+  background-color: var(--color-installed-green);
+  box-shadow: 0 0 10px var(--color-installed-green);
+  border-color: var(--bg-surface);
+  animation-name: steamSafePulseGlow;
+}
+
+/* Unapproved Steam client build / beta downgrade dots are red. */
+.sidebar-update-dot.steam-downgrade {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 8px var(--color-denuvo);
+  animation-name: testPulseGlow;
+}
+
+.btn-update-dot.steam-downgrade {
+  background-color: var(--color-denuvo);
+  box-shadow: 0 0 10px var(--color-denuvo);
+  border-color: var(--bg-surface);
+  animation-name: testPulseGlow;
+}
+
+@keyframes steamSafePulseGlow {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-installed-green);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 12px var(--color-installed-green);
+  }
+  100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 4px var(--color-installed-green);
+  }
+}
+
+/* ==========================================
+   HOME VIEW STYLING
+   ========================================== */
+.home-view {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  padding: 40px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+
+.home-title {
+  font-size: 32px;
+  font-weight: 800;
+  color: var(--text-strong);
+  letter-spacing: 2px;
+  margin-bottom: 8px;
+}
+
+.home-search-panel {
+  width: 460px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+  z-index: 20;
+}
+
+.home-search-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.home-search-input {
+  width: 100%;
+  background-color: var(--bg-field);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px 40px 12px 16px; /* right padding leaves room for the clear "x" */
+  color: var(--text-strong);
+  font-size: 14px;
+  outline: none;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.home-search-input:focus {
+  border-color: var(--color-cyan);
+  box-shadow: 0 0 0 2px rgba(var(--color-cyan-rgb), 0.08);
+}
+
+.home-search-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.home-search-results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 2px);
+  overflow-y: auto;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--color-cyan);
+  border-radius: 8px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+  z-index: 1000;
+}
+
+.home-search-result {
+  width: 100%;
+  height: 42px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.home-search-result:last-child {
+  border-bottom: none;
+}
+
+.home-search-result:hover,
+.home-search-result.active {
+  background-color: var(--bg-control-hover);
+  color: var(--color-cyan);
+}
+
+.home-search-result-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.home-search-result-appid {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-family: monospace;
+  flex-shrink: 0;
+}
+
+.home-search-empty {
+  height: 42px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.home-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 172px);
+  gap: 28px 34px;
+  position: relative;
+  z-index: 1;
+}
+
+.home-action-grid .game-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
