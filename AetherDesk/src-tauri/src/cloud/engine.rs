@@ -13,18 +13,18 @@ use crate::cloud::types::{
     AppSyncPhase, CloudConflictResolution, CloudError, CloudSyncDirection, CloudSyncStatus,
     RemoteAppStatus, SaveMachineMeta, SavePathSource, SmartSyncDecision,
 };
-use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
 /// Async mutex serializing mutations to `rclone.conf` and `ludusavi/config.yaml`.
-pub static CLOUD_CONFIG_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+pub static CLOUD_CONFIG_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Async mutex serializing mutations to `UserPlaytime_<account>.json` and `localconfig.vdf`.
-pub static PLAYTIME_GLOBAL_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+pub static PLAYTIME_GLOBAL_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Artifact inclusion flags controlling guards and sync scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -6,7 +6,6 @@
 
 use crate::cloud::runner::{is_sync_cancelled, ProcessOutput, ProcessRunner};
 use crate::cloud::types::{CloudError, CloudTransferProgress};
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -14,7 +13,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -57,7 +56,8 @@ fn resolve_drive_oauth_credentials(
 }
 
 /// Global handle for cancelling an in-flight interactive OAuth child process.
-static ACTIVE_OAUTH_CHILD: Lazy<Mutex<Option<ActiveOAuthProcess>>> = Lazy::new(|| Mutex::new(None));
+static ACTIVE_OAUTH_CHILD: LazyLock<Mutex<Option<ActiveOAuthProcess>>> =
+    LazyLock::new(|| Mutex::new(None));
 static OAUTH_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 struct ActiveOAuthProcess {
@@ -113,7 +113,6 @@ pub enum CloudProviderConfig {
         region: Option<String>,
         access_key_id: String,
         secret_access_key: String,
-        bucket: String,
     },
     Webdav {
         url: String,
@@ -159,20 +158,20 @@ pub struct RcloneListEntry {
 
 /// Scrubs credentials, OAuth tokens, and signed URL secrets from rclone output.
 pub fn sanitize_rclone_output(input: &str) -> String {
-    static SECRET_KV_RE: Lazy<Regex> = Lazy::new(|| {
+    static SECRET_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)("(?:access_token|refresh_token|id_token|client_secret|secret_access_key|pass|password|token)"\s*:\s*)"[^"]*""#,
         )
         .expect("valid regex")
     });
-    static QUERY_SECRET_RE: Lazy<Regex> = Lazy::new(|| {
+    static QUERY_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)((?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|token|access_token|refresh_token|client_secret|secret_access_key|pass|password)=)(?:"[^"]*"|'[^']*'|[^\s&"']+)"#,
         )
         .expect("valid regex")
     });
-    static BEARER_RE: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/]+=*").expect("valid regex"));
+    static BEARER_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/]+=*").expect("valid regex"));
 
     let step1 = SECRET_KV_RE.replace_all(input, r#"$1"[REDACTED]""#);
     let step2 = QUERY_SECRET_RE.replace_all(&step1, "$1[REDACTED]");
@@ -1601,13 +1600,34 @@ mod tests {
     }
 
     #[test]
+    fn s3_config_deserializes_legacy_json_with_bucket_field() {
+        let json = r#"{
+            "provider": "s3",
+            "endpoint": "https://acct.r2.cloudflarestorage.com",
+            "region": "auto",
+            "access_key_id": "AKIA",
+            "secret_access_key": "SECRET",
+            "bucket": "aether"
+        }"#;
+        let parsed: CloudProviderConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            parsed,
+            CloudProviderConfig::S3 {
+                endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+                region: Some("auto".to_string()),
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "SECRET".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn configure_non_interactive_builds_s3_and_local_args() {
         let s3 = CloudProviderConfig::S3 {
             endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
             region: Some("auto".to_string()),
             access_key_id: "AKIA".to_string(),
             secret_access_key: "SECRET".to_string(),
-            bucket: "aether".to_string(),
         };
         let args = build_non_interactive_config_args("aether-cloud", &s3).unwrap();
         assert!(args.contains(&"s3".to_string()));
@@ -1645,7 +1665,6 @@ mod tests {
             region: Some("auto".to_string()),
             access_key_id: "AKIA_TEST_KEY".to_string(),
             secret_access_key: "SECRET_TEST_VALUE".to_string(),
-            bucket: "aether".to_string(),
         };
         adapter
             .configure_non_interactive("aether-cloud", &s3)

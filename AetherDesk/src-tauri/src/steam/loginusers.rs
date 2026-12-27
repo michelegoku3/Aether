@@ -9,21 +9,21 @@
 //! notice instead of an error). A malformed file is parsed best-effort: the
 //! entries it still yields are returned and the rest is ignored.
 
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use crate::steam::resolve;
 
 /// `\t"AccountName"\t\t"robspont15"` -> ("AccountName", "robspont15").
-static KEY_VALUE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"^\s*"([^"]+)"\s+"([^"]*)""#).expect("static regex"));
+static KEY_VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\s*"([^"]+)"\s+"([^"]*)""#).expect("static regex"));
 
 /// `\t"76561199876393402"` -> "76561199876393402" (block key, brace on the next line).
-static SECTION_KEY_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"^\s*"([^"]+)"\s*$"#).expect("static regex"));
+static SECTION_KEY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\s*"([^"]+)"\s*$"#).expect("static regex"));
 
 /// One locally remembered Steam account. Serialized camelCase for IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

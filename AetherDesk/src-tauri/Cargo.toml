@@ -42,7 +42,6 @@ url = "2"
 regex = "1"
 # Lossless shared editor for DLL configuration (already in the dependency graph).
 toml_edit = "0.25"
-once_cell = "1"
 base64 = "0.22"
 rand = "0.8"
 sha2 = "0.10"

@@ -22,10 +22,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
-use once_cell::sync::Lazy;
 
 use crate::application::acquisition::CancelToken;
 use crate::manifest::package::ManifestPackageFile;
@@ -354,8 +352,8 @@ struct FailureStreak {
 
 /// Process-wide, in-memory failure memory keyed by `depot_manifest`. Not
 /// persisted on purpose: a restart is a legitimate "try again" signal.
-static GENERATION_FAILURES: Lazy<Mutex<HashMap<String, FailureStreak>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+static GENERATION_FAILURES: LazyLock<Mutex<HashMap<String, FailureStreak>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn failure_key(pin: &DepotManifestPin) -> String {
     format!("{}_{}", pin.depot_id, pin.manifest_id)

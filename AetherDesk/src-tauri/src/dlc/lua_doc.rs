@@ -6,9 +6,9 @@
 //! invariant, never touches base-game depots, and leaves unrelated lines and
 //! comments intact.
 
-use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// Matches an active or `--`-commented `addappid(...)` call.
 /// Groups:
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// 4: optional flag (e.g. `0` or `1`)
 /// 5: optional 64-hex decryption key
 /// 6: trailing remainder (inline comment, etc.)
-static ADDAPPID_RE: Lazy<Regex> = Lazy::new(|| {
+static ADDAPPID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)^(\s*)(--\s*)?addappid\s*\(\s*(\d+)(?:\s*,\s*(\d+)\s*,\s*"([0-9a-f]{64})")?\s*\)(.*)$"#,
     )
@@ -33,7 +33,7 @@ static ADDAPPID_RE: Lazy<Regex> = Lazy::new(|| {
 /// 4: manifest gid (decimal uint64)
 /// 5: optional size
 /// 6: trailing remainder
-static SETMANIFEST_RE: Lazy<Regex> = Lazy::new(|| {
+static SETMANIFEST_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)^(\s*)(--\s*)?setManifestid\s*\(\s*(\d+)\s*,\s*"(\d+)"(?:\s*,\s*(\d+))?\s*\)(.*)$"#,
     )

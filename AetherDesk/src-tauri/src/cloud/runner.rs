@@ -3,12 +3,11 @@
 //! Every child process on Windows is spawned with `CREATE_NO_WINDOW` so background
 //! syncs and UI actions never flash a console window.
 
-use once_cell::sync::Lazy;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, LazyLock, Mutex};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -18,12 +17,12 @@ use std::os::windows::process::CommandExt;
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Global handle for cancelling an in-flight cloud sync sidecar process.
-static ACTIVE_SYNC_CHILD: Lazy<Mutex<Option<u32>>> = Lazy::new(|| Mutex::new(None));
+static ACTIVE_SYNC_CHILD: LazyLock<Mutex<Option<u32>>> = LazyLock::new(|| Mutex::new(None));
 static SYNC_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// Serializes unit tests that mutate or depend on `SYNC_CANCELLED`.
 #[cfg(test)]
-pub(crate) static SYNC_CANCEL_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+pub(crate) static SYNC_CANCEL_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Resets the cloud sync cancellation flag before starting a new sync run.
 pub fn reset_sync_cancel() {

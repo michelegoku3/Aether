@@ -19,18 +19,6 @@ pub fn set_auto_sync_on_exit_in_toml(path: &Path, enabled: bool) -> Result<bool,
     )
 }
 
-/// Synchronizes `[cloud] auto_sync_on_exit` into `<steam_root>/aethercore/aethercore.toml`
-/// when AetherCore is installed in that Steam directory.
-#[allow(dead_code)]
-pub fn sync_auto_sync_config_for_steam(steam_root: &Path, enabled: bool) -> Result<bool, String> {
-    let aethercore_dir = steam_root.join("aethercore");
-    if !aethercore_dir.is_dir() {
-        return Ok(false);
-    }
-    let toml_path = aethercore_dir.join("aethercore.toml");
-    set_auto_sync_on_exit_in_toml(&toml_path, enabled)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

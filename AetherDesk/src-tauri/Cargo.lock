@@ -29,7 +29,6 @@ dependencies = [
  "filetime",
  "image",
  "notify",
- "once_cell",
  "rand",
  "regex",
  "reqwest 0.12.28",

@@ -1,8 +1,8 @@
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use crate::manifest::identity::manifest_content_size;
@@ -10,13 +10,13 @@ use crate::steam::library::SteamLibraryScanner;
 
 /// Parses a VDF key line: `\t"buildid"\t\t"1234567"` → value "1234567".
 /// VDF values are always double-quoted, so the regex is unambiguous.
-static KEY_VALUE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"^\s*"([^"]+)"\s+"([^"]*)""#).expect("static regex"));
+static KEY_VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\s*"([^"]+)"\s+"([^"]*)""#).expect("static regex"));
 
 /// Rewrites only the value of a VDF key line, preserving indentation,
 /// key casing and any trailing content.
-static VALUE_REWRITE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"^(\s*"[^"]+"\s*)"[^"]*"(.*)$"#).expect("static regex"));
+static VALUE_REWRITE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^(\s*"[^"]+"\s*)"[^"]*"(.*)$"#).expect("static regex"));
 
 /// One `InstalledDepots[depot]` entry plus the line numbers of the values a
 /// repair may rewrite.

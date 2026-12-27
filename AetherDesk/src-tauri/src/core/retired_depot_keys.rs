@@ -12,11 +12,11 @@
 
 use crate::core::paths::LocalAppPaths;
 use crate::core::state_io;
-use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(60);
@@ -25,7 +25,7 @@ const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Matches an uncommented `addappid(depot_id, <anything>, "<hex>")` or `'hex'`
 /// line. Comments starting with `--` are skipped before matching.
-static ADDAPPID_KEY_RE: Lazy<Regex> = Lazy::new(|| {
+static ADDAPPID_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\baddappid\s*\(\s*(\d+)\s*,\s*[^,]+,\s*["']([0-9a-fA-F]+)["']\s*\)"#)
         .expect("static regex")
 });

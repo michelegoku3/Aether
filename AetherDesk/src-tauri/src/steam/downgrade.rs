@@ -7,7 +7,7 @@
 //! updates via [`SteamUpdateGuard`], verifies the resulting build ID, and
 //! restarts Steam.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -691,10 +691,8 @@ where
     }
 
     let mut verified_files = HashMap::with_capacity(total);
-    let mut expected_names = HashSet::with_capacity(total);
     while let Some(joined) = set.join_next().await {
         let (name, path) = joined.map_err(|e| format!("Package download task panicked: {e}"))??;
-        expected_names.insert(name.clone());
         verified_files.insert(name, path);
     }
 

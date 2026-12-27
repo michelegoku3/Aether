@@ -1,16 +1,16 @@
 //! Lossless line-level rewrites used by the manifest editor.
 
-use once_cell::sync::Lazy;
 use regex::Regex;
+use std::sync::LazyLock;
 
-static SETMANIFEST_REWRITE_RE: Lazy<Regex> = Lazy::new(|| {
+static SETMANIFEST_REWRITE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"^(?P<indent>\s*)(?P<comment>--\s*)?(?P<func>(?i:setmanifestid))\s*\(\s*(?P<appid>\d+)\s*,\s*["'][^"']+["']\s*(?:,[^)]*)?\)(?P<suffix>.*)$"#,
     )
     .expect("valid regex")
 });
 
-static SETMANIFEST_DEPOT_RE: Lazy<Regex> = Lazy::new(|| {
+static SETMANIFEST_DEPOT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:--\s*)?setmanifestid\s*\(\s*(?P<appid>\d+)").expect("valid regex")
 });
 

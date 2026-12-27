@@ -4,25 +4,25 @@
 //! of valid rows and malformed `setManifestid` diagnostics.
 
 use super::model::{LuaManifestRow, LuaManifestRowIssue, ManifestGidProblem, ParsedPin};
-use once_cell::sync::Lazy;
 use regex::Regex;
+use std::sync::LazyLock;
 
-static SETMANIFEST_ANY_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)^\s*(?:--\s*)?setmanifestid\s*\(").expect("valid regex"));
+static SETMANIFEST_ANY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:--\s*)?setmanifestid\s*\(").expect("valid regex"));
 
-static SETMANIFEST_CALL_RE: Lazy<Regex> = Lazy::new(|| {
+static SETMANIFEST_CALL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"^\s*(?P<comment>--\s*)?(?i:setmanifestid)\s*\(\s*(?P<appid>\d+)\s*,\s*["'](?P<manifest>[^"']+)["']\s*(?:,[^)]*)?\)"#,
     )
     .expect("valid regex")
 });
 
-static ADDAPPID_CALL_RE: Lazy<Regex> = Lazy::new(|| {
+static ADDAPPID_CALL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?P<comment>--\s*)?(?i:addappid)\s*\(\s*(?P<appid>\d+)\b")
         .expect("valid regex")
 });
 
-static SETMANIFEST_SHAPE_RE: Lazy<Regex> = Lazy::new(|| {
+static SETMANIFEST_SHAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"^\s*(?:--\s*)?(?i:setmanifestid)\s*\(\s*\d+\s*,\s*(?:["'][^"']*["']|[^,)\s][^,)]*)\s*(?:,[^)]*)?\)"#,
     )

@@ -12,12 +12,12 @@ use crate::external_tools::catalog::{
     ExternalToolStatus,
 };
 use crate::external_tools::manifest::{build_manifest_for_dir, write_manifest, TOOL_VERSION_FILE};
-use once_cell::sync::Lazy;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
@@ -30,10 +30,10 @@ const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(80);
 const PROGRESS_EMIT_BYTES: u64 = 64 * 1024;
 
-static STEAMLESS_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
-static UCO2_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
-static LUDUSAVI_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
-static RCLONE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static STEAMLESS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static UCO2_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static LUDUSAVI_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static RCLONE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn tool_lock(id: ExternalToolId) -> &'static Mutex<()> {
     match id {

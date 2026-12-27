@@ -11,26 +11,26 @@
 //! backup payloads.
 
 use crate::steam::library::SteamLibraryScanner;
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
 /// Per-ACF size cap so a corrupted or unexpected file can never bloat the zip.
 const MAX_ACF_BYTES: u64 = 512 * 1024;
 
-static RE_ADDAPPID: Lazy<Regex> = Lazy::new(|| {
+static RE_ADDAPPID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\baddappid\s*\(\s*(\d+)\s*(?:,\s*([^)]*))?\)"#).expect("valid addappid regex")
 });
-static RE_ADDTOKEN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)\baddtoken\s*\(\s*(\d+)"#).expect("valid addtoken regex"));
-static RE_ADDTICKET: Lazy<Regex> = Lazy::new(|| {
+static RE_ADDTOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\baddtoken\s*\(\s*(\d+)"#).expect("valid addtoken regex"));
+static RE_ADDTICKET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\badd(?:e?ticket|appticket)\s*\(\s*(\d+)"#).expect("valid addticket regex")
 });
-static RE_SETMANIFEST: Lazy<Regex> = Lazy::new(|| {
+static RE_SETMANIFEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\bsetManifestid\s*\(\s*(\d+)\s*,\s*["']?(\d+)["']?"#)
         .expect("valid setManifestid regex")
 });

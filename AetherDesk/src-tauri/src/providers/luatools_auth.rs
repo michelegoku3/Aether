@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use once_cell::sync::Lazy;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,11 +29,13 @@ const AUTH_FILE_NAME: &str = "luatools_auth.dat";
 /// At most one interactive OAuth listener exists per process. The sender lets
 /// the Settings UI cancel a browser flow when the user closes or denies it,
 /// instead of leaving the Login button busy until the timeout expires.
-static OAUTH_CANCEL: Lazy<Mutex<Option<oneshot::Sender<()>>>> = Lazy::new(|| Mutex::new(None));
+static OAUTH_CANCEL: LazyLock<Mutex<Option<oneshot::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(None));
 static OAUTH_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Serializes Supabase refresh-token rotation across concurrent callers so two
 /// simultaneous requests never consume the same single-use refresh token.
-static REFRESH_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
+static REFRESH_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 fn is_permanent_refresh_failure(status: reqwest::StatusCode) -> bool {
     matches!(
