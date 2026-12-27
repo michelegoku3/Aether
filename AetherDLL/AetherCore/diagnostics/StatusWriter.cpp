@@ -58,18 +58,41 @@ std::string ResolveSelfBuildTime() {
     return __DATE__ " " __TIME__;
 }
 
-} // namespace
+void WriteBuildAndPatternSection(jsonw::Writer& w) {
+    // hooks_missed_list entries carry their reason ("Name (reason)"): the
+    // field is a string list, but consumers that parse hook names must expect
+    // this shape, not a bare name.
+    w.Int64("schema_version", 9);
+    w.Int64("ts", static_cast<long long>(std::time(nullptr)));
 
-static void WriteSnapshot(std::uint64_t requests) {
-    // I-C: declarative emission via jsonw::Writer. JSON punctuation
-    // (commas/indent/newlines) lives in the writer; only the field list is
-    // here. The format stays byte-compatible with schema_version 9: the
-    // "jsonwriter" suite golden test pins it character by character.
-    const auto settings = Settings::Snapshot();
-    const auto diagnostics = diag::Snapshot();
-    const auto hooks = g_state.hookManager.Snapshot();
-    const auto& installed = hooks.installed;
-    const auto& missed = hooks.missed;
+    w.Str("build_id", g_state.buildId);
+    w.Str("build_config",
+#ifdef AETHERCORE_RELEASE
+          "Release"
+#else
+          "Debug"
+#endif
+    );
+    w.Str("build_time", ResolveSelfBuildTime());
+    std::lock_guard lock(g_state.statusMetadataMutex);
+    w.Str("steamclient_attach", g_state.steamclientAttach);
+    // Empty on the stable client; the branch name ("publicbeta") on a beta one.
+    w.Str("steam_beta_branch", g_state.steamBetaBranch);
+    w.Str("steamclient_sha", g_state.steamclientSha);
+    w.Bool("steamclient_toml_found", g_state.steamclientTomlFound);
+    w.Str("steamclient_pattern_source", g_state.steamclientPatternSource);
+    w.UInt64("steamclient_pattern_version", g_state.steamclientPatternVersion);
+    w.Str("steamui_sha", g_state.steamuiSha);
+    w.Str("steamui_attach", g_state.steamuiAttach);
+    w.Bool("steamui_toml_found", g_state.steamuiTomlFound);
+    w.Str("steamui_pattern_source", g_state.steamuiPatternSource);
+    w.UInt64("steamui_pattern_version", g_state.steamuiPatternVersion);
+    w.UInt64("steamclientipc_pattern_version", g_state.steamclientIpcPatternVersion);
+    w.Str("pattern_index_source", g_state.patternIndexSource);
+}
+
+void WriteAbiSection(jsonw::Writer& w, const HookManager::StatusSnapshot& hooks,
+                     const telemetry::SnapshotData& hookTelemetry, const std::vector<diag::Entry>& diagnostics) {
     std::size_t wireEresultEvents = 0;
     std::size_t wireAccessDeniedEvents = 0;
     std::size_t wireTransportCandidateEvents = 0;
@@ -91,39 +114,6 @@ static void WriteSnapshot(std::uint64_t requests) {
         }
     }
 
-    jsonw::Writer w;
-    // hooks_missed_list entries carry their reason ("Name (reason)"): the
-    // field is a string list, but consumers that parse hook names must expect
-    // this shape, not a bare name.
-    w.Int64("schema_version", 9);
-    w.Int64("ts", static_cast<long long>(std::time(nullptr)));
-
-    w.Str("build_id", g_state.buildId);
-    w.Str("build_config",
-#ifdef AETHERCORE_RELEASE
-          "Release"
-#else
-          "Debug"
-#endif
-    );
-    w.Str("build_time", ResolveSelfBuildTime());
-    {
-        std::lock_guard lock(g_state.statusMetadataMutex);
-        w.Str("steamclient_attach", g_state.steamclientAttach);
-        // Empty on the stable client; the branch name ("publicbeta") on a beta one.
-        w.Str("steam_beta_branch", g_state.steamBetaBranch);
-        w.Str("steamclient_sha", g_state.steamclientSha);
-        w.Bool("steamclient_toml_found", g_state.steamclientTomlFound);
-        w.Str("steamclient_pattern_source", g_state.steamclientPatternSource);
-        w.UInt64("steamclient_pattern_version", g_state.steamclientPatternVersion);
-        w.Str("steamui_sha", g_state.steamuiSha);
-        w.Str("steamui_attach", g_state.steamuiAttach);
-        w.Bool("steamui_toml_found", g_state.steamuiTomlFound);
-        w.Str("steamui_pattern_source", g_state.steamuiPatternSource);
-        w.UInt64("steamui_pattern_version", g_state.steamuiPatternVersion);
-        w.UInt64("steamclientipc_pattern_version", g_state.steamclientIpcPatternVersion);
-        w.Str("pattern_index_source", g_state.patternIndexSource);
-    }
     w.Str("netpacket_abi_layout", abi::netpkt::LayoutName());
     w.UInt64("netpacket_abi_data_off", abi::netpkt::ResolvedDataOffset());
     w.Bool("netpacket_abi_resolved", abi::netpkt::IsResolved());
@@ -136,21 +126,23 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.UInt64("abi_struct_rejects", abi::guard::RejectionCount());
     w.SizeT("abi_table_fields_checked", abi::guard::TableFieldsChecked());
     w.Bool("abi_layout_contradicted", abi::guard::LayoutContradicted());
-    const auto hookTelemetry = g_state.hookTelemetry.Snapshot();
     w.UInt64("abi_anomaly_count", hookTelemetry.totalAnomalies);
     w.Str("abi_last_anomaly", hookTelemetry.lastAnomaly);
     std::size_t benignMisses = 0;
-    for (const auto& m : missed) {
+    for (const auto& m : hooks.missed) {
         if (IsBenignMiss(m.reason))
             ++benignMisses;
     }
-    w.SizeT("hooks_installed_count", installed.size());
-    w.SizeT("hooks_missed_count", missed.size() - benignMisses);
+    w.SizeT("hooks_installed_count", hooks.installed.size());
+    w.SizeT("hooks_missed_count", hooks.missed.size() - benignMisses);
     w.SizeT("hooks_alias_count", benignMisses);
     w.SizeT("wire_eresult_events", wireEresultEvents);
     w.SizeT("wire_access_denied_events", wireAccessDeniedEvents);
     w.SizeT("wire_transport_candidate_events", wireTransportCandidateEvents);
     w.SizeT("cloud_blocked_events", cloudBlockedEvents);
+}
+
+void WriteLibraryAndOverviewSection(jsonw::Writer& w) {
     w.Bool("package0_captured", g_state.pPackage0.load() != nullptr);
     w.Bool("package0_published", g_state.package0Published.load());
     w.Bool("license_refresh_pending", g_state.licenseRefreshPending.load());
@@ -235,6 +227,9 @@ static void WriteSnapshot(std::uint64_t requests) {
                            : g_state.overview.appController.load(std::memory_order_acquire) == nullptr ? "no-controller"
                            : !g_state.overview.lookupLatched.load(std::memory_order_acquire)           ? "no-shape"
                                                                                                        : "ready");
+}
+
+void WriteAchievementSection(jsonw::Writer& w) {
     // Client achievement page (service path): every request pair seen, every
     // schema captured, and what happened to the user-state reply. `last_reason`
     // names the outcome: `rebuilt`, `no-schema`/`no-state` (the reply was held
@@ -250,13 +245,14 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.UInt64("achievement_schemas_prefetched",
              g_state.achievements.ui.prefetchRequests.load(std::memory_order_relaxed));
     w.Str("achievement_service_state", achieve::Enabled() ? "ready" : "off");
-    {
-        std::lock_guard<std::mutex> lock(g_state.achievements.ui.mutex);
-        w.Str("achievement_last_reason", g_state.achievements.ui.lastReason);
-        w.SizeT("achievement_schemas_cached", g_state.achievements.ui.schemas.size());
-        w.SizeT("achievement_states_cached", g_state.achievements.ui.states.size());
-        w.SizeT("achievement_held_now", g_state.achievements.ui.held.size());
-    }
+    std::lock_guard<std::mutex> lock(g_state.achievements.ui.mutex);
+    w.Str("achievement_last_reason", g_state.achievements.ui.lastReason);
+    w.SizeT("achievement_schemas_cached", g_state.achievements.ui.schemas.size());
+    w.SizeT("achievement_states_cached", g_state.achievements.ui.states.size());
+    w.SizeT("achievement_held_now", g_state.achievements.ui.held.size());
+}
+
+void WriteNetworkAndPresenceSection(jsonw::Writer& w, const Settings& settings) {
     w.SizeT("access_tokens", luadata::AccessTokenCount());
     w.SizeT("manifest_overrides", luadata::ManifestOverrideCount());
     w.Bool("eticket_backend_configured", !luadata::EticketUrl().empty());
@@ -306,13 +302,13 @@ static void WriteSnapshot(std::uint64_t requests) {
         w.UInt64("presence_gamesplayed_tracks", g_state.presence.gamesPlayedTrackCount);
         w.UInt64("presence_extra_info_patches", g_state.presence.extraInfoPatchCount);
     }
-    w.Bool("presence_inject_local", settings->presenceInjectLocal);
-    w.Bool("presence_always_extra_info", settings->presenceAlwaysExtraInfo);
-    w.Bool("presence_showonline_broadcast", settings->presenceShowOnlineBroadcast);
-    w.Bool("presence_friend_appid_from_name", settings->presenceFriendAppIdFromName);
-    w.Bool("library_owner_banner", settings->libraryOwnerBanner);
-    w.SizeT("library_owner_banner_apps", settings->libraryOwnerBannerApps.size());
-    w.UInt64("library_owner_banner_steamid", settings->libraryOwnerBannerSteamId);
+    w.Bool("presence_inject_local", settings.presenceInjectLocal);
+    w.Bool("presence_always_extra_info", settings.presenceAlwaysExtraInfo);
+    w.Bool("presence_showonline_broadcast", settings.presenceShowOnlineBroadcast);
+    w.Bool("presence_friend_appid_from_name", settings.presenceFriendAppIdFromName);
+    w.Bool("library_owner_banner", settings.libraryOwnerBanner);
+    w.SizeT("library_owner_banner_apps", settings.libraryOwnerBannerApps.size());
+    w.UInt64("library_owner_banner_steamid", settings.libraryOwnerBannerSteamId);
     w.UInt64("aetheronline_real_appid", presence::RealAppId());
     w.UInt64("showonline_appid", presence::ShowOnlineAppId());
     w.UInt64("license_reload_forced_count", g_state.licenseReloadForcedCount.load());
@@ -322,16 +318,19 @@ static void WriteSnapshot(std::uint64_t requests) {
     w.SizeT("gamename_cache_misses", g_state.gameName.nameCache.MissCount());
     w.SizeT("gamename_cache_evictions", g_state.gameName.nameCache.EvictionCount());
     w.SizeT("gamename_cache_negative", g_state.gameName.nameCache.NegativeCount());
+}
 
-    w.StrArray("hooks_installed_list", installed);
+void WriteListsSection(jsonw::Writer& w, const HookManager::StatusSnapshot& hooks,
+                       const telemetry::SnapshotData& hookTelemetry, const std::vector<diag::Entry>& diagnostics) {
+    w.StrArray("hooks_installed_list", hooks.installed);
 
     // Each entry carries its reason ("Name (address collision with another
     // hook)"): the status file is the only place a hook miss survives after
     // the log rotates, and "missed" alone could not distinguish a pattern
     // that the build does not have from a hook deliberately not applied.
     std::vector<std::string> missedTexts;
-    missedTexts.reserve(missed.size());
-    for (const auto& m : missed) {
+    missedTexts.reserve(hooks.missed.size());
+    for (const auto& m : hooks.missed) {
         missedTexts.push_back(MissedHookText(m.name, m.reason, m.detail));
     }
     w.StrArray("hooks_missed_list", missedTexts);
@@ -350,11 +349,32 @@ static void WriteSnapshot(std::uint64_t requests) {
                     "\", \"detail\": \"" + jsonw::Escape(d.detail) + "\"}");
     }
     w.ArrayEnd();
+}
+
+} // namespace
+
+static void WriteSnapshot(std::uint64_t requests) {
+    // I-C: declarative emission via jsonw::Writer. JSON punctuation
+    // (commas/indent/newlines) lives in the writer; only the field list is
+    // here. The format stays byte-compatible with schema_version 9: the
+    // "jsonwriter" suite golden test pins it character by character.
+    const auto settings = Settings::Snapshot();
+    const auto diagnostics = diag::Snapshot();
+    const auto hooks = g_state.hookManager.Snapshot();
+    const auto hookTelemetry = g_state.hookTelemetry.Snapshot();
+
+    jsonw::Writer w;
+    WriteBuildAndPatternSection(w);
+    WriteAbiSection(w, hooks, hookTelemetry, diagnostics);
+    WriteLibraryAndOverviewSection(w);
+    WriteAchievementSection(w);
+    WriteNetworkAndPresenceSection(w, *settings);
+    WriteListsSection(w, hooks, hookTelemetry, diagnostics);
 
     const std::string path = g_state.aetherCoreDir + "\\status.json";
     if (winfile::WriteTextAtomically(path, w.Finish())) {
         AC_LOG_DEBUG(kModule, "Wrote %s (installed=%zu, missed=%zu, coalesced_requests=%llu).", path.c_str(),
-                     installed.size(), missed.size(), static_cast<unsigned long long>(requests));
+                     hooks.installed.size(), hooks.missed.size(), static_cast<unsigned long long>(requests));
     } else {
         AC_LOG_WARN(kModule, "Failed to write %s.", path.c_str());
     }
