@@ -488,16 +488,28 @@ fn export_logs_bundle_for_paths(
                 let path = entry.path();
                 if path.is_file() {
                     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        let _ = zip.start_file(format!("{zip_prefix}/{name}"), options);
-                        if let Ok(content) = std::fs::read(&path) {
-                            let _ = std::io::Write::write_all(&mut zip, &content);
-                        }
+                        let content = std::fs::read(&path).map_err(|e| {
+                            format!("Failed to read log file {}: {}", path.display(), e)
+                        })?;
+                        zip.start_file(format!("{zip_prefix}/{name}"), options)
+                            .map_err(|e| {
+                                format!("Failed to start ZIP entry {zip_prefix}/{name}: {e}")
+                            })?;
+                        std::io::Write::write_all(&mut zip, &content).map_err(|e| {
+                            format!("Failed to write ZIP entry {zip_prefix}/{name}: {e}")
+                        })?;
                     }
                 }
             }
         }
     }
-    let _ = zip.finish();
+    zip.finish().map_err(|e| {
+        format!(
+            "Failed to finalize ZIP bundle {}: {}",
+            zip_path.display(),
+            e
+        )
+    })?;
     let _ = std::fs::remove_dir_all(&stage_dir);
 
     let total_exported = copied + steam_copied + acf_copied;

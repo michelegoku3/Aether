@@ -199,13 +199,14 @@ fn emit_progress(app: &tauri::AppHandle, progress: CloudTransferProgress) {
 }
 
 /// Acquires the per-game cloud sync locks in the canonical order
-/// (`CLOUD_CONFIG_LOCK` -> `PLAYTIME_GLOBAL_LOCK` -> `game_mutations`) and
-/// resets the cooperative cancel flag. Releases all locks in reverse order on
-/// drop.
+/// (`CLOUD_CONFIG_LOCK` -> `PLAYTIME_GLOBAL_LOCK` -> `CloudProcessLock` ->
+/// `game_mutations`) and resets the cooperative cancel flag. Releases all locks
+/// in reverse order on drop.
 struct CloudSyncLockGuard {
     app_id: u32,
     op: &'static str,
     _game_guard: crate::core::game_mutations::MutationGuard,
+    _proc_lock: CloudProcessLock,
     _pt_guard: tokio::sync::MutexGuard<'static, ()>,
     _cfg_guard: tokio::sync::MutexGuard<'static, ()>,
 }
@@ -228,6 +229,12 @@ async fn acquire_cloud_sync_locks(
 ) -> Result<CloudSyncLockGuard, String> {
     let cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
     let pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
+    let proc_lock = tauri::async_runtime::spawn_blocking(move || {
+        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)
+    })
+    .await
+    .map_err(|e| format!("Failed to acquire cloud process lock: {e}"))?
+    .map_err(|e| sanitize_rclone_output(&e.to_string()))?;
     let game_guard = crate::core::game_mutations::acquire(steam_root, app_id, op)
         .await
         .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
@@ -242,6 +249,7 @@ async fn acquire_cloud_sync_locks(
         app_id,
         op,
         _game_guard: game_guard,
+        _proc_lock: proc_lock,
         _pt_guard: pt_guard,
         _cfg_guard: cfg_guard,
     })
@@ -340,7 +348,7 @@ pub async fn cloud_configure_provider(
             "cloud",
             "Cloud provider '{provider_id}' configuration failed: {clean}"
         );
-        return Err(err.to_string());
+        return Err(clean);
     }
 
     let updated = manager.update("cloud_configure_provider", |s| {
@@ -409,7 +417,7 @@ pub async fn cloud_test_connection(app: tauri::AppHandle) -> Result<bool, String
             "cloud",
             "Cloud connection test failed for '{provider}': {clean}"
         );
-        return Err(err.to_string());
+        return Err(clean);
     }
     crate::desk_log_info!("cloud", "Cloud connection test succeeded for '{provider}'");
     Ok(true)
@@ -466,14 +474,19 @@ pub async fn cloud_export_backup_archive(
 ) -> Result<Option<BackupArchiveReport>, String> {
     let start_dir = dirs::home_dir()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Export Aether Backup")
-        .set_directory(&start_dir)
-        .set_file_name("aether-backup.zip")
-        .add_filter("ZIP archive", &["zip"])
-        .blocking_save_file();
+    let app_for_dialog = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app_for_dialog
+            .dialog()
+            .file()
+            .set_title("Export Aether Backup")
+            .set_directory(&start_dir)
+            .set_file_name("aether-backup.zip")
+            .add_filter("ZIP archive", &["zip"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("Backup export dialog task failed: {e}"))?;
 
     let Some(file_path) = picked else {
         return Ok(None);
@@ -507,13 +520,18 @@ pub async fn cloud_import_backup_archive(
 ) -> Result<Option<BackupArchiveReport>, String> {
     let start_dir = dirs::home_dir()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Import Aether Backup")
-        .set_directory(&start_dir)
-        .add_filter("ZIP archive", &["zip"])
-        .blocking_pick_file();
+    let app_for_dialog = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app_for_dialog
+            .dialog()
+            .file()
+            .set_title("Import Aether Backup")
+            .set_directory(&start_dir)
+            .add_filter("ZIP archive", &["zip"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| format!("Backup import dialog task failed: {e}"))?;
 
     let Some(file_path) = picked else {
         return Ok(None);
@@ -917,8 +935,6 @@ fn run_smart_sync_game_blocking(
     allow_steam_kill: bool,
     scope_override: Option<SyncScopeFlags>,
 ) -> Result<SyncRunResult, CloudError> {
-    let _proc_lock =
-        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)?;
     run_smart_sync_game_inner(
         app,
         steam_root,
@@ -1361,6 +1377,28 @@ fn run_sync_all_blocking(
             include_achievements: settings.cloud_include_achievements,
             include_playtime: settings.cloud_include_playtime && idx == 0,
             include_lua_manifests: settings.cloud_include_lua_manifests,
+        };
+
+        let _game_guard = match tauri::async_runtime::block_on(
+            crate::core::game_mutations::acquire(steam_root, app_id, "cloud_sync_all"),
+        ) {
+            Ok(guard) => guard,
+            Err(err) => {
+                failed_count += 1;
+                results.push(SyncRunResult {
+                    app_id,
+                    phase: AppSyncPhase::Failed,
+                    direction: CloudSyncDirection::Backup,
+                    conflict: None,
+                    synced_at: None,
+                    message: format!("Game {app_id} is busy: {err}"),
+                    saves_synced: false,
+                    artifacts_synced: false,
+                    save_source: SavePathSource::None,
+                });
+                completed = idx + 1;
+                continue;
+            }
         };
 
         let outcome = if has_cloud {
@@ -1830,6 +1868,7 @@ pub async fn cloud_set_custom_save_paths(
     let state_dir = LocalAppPaths::state_dir();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _proc_lock = CloudProcessLock::acquire_with_timeout(&state_dir, PROCESS_LOCK_TIMEOUT)?;
         let mut sync_state = load_or_init_state(&state_dir)?;
         let normalized = set_custom_save_paths_in_state(&mut sync_state, app_id, &paths);
         save_state(&state_dir, &sync_state)?;
@@ -1846,13 +1885,17 @@ pub async fn cloud_pick_save_folder(app: tauri::AppHandle) -> Result<Option<Stri
     let start_dir = dirs::home_dir()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let picker = app
-        .dialog()
-        .file()
-        .set_title("Select game save folder")
-        .set_directory(&start_dir);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Select game save folder")
+            .set_directory(&start_dir)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("Save folder dialog task failed: {e}"))?;
 
-    match picker.blocking_pick_folder() {
+    match picked {
         Some(file_path) => file_path_to_string(file_path),
         None => Ok(None),
     }
@@ -2013,15 +2056,17 @@ pub async fn cloud_restore_safety_backup(
     let steam_root = PathBuf::from(command_steam_path(&app)?);
     let _cfg_guard = CLOUD_CONFIG_LOCK.lock().await;
     let _pt_guard = PLAYTIME_GLOBAL_LOCK.lock().await;
+    let proc_lock = tauri::async_runtime::spawn_blocking(move || {
+        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)
+    })
+    .await
+    .map_err(|e| format!("Failed to acquire cloud process lock: {e}"))?
+    .map_err(|e| sanitize_rclone_output(&e.to_string()))?;
     let _game_guard = crate::core::game_mutations::acquire(&steam_root, app_id, "cloud_safety")
         .await
         .map_err(|e| format!("Game {app_id} is busy: {e}"))?;
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let _proc_lock = CloudProcessLock::acquire_with_timeout(
-            &LocalAppPaths::state_dir(),
-            PROCESS_LOCK_TIMEOUT,
-        )?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
         default_steam_gate(&steam_root, allow_steam_kill).map_err(|msg| {
             if msg.starts_with("STEAM_RUNNING:") {
                 CloudError::SteamRunning(
@@ -2107,7 +2152,9 @@ pub async fn cloud_restore_safety_backup(
     })
     .await
     .map_err(|e| format!("Restore safety backup task failed: {e}"))?
-    .map_err(String::from)
+    .map_err(String::from);
+    drop(proc_lock);
+    result
 }
 
 fn run_backup_game_blocking(
@@ -2117,8 +2164,6 @@ fn run_backup_game_blocking(
     app_id: u32,
     opts: BackupRunOptions,
 ) -> Result<SyncRunResult, CloudError> {
-    let _proc_lock =
-        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)?;
     run_backup_game_inner(app, steam_root, settings, app_id, opts, None)
 }
 
@@ -2499,8 +2544,6 @@ fn run_restore_game_blocking(
     conflict_resolution: Option<CloudConflictResolution>,
     scope_override: Option<SyncScopeFlags>,
 ) -> Result<SyncRunResult, CloudError> {
-    let _proc_lock =
-        CloudProcessLock::acquire_with_timeout(&LocalAppPaths::state_dir(), PROCESS_LOCK_TIMEOUT)?;
     run_restore_game_inner(
         app,
         steam_root,
@@ -2587,12 +2630,12 @@ fn run_restore_game_inner(
         }),
     };
     let max_safety = settings.cloud_safety_retention.clamp(1, 20) as usize;
-    let _ = create_safety_snapshot_with_retention(
+    create_safety_snapshot_with_retention(
         &LocalAppPaths::backup_app_safety_dir(app_id),
         app_id,
         &safety_sources,
         max_safety,
-    );
+    )?;
 
     let mut sync_state = load_or_init_state(&state_dir)?;
     let remote_base = remote_spec(&settings.cloud_remote_name, &settings.cloud_remote_path);

@@ -19,13 +19,15 @@ pub async fn pick_crack_files(app: tauri::AppHandle, _app_id: u32) -> Result<Vec
     let start_dir = dirs::download_dir()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let picker = app
-        .dialog()
-        .file()
-        .set_title("Select crack file(s)")
-        .set_directory(&start_dir);
-
-    let selected = picker.blocking_pick_files();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Select crack file(s)")
+            .set_directory(&start_dir)
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|e| format!("Crack file picker task failed: {e}"))?;
     // `blocking_pick_files()` returns `Option<Vec<FilePath>>`. `.into_iter()`
     // over the Option yields the inner `Vec<FilePath>` (0 or 1 items), so we
     // must `.flatten()` it before mapping each `FilePath` to a string.

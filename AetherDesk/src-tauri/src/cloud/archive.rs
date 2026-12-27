@@ -664,9 +664,16 @@ pub fn import_backup_archive_into_root(
         {
             if let Some(saves_dir) = out_path.parent() {
                 let safety_dir = saves_dir.join("safety");
-                let _ = fs::create_dir_all(&safety_dir);
+                fs::create_dir_all(&safety_dir)
+                    .map_err(|e| CloudError::Io(format!("create {}: {e}", safety_dir.display())))?;
                 let safety_copy = safety_dir.join(format!("import-prev-{now_ms}.zip"));
-                let _ = fs::copy(&out_path, &safety_copy);
+                fs::copy(&out_path, &safety_copy).map_err(|e| {
+                    CloudError::Io(format!(
+                        "copy safety snapshot {} -> {}: {e}",
+                        out_path.display(),
+                        safety_copy.display()
+                    ))
+                })?;
                 // Prune oldest zip snapshots beyond safety_retention.
                 if let Ok(entries) = fs::read_dir(&safety_dir) {
                     let mut zips: Vec<(std::time::SystemTime, PathBuf)> = entries

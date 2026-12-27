@@ -103,6 +103,18 @@ pub trait ProcessRunner: Send + Sync {
         cwd: Option<&Path>,
     ) -> Result<ProcessOutput, String>;
 
+    /// Executes a command while piping `stdin_data` to standard input so
+    /// secrets never have to be passed on the process command line.
+    fn run_with_stdin(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        _stdin_data: &[u8],
+    ) -> Result<ProcessOutput, String> {
+        self.run(program, args, cwd)
+    }
+
     /// Executes a command while streaming each stdout/stderr line to `on_line`.
     fn run_streaming(
         &self,
@@ -142,6 +154,46 @@ impl ProcessRunner for SystemProcessRunner {
         let output = cmd
             .output()
             .map_err(|e| format!("Failed to spawn {}: {e}", program.display()))?;
+
+        Ok(ProcessOutput {
+            status_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn run_with_stdin(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        stdin_data: &[u8],
+    ) -> Result<ProcessOutput, String> {
+        use std::io::Write;
+
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn {}: {e}", program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(stdin_data)
+                .map_err(|e| format!("Failed to write stdin for {}: {e}", program.display()))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed to wait on {}: {e}", program.display()))?;
 
         Ok(ProcessOutput {
             status_code: output.status.code(),

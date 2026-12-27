@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -351,13 +351,12 @@ pub fn build_non_interactive_config_args(
             args.push("s3".to_string());
             args.push("provider=Other".to_string());
             args.push("env_auth=false".to_string());
-            args.push(format!("access_key_id={}", access_key_id.trim()));
-            args.push(format!("secret_access_key={}", secret_access_key.trim()));
             args.push(format!("endpoint={}", endpoint.trim()));
             if let Some(reg) = region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 args.push(format!("region={reg}"));
             }
             args.push("--non-interactive".to_string());
+            let _ = (access_key_id, secret_access_key);
         }
         CloudProviderConfig::Webdav {
             url,
@@ -383,9 +382,7 @@ pub fn build_non_interactive_config_args(
             if !user.trim().is_empty() {
                 args.push(format!("user={}", user.trim()));
             }
-            if !pass.is_empty() {
-                args.push(format!("pass={pass}"));
-            }
+            let _ = pass;
             args.push("--non-interactive".to_string());
         }
         CloudProviderConfig::Local { path } => {
@@ -408,6 +405,74 @@ pub fn build_non_interactive_config_args(
     }
 
     Ok(args)
+}
+
+/// Inserts or replaces `[remote_name]` in an `rclone.conf` INI file atomically,
+/// preserving all unrelated remote sections.
+fn upsert_rclone_ini_section(
+    config_path: &Path,
+    remote_name: &str,
+    entries: &[(&str, String)],
+) -> Result<(), CloudError> {
+    let remote = remote_name.trim();
+    if remote.is_empty() || remote.contains(['[', ']', '\r', '\n']) {
+        return Err(CloudError::InvalidData(
+            "Invalid rclone remote name.".to_string(),
+        ));
+    }
+    for (key, value) in entries {
+        if key.contains(['\r', '\n', '=']) || value.contains(['\r', '\n']) {
+            return Err(CloudError::InvalidData(
+                "rclone configuration values must not contain line breaks.".to_string(),
+            ));
+        }
+    }
+
+    let existing = match fs::read_to_string(config_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            return Err(CloudError::Io(format!(
+                "read {}: {err}",
+                config_path.display()
+            )));
+        }
+    };
+
+    let target_header = format!("[{remote}]");
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            skipping = trimmed == target_header;
+        }
+        if !skipping {
+            kept_lines.push(line);
+        }
+    }
+    while kept_lines.last().is_some_and(|line| line.trim().is_empty()) {
+        kept_lines.pop();
+    }
+
+    let mut out = String::new();
+    for line in kept_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&target_header);
+    out.push('\n');
+    for (key, value) in entries {
+        out.push_str(key);
+        out.push_str(" = ");
+        out.push_str(value);
+        out.push('\n');
+    }
+
+    crate::core::state_io::write_atomic(config_path, out.as_bytes()).map_err(CloudError::Io)
 }
 
 #[derive(Debug, Deserialize)]
@@ -664,7 +729,35 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
         Ok(output.stdout)
     }
 
-    /// Configures a non-interactive provider (S3/R2, WebDAV, Local) in `rclone.conf`.
+    /// Atomically updates or appends `[remote_name]` in `rclone.conf` without
+    /// passing S3/WebDAV secrets on the child process command line.
+    fn obscure_secret(&self, secret: &str) -> Result<String, CloudError> {
+        let args = vec!["obscure".to_string(), "-".to_string()];
+        let output = self
+            .runner
+            .run_with_stdin(&self.exe_path, &args, None, secret.as_bytes())
+            .map_err(|detail| CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: sanitize_rclone_output(&detail),
+            })?;
+        if !output.success() {
+            return Err(CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: sanitize_rclone_output(output.stderr.trim()),
+            });
+        }
+        let obscured = output.stdout.trim().to_string();
+        if obscured.is_empty() {
+            return Err(CloudError::ProcessFailed {
+                tool: "rclone".to_string(),
+                detail: "rclone obscure returned empty output".to_string(),
+            });
+        }
+        Ok(obscured)
+    }
+
+    /// Configures a non-interactive provider (S3/R2, WebDAV, Local) in `rclone.conf`
+    /// without exposing credentials on process `argv`.
     pub fn configure_non_interactive(
         &self,
         remote_name: &str,
@@ -676,9 +769,88 @@ impl<R: ProcessRunner> RcloneAdapter<R> {
             cfg.provider_id(),
             remote_name
         );
-        let args = build_non_interactive_config_args(remote_name, cfg)?;
-        self.run_checked(&args)?;
-        Ok(())
+        self.ensure_config_parent()?;
+        let entries = match cfg {
+            CloudProviderConfig::S3 {
+                endpoint,
+                region,
+                access_key_id,
+                secret_access_key,
+                ..
+            } => {
+                if endpoint.trim().is_empty()
+                    || access_key_id.trim().is_empty()
+                    || secret_access_key.trim().is_empty()
+                {
+                    return Err(CloudError::InvalidData(
+                        "S3 endpoint, access key, and secret key are required.".to_string(),
+                    ));
+                }
+                let mut rows = vec![
+                    ("type", "s3".to_string()),
+                    ("provider", "Other".to_string()),
+                    ("env_auth", "false".to_string()),
+                    ("access_key_id", access_key_id.trim().to_string()),
+                    ("secret_access_key", secret_access_key.trim().to_string()),
+                    ("endpoint", endpoint.trim().to_string()),
+                ];
+                if let Some(reg) = region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    rows.push(("region", reg.to_string()));
+                }
+                rows
+            }
+            CloudProviderConfig::Webdav {
+                url,
+                vendor,
+                user,
+                pass,
+            } => {
+                if url.trim().is_empty() {
+                    return Err(CloudError::InvalidData(
+                        "WebDAV URL is required.".to_string(),
+                    ));
+                }
+                let mut rows = vec![
+                    ("type", "webdav".to_string()),
+                    ("url", url.trim().to_string()),
+                    (
+                        "vendor",
+                        vendor
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("other")
+                            .to_string(),
+                    ),
+                ];
+                if !user.trim().is_empty() {
+                    rows.push(("user", user.trim().to_string()));
+                }
+                if !pass.is_empty() {
+                    rows.push(("pass", self.obscure_secret(pass)?));
+                }
+                rows
+            }
+            CloudProviderConfig::Local { path } => {
+                if path.trim().is_empty() {
+                    return Err(CloudError::InvalidData(
+                        "Local sync folder path is required.".to_string(),
+                    ));
+                }
+                vec![
+                    ("type", "alias".to_string()),
+                    ("remote", path.trim().to_string()),
+                ]
+            }
+            CloudProviderConfig::Drive { .. }
+            | CloudProviderConfig::OneDrive
+            | CloudProviderConfig::Dropbox => {
+                return Err(CloudError::InvalidData(
+                    "OAuth providers require interactive authorization.".to_string(),
+                ));
+            }
+        };
+        upsert_rclone_ini_section(&self.config_path, remote_name, &entries)
     }
 
     /// Runs rclone's non-interactive JSON state machine for OAuth providers
@@ -1441,6 +1613,9 @@ mod tests {
         assert!(args.contains(&"s3".to_string()));
         assert!(args.contains(&"--non-interactive".to_string()));
         assert!(args.contains(&"endpoint=https://acct.r2.cloudflarestorage.com".to_string()));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.contains("AKIA") || arg.contains("SECRET")));
 
         let local = CloudProviderConfig::Local {
             path: r"D:\Backups".to_string(),
@@ -1448,6 +1623,42 @@ mod tests {
         let local_args = build_non_interactive_config_args("aether-cloud", &local).unwrap();
         assert!(local_args.contains(&"alias".to_string()));
         assert!(local_args.contains(&r"remote=D:\Backups".to_string()));
+    }
+
+    #[test]
+    fn configure_non_interactive_writes_s3_ini_without_argv_secrets() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("rclone.conf");
+        fs::write(&cfg_path, "[other-remote]\ntype = local\n").unwrap();
+        let runner = MockRunner::new(ProcessOutput {
+            status_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+        let adapter = RcloneAdapter::new(
+            PathBuf::from("rclone.exe"),
+            cfg_path.clone(),
+            runner.clone(),
+        );
+        let s3 = CloudProviderConfig::S3 {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            region: Some("auto".to_string()),
+            access_key_id: "AKIA_TEST_KEY".to_string(),
+            secret_access_key: "SECRET_TEST_VALUE".to_string(),
+            bucket: "aether".to_string(),
+        };
+        adapter
+            .configure_non_interactive("aether-cloud", &s3)
+            .unwrap();
+        assert!(
+            runner.calls().is_empty(),
+            "S3 secrets must never be passed on argv"
+        );
+        let written = fs::read_to_string(&cfg_path).unwrap();
+        assert!(written.contains("[other-remote]"));
+        assert!(written.contains("[aether-cloud]"));
+        assert!(written.contains("access_key_id = AKIA_TEST_KEY"));
+        assert!(written.contains("secret_access_key = SECRET_TEST_VALUE"));
     }
 
     #[test]
