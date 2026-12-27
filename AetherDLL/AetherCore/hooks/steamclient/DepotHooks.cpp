@@ -488,37 +488,20 @@ void LogFinalPlan(AppId app, const CUtlVector<DepotEntry>* depots, const std::ve
 // optional.
 static_assert(sizeof(DepotEntry) == policy::kPlanRowBytes, "DepotEntry stride is proven at 0x20 (see StructGuard)");
 
-// `true` when the plan no longer misses anything Aether knows the app has;
-// `false` when rows were needed and could not be appended, so the caller must
-// refuse the answer rather than store a plan that omits a recorded depot.
-bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& recorded, CUtlVector<DepotEntry>* vec) {
-    if (!vec || (!vec->mem.memory && vec->size != 0))
-        return true;
+struct HostFilterStrings {
+    policy::UserAppConfig userCfg;
+    std::string steamLang;
+    std::string windowsLang;
+};
 
-    const std::vector<AppId> ids = luadata::IdsForApp(app);
-    const policy::RefillSource source = policy::DecideRefill(!recorded.empty(), static_cast<std::uint32_t>(ids.size()),
-                                                             luadata::IsRealFamilyShare(app));
-    if (source == policy::RefillSource::None) {
-        AC_LOG_DEBUG_ONCE(kModule,
-                          "Depot plan refill skipped for app %u (real_family_share=%d recorded=%zu lua_ids=%zu).", app,
-                          luadata::IsRealFamilyShare(app) ? 1 : 0, recorded.size(), ids.size());
-        return true;
-    }
-    const bool recordedSource = source == policy::RefillSource::Recorded;
-    const char* sourceLabel = recordedSource ? "recorded" : "pins";
+struct KeptRowMeta {
+    AppId dlcAppId = 0;
+    bool dlcLicensed = false;
+};
 
-    if (const auto reason = abi::guard::CheckDepotVector(vec); !abi::guard::Passed(reason)) {
-        // The table is not shaped the way this build is documented to shape it:
-        // leave Steam's answer alone rather than write into it.
-        abi::guard::CountRejection("DepotEntry table before refill", reason);
-        return !recordedSource;
-    }
-
-    std::vector<AppId> planned;
-    planned.reserve(vec->size);
-    for (std::uint32_t i = 0; i < vec->size; ++i)
-        planned.push_back(vec->mem.memory[i].depotId);
-
+std::vector<policy::PinnedDepot> BuildCandidateRows(AppId app, bool recordedSource, const std::vector<AppId>& ids,
+                                                    const std::vector<AppId>& planned,
+                                                    const std::vector<policy::RecordedDepot>& recorded) {
     // The `.lua` pins select the build: an override carries the gid and size the
     // user picked, and both sources use it.
     std::vector<policy::PinnedDepot> pinned;
@@ -532,7 +515,6 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         }
     }
 
-    std::vector<policy::PinnedDepot> rows;
     if (recordedSource) {
         // When Steam drops an installed app's rows (`own=0`) and a managed
         // depot has no active pin, supply AppInfo's public manifest so
@@ -551,95 +533,64 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         // The app is installed: restore exactly the depots its ACF records, so
         // a plan Steam answered empty cannot make the client remove one and
         // delete its content.
-        rows = policy::SelectRecordedRows(app, planned, pinned, recorded);
-    } else {
-        // Not installed: the `.lua` pins are the only description of the app.
-        // Without AppInfo there is no way to tell its depots from another app's,
-        // and guessing would size the install at everything the `.lua` mentions.
-        if (!gamename::Ready())
-            return true;
-        for (const AppId id : ids) {
-            if (id == app || pinnedIds.count(id))
-                continue;
-            // A `.lua` that does not pin this depot leaves the choice to the
-            // public branch; AppInfo records the gid and the size the client
-            // would plan.
-            if (const std::uint64_t gid = gamename::PublicDepotGid(app, id); gid != 0)
-                pinned.push_back({id, gid, gamename::PublicDepotSize(app, id)});
-        }
-        if (pinned.empty())
-            return true;
-
-        rows = policy::SelectRefillRows(app, planned, pinned);
-        if (rows.empty())
-            return true;
-
-        // A `.lua` also pins depots another app owns - a DLC app's content, an
-        // entry of a bundle. Steam plans an app only from the depots its AppInfo
-        // lists, and a row for anything else makes it discard the whole answer,
-        // so the candidates are narrowed to that set before anything is written.
-        std::vector<AppId> nonPublic;
-        std::vector<policy::PinnedDepot> publicRows;
-        publicRows.reserve(rows.size());
-        for (const policy::PinnedDepot& row : rows) {
-            if (gamename::HasPublicDepot(app, row.depotId))
-                publicRows.push_back(row);
-            else
-                nonPublic.push_back(row.depotId);
-        }
-        rows.swap(publicRows);
-        if (!nonPublic.empty()) {
-            std::ostringstream os;
-            for (std::size_t i = 0; i < nonPublic.size(); ++i) {
-                if (i)
-                    os << ' ';
-                os << nonPublic[i];
-            }
-            AC_LOG_DEBUG_ONCE(kModule, "Depot plan for app %u skipped %zu non-AppInfo depot(s): %s.", app,
-                              nonPublic.size(), os.str().c_str());
-        }
+        return policy::SelectRecordedRows(app, planned, pinned, recorded);
     }
-    // A `.lua` lists every depot the store has. A depot for another OS, an
-    // obsolete 32-bit build when a 64-bit sibling exists, a Steam Deck depot on
-    // desktop, or an extra language pack omitted by Steam when it already
-    // planned the app would either bloat the install or overwrite shared root
-    // files (e.g. UnityPlayer.dll). Steam's own rows are never filtered.
-    const std::uint32_t steamOwnCount = vec->size;
-    std::vector<gamename::DepotHostFields> rowFields;
-    rowFields.reserve(rows.size());
-    bool has64BitDepot = false;
-    if (vec->mem.memory) {
-        for (std::uint32_t i = 0; i < vec->size; ++i) {
-            const gamename::DepotHostFields plannedFields =
-                gamename::ReadDepotHostFields(app, vec->mem.memory[i].depotId);
-            if (policy::Is64BitArch(plannedFields.osArch))
-                has64BitDepot = true;
-        }
+
+    // Not installed: the `.lua` pins are the only description of the app.
+    // Without AppInfo there is no way to tell its depots from another app's,
+    // and guessing would size the install at everything the `.lua` mentions.
+    if (!gamename::Ready())
+        return {};
+    for (const AppId id : ids) {
+        if (id == app || pinnedIds.count(id))
+            continue;
+        // A `.lua` that does not pin this depot leaves the choice to the
+        // public branch; AppInfo records the gid and the size the client
+        // would plan.
+        if (const std::uint64_t gid = gamename::PublicDepotGid(app, id); gid != 0)
+            pinned.push_back({id, gid, gamename::PublicDepotSize(app, id)});
     }
+    if (pinned.empty())
+        return {};
+
+    std::vector<policy::PinnedDepot> rows = policy::SelectRefillRows(app, planned, pinned);
+    if (rows.empty())
+        return {};
+
+    // A `.lua` also pins depots another app owns - a DLC app's content, an
+    // entry of a bundle. Steam plans an app only from the depots its AppInfo
+    // lists, and a row for anything else makes it discard the whole answer,
+    // so the candidates are narrowed to that set before anything is written.
+    std::vector<AppId> nonPublic;
+    std::vector<policy::PinnedDepot> publicRows;
+    publicRows.reserve(rows.size());
     for (const policy::PinnedDepot& row : rows) {
-        gamename::DepotHostFields fields = gamename::ReadDepotHostFields(app, row.depotId);
-        if (policy::Is64BitArch(fields.osArch))
-            has64BitDepot = true;
-        rowFields.push_back(std::move(fields));
+        if (gamename::HasPublicDepot(app, row.depotId))
+            publicRows.push_back(row);
+        else
+            nonPublic.push_back(row.depotId);
     }
+    rows.swap(publicRows);
+    if (!nonPublic.empty()) {
+        std::ostringstream os;
+        for (std::size_t i = 0; i < nonPublic.size(); ++i) {
+            if (i)
+                os << ' ';
+            os << nonPublic[i];
+        }
+        AC_LOG_DEBUG_ONCE(kModule, "Depot plan for app %u skipped %zu non-AppInfo depot(s): %s.", app, nonPublic.size(),
+                          os.str().c_str());
+    }
+    return rows;
+}
 
-    const policy::UserAppConfig userCfg = rows.empty() ? policy::UserAppConfig{} : ReadUserAppConfig(app);
-    const std::string steamLang = !recordedSource && steamOwnCount == 0
-                                      ? (!userCfg.language.empty() ? userCfg.language : HostSteamLanguage())
-                                      : std::string{};
-    const std::string windowsLang =
-        !recordedSource && steamOwnCount == 0 && userCfg.language.empty() ? HostWindowsLanguage() : std::string{};
-
-    const bool package0Settled = g_state.package0Published.load(std::memory_order_acquire) &&
-                                 !g_state.licenseWorkPending.load(std::memory_order_acquire) &&
-                                 !g_state.licenseRefreshPending.load(std::memory_order_acquire) &&
-                                 !g_state.licenseRebuildPending.load(std::memory_order_acquire);
-
+policy::HostFilterContext BuildHostFilterContext(bool recordedSource, std::uint32_t steamOwnCount, bool has64BitDepot,
+                                                 const HostFilterStrings& strings) {
     policy::HostFilterContext filterCtx;
     filterCtx.hostOs = "windows";
     filterCtx.hostRealm = HostRealm();
-    filterCtx.steamLanguage = steamLang;
-    filterCtx.windowsLanguage = windowsLang;
+    filterCtx.steamLanguage = strings.steamLang;
+    filterCtx.windowsLanguage = strings.windowsLang;
 #if defined(_WIN64)
     filterCtx.hostIs64Bit = true;
 #else
@@ -661,7 +612,13 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
     // row for a not-installed app (never drop an installed language pack in ACF).
     filterCtx.dropUnplannedLanguageDepots = !recordedSource && steamOwnCount > 0;
     filterCtx.filterLanguageByHost = !recordedSource && steamOwnCount == 0;
+    return filterCtx;
+}
 
+void FilterEligibleRows(AppId app, const char* sourceLabel, std::uint32_t steamOwnCount, bool package0Settled,
+                        const HostFilterStrings& hostStrings, const std::vector<gamename::DepotHostFields>& rowFields,
+                        policy::HostFilterContext& filterCtx, std::vector<policy::PinnedDepot>& rows,
+                        std::vector<KeptRowMeta>& keptMeta) {
     std::vector<policy::DepotHostConfig> rowConfigs;
     rowConfigs.reserve(rowFields.size());
     for (const auto& fields : rowFields) {
@@ -670,7 +627,7 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             policy::IsDlcLicensedBySteam(app, fields.dlcAppId, hasDlc && luadata::IsOwned(fields.dlcAppId),
                                          hasDlc && luadata::IsRealFamilyShare(fields.dlcAppId),
                                          hasDlc && luadata::IsConfigured(fields.dlcAppId), package0Settled);
-        const bool dlcDisabled = hasDlc && userCfg.IsDlcDisabled(fields.dlcAppId);
+        const bool dlcDisabled = hasDlc && hostStrings.userCfg.IsDlcDisabled(fields.dlcAppId);
         rowConfigs.push_back(policy::DepotHostConfig{fields.osList, fields.osArch, fields.osCpu, fields.steamDeck,
                                                      fields.realm, fields.lowViolence, fields.language, fields.dlcAppId,
                                                      dlcLicensed, dlcDisabled});
@@ -685,12 +642,7 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
         bool dlcLicensed = false;
         bool dlcDisabled = false;
     };
-    struct KeptRowMeta {
-        AppId dlcAppId = 0;
-        bool dlcLicensed = false;
-    };
     std::vector<policy::PinnedDepot> keptRows;
-    std::vector<KeptRowMeta> keptMeta;
     std::vector<ExcludedDepotLog> excluded;
     keptRows.reserve(rows.size());
     keptMeta.reserve(rows.size());
@@ -725,22 +677,22 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
             "user_dis_dlc=%zu app_lang='%s' has64=%d arm_host=%d deck_host=%d realm_host=%.*s lv_host=%d "
             "steam_lang='%s' win_lang='%s' lang_fallback_en=%d): %s.",
             app, excluded.size(), sourceLabel, steamOwnCount, package0Settled ? 1 : 0,
-            filterCtx.dropUnplannedDlcDepots ? 1 : 0, userCfg.disabledDlcs.size(), userCfg.language.c_str(),
-            filterCtx.has64BitDepot ? 1 : 0, filterCtx.hostIsArm ? 1 : 0, filterCtx.hostIsSteamDeck ? 1 : 0,
-            static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
-            filterCtx.hostAllowLowViolence ? 1 : 0, steamLang.c_str(), windowsLang.c_str(),
+            filterCtx.dropUnplannedDlcDepots ? 1 : 0, hostStrings.userCfg.disabledDlcs.size(),
+            hostStrings.userCfg.language.c_str(), filterCtx.has64BitDepot ? 1 : 0, filterCtx.hostIsArm ? 1 : 0,
+            filterCtx.hostIsSteamDeck ? 1 : 0, static_cast<int>(filterCtx.hostRealm.size()), filterCtx.hostRealm.data(),
+            filterCtx.hostAllowLowViolence ? 1 : 0, hostStrings.steamLang.c_str(), hostStrings.windowsLang.c_str(),
             filterCtx.useEnglishLanguageFallback ? 1 : 0, os.str().c_str());
     }
-    if (rows.empty()) {
-        if (!excluded.empty()) {
-            AC_LOG_DEBUG_ONCE(
-                kModule,
-                "Depot plan for app %u has no remaining rows to append (source=%s steam_own=%u pkg0_settled=%d).", app,
-                sourceLabel, steamOwnCount, package0Settled ? 1 : 0);
-        }
-        return true;
+    if (rows.empty() && !excluded.empty()) {
+        AC_LOG_DEBUG_ONCE(
+            kModule, "Depot plan for app %u has no remaining rows to append (source=%s steam_own=%u pkg0_settled=%d).",
+            app, sourceLabel, steamOwnCount, package0Settled ? 1 : 0);
     }
+}
 
+bool AppendRowsWithGrow(AppId app, bool recordedSource, bool package0Settled,
+                        const std::vector<policy::PinnedDepot>& rows, const std::vector<KeptRowMeta>& keptMeta,
+                        CUtlVector<DepotEntry>* vec) {
     // Steam's rows are kept: an installed app's plan carries depots whose
     // content is on disk, and dropping one makes the client account that content
     // away on the next validate. The pinned rows are appended instead.
@@ -819,6 +771,91 @@ bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& record
                          app, oldSize, wanted, package0Settled ? 1 : 0, appendedOs.str().c_str());
     }
     return true;
+}
+
+// `true` when the plan no longer misses anything Aether knows the app has;
+// `false` when rows were needed and could not be appended, so the caller must
+// refuse the answer rather than store a plan that omits a recorded depot.
+bool RefillDepotPlan(AppId app, const std::vector<policy::RecordedDepot>& recorded, CUtlVector<DepotEntry>* vec) {
+    if (!vec || (!vec->mem.memory && vec->size != 0))
+        return true;
+
+    const std::vector<AppId> ids = luadata::IdsForApp(app);
+    const policy::RefillSource source = policy::DecideRefill(!recorded.empty(), static_cast<std::uint32_t>(ids.size()),
+                                                             luadata::IsRealFamilyShare(app));
+    if (source == policy::RefillSource::None) {
+        AC_LOG_DEBUG_ONCE(kModule,
+                          "Depot plan refill skipped for app %u (real_family_share=%d recorded=%zu lua_ids=%zu).", app,
+                          luadata::IsRealFamilyShare(app) ? 1 : 0, recorded.size(), ids.size());
+        return true;
+    }
+    const bool recordedSource = source == policy::RefillSource::Recorded;
+    const char* sourceLabel = recordedSource ? "recorded" : "pins";
+
+    if (const auto reason = abi::guard::CheckDepotVector(vec); !abi::guard::Passed(reason)) {
+        // The table is not shaped the way this build is documented to shape it:
+        // leave Steam's answer alone rather than write into it.
+        abi::guard::CountRejection("DepotEntry table before refill", reason);
+        return !recordedSource;
+    }
+
+    std::vector<AppId> planned;
+    planned.reserve(vec->size);
+    for (std::uint32_t i = 0; i < vec->size; ++i)
+        planned.push_back(vec->mem.memory[i].depotId);
+
+    std::vector<policy::PinnedDepot> rows = BuildCandidateRows(app, recordedSource, ids, planned, recorded);
+    if (rows.empty())
+        return true;
+
+    // A `.lua` lists every depot the store has. A depot for another OS, an
+    // obsolete 32-bit build when a 64-bit sibling exists, a Steam Deck depot on
+    // desktop, or an extra language pack omitted by Steam when it already
+    // planned the app would either bloat the install or overwrite shared root
+    // files (e.g. UnityPlayer.dll). Steam's own rows are never filtered.
+    const std::uint32_t steamOwnCount = vec->size;
+    std::vector<gamename::DepotHostFields> rowFields;
+    rowFields.reserve(rows.size());
+    bool has64BitDepot = false;
+    if (vec->mem.memory) {
+        for (std::uint32_t i = 0; i < vec->size; ++i) {
+            const gamename::DepotHostFields plannedFields =
+                gamename::ReadDepotHostFields(app, vec->mem.memory[i].depotId);
+            if (policy::Is64BitArch(plannedFields.osArch))
+                has64BitDepot = true;
+        }
+    }
+    for (const policy::PinnedDepot& row : rows) {
+        gamename::DepotHostFields fields = gamename::ReadDepotHostFields(app, row.depotId);
+        if (policy::Is64BitArch(fields.osArch))
+            has64BitDepot = true;
+        rowFields.push_back(std::move(fields));
+    }
+
+    HostFilterStrings hostStrings;
+    hostStrings.userCfg = ReadUserAppConfig(app);
+    hostStrings.steamLang =
+        !recordedSource && steamOwnCount == 0
+            ? (!hostStrings.userCfg.language.empty() ? hostStrings.userCfg.language : HostSteamLanguage())
+            : std::string{};
+    hostStrings.windowsLang = !recordedSource && steamOwnCount == 0 && hostStrings.userCfg.language.empty()
+                                  ? HostWindowsLanguage()
+                                  : std::string{};
+
+    const bool package0Settled = g_state.package0Published.load(std::memory_order_acquire) &&
+                                 !g_state.licenseWorkPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRefreshPending.load(std::memory_order_acquire) &&
+                                 !g_state.licenseRebuildPending.load(std::memory_order_acquire);
+
+    policy::HostFilterContext filterCtx =
+        BuildHostFilterContext(recordedSource, steamOwnCount, has64BitDepot, hostStrings);
+    std::vector<KeptRowMeta> keptMeta;
+    FilterEligibleRows(app, sourceLabel, steamOwnCount, package0Settled, hostStrings, rowFields, filterCtx, rows,
+                       keptMeta);
+    if (rows.empty())
+        return true;
+
+    return AppendRowsWithGrow(app, recordedSource, package0Settled, rows, keptMeta, vec);
 }
 
 bool h_BuildDepotDependency(void* mgr, AppId app, void* cfg, CUtlVector<DepotEntry>* depots,
