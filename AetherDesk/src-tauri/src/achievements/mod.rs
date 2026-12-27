@@ -4,7 +4,9 @@
 //! `UserGameStats_<account>_<appid>.bin`) alongside AetherDLL's backup mirrors
 //! under `<AetherData>/backup/<appid>/achievements/`.
 
+pub mod accounts;
 pub mod kv1;
+pub mod kv1_patch;
 pub mod schema;
 pub mod state;
 pub mod store;
