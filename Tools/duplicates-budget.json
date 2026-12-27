@@ -1,0 +1,21 @@
+{
+  "minTokens": 90,
+  "minLines": 15,
+  "maxByLanguage": {
+    "ts": 0,
+    "rust": 8,
+    "cpp": 2
+  },
+  "allowedFingerprints": [
+    "AetherDLL/AetherCore/core/NetPacketAbi.h<->AetherDLL/AetherCore/core/NetPacketAbi.h:fc21c4308170",
+    "AetherDLL/AetherCore/core/UninstallCleanupPolicy.h<->AetherDLL/AetherCore/core/UninstallCleanupPolicy.h:d48486abe755",
+    "AetherDesk/src-tauri/src/application/store/latest_download.rs<->AetherDesk/src-tauri/src/application/store/specific_version.rs:453ea7f4d4b0",
+    "AetherDesk/src-tauri/src/application/store/latest_download.rs<->AetherDesk/src-tauri/src/application/store/specific_version.rs:aea7ab083664",
+    "AetherDesk/src-tauri/src/commands/dlc.rs<->AetherDesk/src-tauri/src/commands/dlc.rs:ed1a17c8b32a",
+    "AetherDesk/src-tauri/src/commands/logs.rs<->AetherDesk/src-tauri/src/commands/logs.rs:0a9aea230c00",
+    "AetherDesk/src-tauri/src/commands/steam.rs<->AetherDesk/src-tauri/src/steam/sync/backup.rs:3fd8ee905d16",
+    "AetherDesk/src-tauri/src/dlc/lua_doc.rs<->AetherDesk/src-tauri/src/dlc/lua_doc.rs:e62737da9937",
+    "AetherDesk/src-tauri/src/game_info/cache.rs<->AetherDesk/src-tauri/src/game_info/cache.rs:f42b83eab053",
+    "AetherDesk/src-tauri/src/online/revert.rs<->AetherDesk/src-tauri/src/online/revert.rs:91734ab92e16"
+  ]
+}

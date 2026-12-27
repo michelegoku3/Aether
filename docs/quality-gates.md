@@ -47,12 +47,14 @@ publish jobs would run immediately and the gate would not exist.
 | 4 | `npm run build` | TS type errors (`strict`, `noUnusedLocals/Parameters`) and a frontend bundle that does not compile | `tsconfig.json` |
 | 4 | `npm run verify:build` → `check:tauri-versions` | major/minor mismatch between the Rust runtime, the JS API and the Tauri CLI | `scripts/check_tauri_versions.mjs` |
 | 4 | `npm run verify:build` → `format:check` | Prettier drift in `src/`, `src-tauri/` JSON and the root JSON files (advisory in CI: `npm run verify:ci` skips it) | `.prettierrc` |
-| 4 | `npm run verify:build` → `lint:ci` | `error`-level Oxlint rules (hooks, unused imports, fallthrough, type-aware promise checks) | `oxlint.config.ts` |
+| 4 | `npm run verify:build` → `lint:ci` | `error`-level Oxlint rules (hooks, unused imports, fallthrough, type-aware promise checks, `import/no-cycle`, `max-params`, `max-depth`, `max-nested-callbacks`, `complexity`, `max-lines-per-function`, `no-console`) and warning ratchet (`--max-warnings=15`) | `oxlint.config.ts`, `package.json` |
 | 4 | `npm run verify:build` → `test:run` | React/TypeScript regressions. Coverage thresholds are a CI gate: `npm run verify` runs `test:ci` (`vitest --coverage`) | `vitest.config.ts` |
 | 4 | `npm run verify:build` → `check:wiring` | `.tsx/.ts` files never imported from `main.tsx` | `scripts/check_frontend_wiring.mjs` |
 | 4 | `npm run verify:build` → `check:docs` | a Markdown file no one links from `docs/INDEX.md`, a dangling relative link or heading anchor, a cited repository path that no longer exists | `Tools/check_docs.mjs` |
-| 4 | `npm run verify:build` → `check:unused` (**knip**) | never-imported exports/types, unused or undeclared npm dependencies | `knip.json`, `scripts/check_unused.mjs` |
-| 4 | `cargo clippy --all-targets -- -D warnings` | every rustc/clippy warning: dead code, unused imports, `unsafe` without `// SAFETY:`, locks held across `.await`, redundant clones, cast truncations | `Cargo.toml` → `[lints.rust]`, `[lints.clippy]` |
+| 4 | `npm run verify:build` → `check:unused` (**knip**) | never-imported exports/types, unused or undeclared npm dependencies, duplicate exports, unused enum members | `knip.json`, `scripts/check_unused.mjs` |
+| 4 | `npm run verify:build` → `check:arch` | god-file line ratchets, C++ function-size ratchets, layering rules, Rust/C++ module cycles, C++ mutable globals outside `AetherCoreState`, CSS orphan partials and `!important` ratchet, Aether anti-regression patterns | `Tools/check_architecture.mjs`, `Tools/architecture-budget.json` |
+| 4 | `npm run verify:build` → `check:dup` | new cross-file copy-paste blocks (`>=90` tokens and `>=15` lines) across TS/TSX, Rust, and C++ | `Tools/check_duplicates.mjs`, `Tools/duplicates-budget.json` |
+| 4 | `cargo clippy --all-targets -- -D warnings` | every rustc/clippy warning: dead code, unused imports, `unsafe` without `// SAFETY:`, locks held across `.await`, redundant clones, cast truncations, `unwrap_used`, `too_many_lines`, `too_many_arguments`, `cognitive_complexity`, `fn_params_excessive_bools`, `print_stdout`/`print_stderr`, `dbg_macro`, `todo`, `unimplemented` | `Cargo.toml` → `[lints.rust]`, `[lints.clippy]`, `clippy.toml` |
 | 4 | `cargo fmt --all` then `cargo fmt --all -- --check` | Rust formatting drift. The local build rewrites and then checks the tree it just wrote, so it never fails there; the workflow only checks, as an advisory step | rustfmt defaults, `.githooks/pre-commit` |
 | 4 | `cargo test` | unit tests + IPC contract tests | `src/tests/` (`/skiptests`) |
 | 5 | `cargo audit` | known CVEs in crates (RustSec database) | — (`/skipaudit`) |
@@ -75,8 +77,10 @@ than a week, so the network round trip happens weekly instead of on every build.
 `build_desk.cmd` runs `cargo fmt --all` (write) and immediately checks the tree it
 just rewrote, so a local build normalizes Rust formatting instead of failing on
 it; the workflow runs only the check. `.githooks/pre-commit` closes the gap: it
-formats the staged `.rs` files (and the Prettier paths) and re-stages them, so
-drift cannot enter a commit. Enable it once per clone:
+formats staged `.rs` files, Prettier paths, and AetherDLL C++ files
+(`clang-format` when installed), re-stages them, and runs
+`Tools/check_architecture.mjs --scope=all` on source commits so drift and
+structural regressions cannot enter a commit. Enable it once per clone:
 
 ```powershell
 git config core.hooksPath .githooks
@@ -161,7 +165,8 @@ via `aether_apply_quality(<target>)`.
 | `/W4 /permissive- /Zc:preprocessor` | compiles at high warning level and conforming C++ | — |
 | `/WX` | every MSVC warning is an error | `-DAETHER_WARNINGS_AS_ERRORS=OFF` (prints a WARNING at configure) |
 | `/external:W0` | zero noise from protobuf/abseil/lua/MinHook | — |
-| **clang-tidy** | static C++ bugs: use-after-move, narrowing, avoidable copies, missing locks, UB (CERT) | `-DAETHER_CLANG_TIDY=OFF` (prints a STATUS at configure), `-DAETHER_CLANG_TIDY_MIN_MAJOR=<n>` (forces the version floor); checks in `AetherDLL/.clang-tidy` |
+| **clang-tidy** | static C++ bugs: use-after-move, narrowing, avoidable copies, missing locks, UB (CERT), `readability-function-size`, `readability-function-cognitive-complexity` | `-DAETHER_CLANG_TIDY=OFF` (prints a STATUS at configure), `-DAETHER_CLANG_TIDY_MIN_MAJOR=<n>` (forces the version floor); checks in `AetherDLL/.clang-tidy` |
+| `check_architecture` / `check_duplicates` (DLL scope) | god-file and function-line ratchets, `DirWatch`/`utils` layering, C++ subsystem cycles, mutable `g_*` globals outside `AetherCoreState`, `luaL_dofile`/MinHook/SteamID64 regressions, and new copy-paste blocks | `Tools/check_architecture.mjs`, `Tools/check_duplicates.mjs` (invoked by `build_dll.cmd` and `dll-clang-tidy`) |
 | `aether_check_sources` | `.cpp` in the target folder but not in the target | — |
 | `aether_check_headers` | `.h/.inl` no project file includes | — |
 | `aether_run_tests` (ALL) | `ctest` runs on every build; a red test = red build | `-DAETHER_BUILD_TESTS=OFF` |

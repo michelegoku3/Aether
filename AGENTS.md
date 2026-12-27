@@ -138,9 +138,14 @@ model changes.
 - **Do not hand-edit generated files**: `AetherDLL/proto/generated/**` is produced
   by `Tools/regen_proto.cmd`. Edit `proto/steam_messages.proto` instead.
 - **Format before committing**: enable the shared hook once per clone with
-  `git config core.hooksPath .githooks`. It applies `cargo fmt` and Prettier to
-  the staged files, so the formatting rewrite a local build performs never stays
-  uncommitted.
+  `git config core.hooksPath .githooks`. It applies `cargo fmt`, Prettier, and
+  `clang-format` to staged files and runs `Tools/check_architecture.mjs`.
+- **Structural and complexity budgets**: `clippy.toml`,
+  `AetherDesk/oxlint.config.ts`, `AetherDLL/.clang-tidy`,
+  `Tools/check_architecture.mjs`, and `Tools/check_duplicates.mjs` enforce size,
+  complexity, parameter, layering, cycle, global-state, CSS, and copy-paste
+  ratchets (`docs/quality-gates.md`). Keep existing budget files monotonic:
+  shrink them when refactoring, never raise them without a clear reason.
 - **IPC argument keys** are lowerCamelCase and derived from the Rust parameter
   names; no snake_case fallback (`docs/shared_contracts.md` §7).
 - **The Steam path is resolved in the backend**, never passed by the client

@@ -121,6 +121,21 @@ echo [2/6] Format check skipped.
 
 :after_format
 
+REM --- Step 2b: architecture and duplicate gates (DLL scope) -------------
+where node >nul 2>&1
+if errorlevel 1 goto :no_node_gates
+echo.
+echo        Checking AetherDLL architecture and duplicate budgets...
+set "RUN_PS=node (Join-Path $env:ROOT 'Tools\check_architecture.mjs') --scope=dll; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; node (Join-Path $env:ROOT 'Tools\check_duplicates.mjs') --scope=dll"
+call :run_logged
+if errorlevel 1 goto :fail
+goto :after_node_gates
+
+:no_node_gates
+echo        WARNING: node not found in PATH. Architecture and duplicate gates skipped.
+
+:after_node_gates
+
 REM --- Step 3: configure ---------------------------------------------------
 REM -Wno-deprecated below is a CMake CLI flag (silences CMake deprecation
 REM warnings from old FetchContent dependencies). Third-party compiler noise

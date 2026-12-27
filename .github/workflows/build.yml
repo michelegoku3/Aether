@@ -270,6 +270,14 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v5
 
+      - name: DLL architecture and duplicate gates
+        shell: pwsh
+        run: |
+          node Tools/check_architecture.mjs --scope=dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node Tools/check_duplicates.mjs --scope=dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Setup MSVC Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:

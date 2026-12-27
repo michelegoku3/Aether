@@ -76,4 +76,10 @@ if [ -n "$cpp_files" ]; then
     fi
 fi
 
+# Architecture guard: fast (<1s) structural, layering, cycle, and pattern check.
+code_files=$(printf '%s\n' "$staged" | grep -E '(\.(rs|ts|tsx|css|cpp|h|hpp|inl)$|Cargo\.toml$)' || true)
+if [ -n "$code_files" ] && command -v node >/dev/null 2>&1; then
+    node "$root/Tools/check_architecture.mjs" --scope=all || exit 1
+fi
+
 exit 0
