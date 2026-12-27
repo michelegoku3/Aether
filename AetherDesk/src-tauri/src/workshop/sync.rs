@@ -334,6 +334,9 @@ async fn commit_workshop_manifest(
     prepared: PreparedWorkshopManifest,
     update: bool,
 ) -> Result<SyncOutcome, String> {
+    let _mutation_guard =
+        crate::core::game_mutations::acquire(Path::new(steam_path), item.app_id, "workshop_commit")
+            .await?;
     let _commit_guard = workshop_commit_gate().lock().await;
     if has_local_manifest_gid(steam_path, item.manifest_gid) {
         let content = workshop_content_state(steam_path, item.app_id, item.workshop_id);
@@ -812,6 +815,12 @@ pub async fn generate_hubcap_workshop_manifest(
                     // Only the local publish takes the gate: write_atomic
                     // renames whole files, so the read above is complete even
                     // while another caller commits.
+                    let _mutation_guard = crate::core::game_mutations::acquire(
+                        Path::new(&steam_path),
+                        depot_id,
+                        "workshop_generate",
+                    )
+                    .await?;
                     let _commit_guard = workshop_commit_gate().lock().await;
                     install_to_depotcache(&steam_path, depot_id, manifest_gid, &bytes)?;
                     crate::desk_log_info!(
@@ -854,6 +863,12 @@ pub async fn generate_hubcap_workshop_manifest(
     // The Hubcap round-trip above is off the gate: one slow request must not
     // serialize every other Workshop publish.
     {
+        let _mutation_guard = crate::core::game_mutations::acquire(
+            Path::new(&steam_path),
+            depot_id,
+            "workshop_generate",
+        )
+        .await?;
         let _commit_guard = workshop_commit_gate().lock().await;
         write_atomic(&path, &bytes)?;
         install_to_depotcache(&steam_path, depot_id, manifest_gid, &bytes)?;
@@ -1047,12 +1062,68 @@ mod tests {
 
         let blocked = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            commit_workshop_manifest("", &item, &cache_path, prepared, false),
+            commit_workshop_manifest(
+                dir.path().to_str().unwrap(),
+                &item,
+                &cache_path,
+                prepared,
+                false,
+            ),
         )
         .await;
         drop(guard);
 
         assert!(blocked.is_err(), "the commit must wait for the gate");
+    }
+
+    #[tokio::test]
+    async fn committing_a_manifest_waits_for_game_mutation_lock() {
+        let item = workshop_target().item;
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("item.manifest");
+        let make_prepared = || PreparedWorkshopManifest {
+            bytes: vec![1, 2, 3],
+            depot_id: 1,
+            manifest_gid: item.manifest_gid,
+            from_cache: false,
+            from_free_mirror: false,
+        };
+        let holder = crate::core::game_mutations::acquire(dir.path(), item.app_id, "test_holder")
+            .await
+            .unwrap();
+
+        let blocked = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            commit_workshop_manifest(
+                dir.path().to_str().unwrap(),
+                &item,
+                &cache_path,
+                make_prepared(),
+                false,
+            ),
+        )
+        .await;
+        assert!(
+            blocked.is_err(),
+            "the commit must wait for the per-game mutation lock"
+        );
+
+        drop(holder);
+        let outcome = commit_workshop_manifest(
+            dir.path().to_str().unwrap(),
+            &item,
+            &cache_path,
+            make_prepared(),
+            false,
+        )
+        .await
+        .expect("commit should complete after mutation lock is released");
+        assert_eq!(outcome.origin, SyncOrigin::Generated);
+        assert!(dir
+            .path()
+            .join("depotcache")
+            .join(format!("1_{}.manifest", item.manifest_gid))
+            .is_file());
     }
 
     #[test]
