@@ -5,15 +5,24 @@ import { DownloadIcon, TrophyIcon, WrenchIcon } from '../ui/icons';
 import { useLibraryGames, type LuaManifestIssue } from '../hooks/useLibraryGames';
 import { useModalDismiss } from '../hooks/useModalDismiss';
 import { AchievementsModal } from './AchievementsModal';
-import { OnlinePanel, type OnlineStatus } from './OnlinePanel';
-import { OnlineChoiceModal, type AppPresenceMode } from './OnlineChoiceModal';
+import { OnlinePanel } from './OnlinePanel';
+import { OnlineChoiceModal } from './OnlineChoiceModal';
 import { GameRepairModal } from './GameRepairModal';
 import { CleanupModal } from './CleanupModal';
 import { SteamCloseConfirmModal } from './SteamCloseConfirmModal';
 import { ExternalToolInstallModal } from './ExternalToolInstallModal';
-import { resolveEffectivePresenceMode } from './onlineChoiceState';
-import type { ExternalToolStatus } from '../types/externalTools';
-import type { OnlineActionResult, PresenceToggleArgs } from '../types/online';
+import {
+  describeUpdateToggleFailure,
+  removeLuaWarning,
+  summarizeBundleExport,
+  summarizeManifestRepair,
+  type GameBundleExportReport,
+  type GameDownloadStagingRepairReport,
+  type GameManifestSyncReport,
+  type GameUpdateStateRepairReport,
+  type OfflineRepairAction,
+} from './libraryGameActions/gameActionReports';
+import { useOnlinePresenceController } from './libraryGameActions/useOnlinePresenceController';
 import { toErrorMessage } from '../util/errors';
 import { resolveLiveGame } from '../util/library';
 import { checkGameRunning } from '../util/gameGuard';
@@ -34,161 +43,6 @@ export interface LibraryActionGame {
   /** Malformed pins of this game's Lua, as reported by the Library scan. */
   luaIssues?: LuaManifestIssue[];
 }
-
-/** Report returned by the backend `sync_hubcap_game_manifest` command. */
-interface GameManifestSyncReport {
-  appId: number;
-  pins: number;
-  missing: number;
-  generated: number;
-  installed: number;
-  restored?: number;
-  skipped: boolean;
-  /**
-   * `InstalledDepots` entries restored to the manifest actually on disk.
-   * Steam computes its download/update delta from that GID, so a stale one
-   * blocks every download with a generic connection error even when all
-   * pinned manifests are local.
-   */
-  acfRepaired: number;
-  /** Set when the Lua has a malformed pin: the repair cannot run until it is fixed. */
-  invalidPinLine?: number | null;
-}
-
-/**
- * Confirmation body for removing an installed game's Lua.
- *
- * The Lua is the DLL's ownership/depot trigger, not the game's install: a
- * legitimate owner who used it for DLC goes back to the base game, while an
- * unowned install loses access to the content Steam already downloaded.
- */
-const removeLuaWarning = (name: string) =>
-  `This deletes the Lua for ${name} from Steam's stplug-in folder.\n\n` +
-  "If you don't legitimately own this game on Steam, it will show as PURCHASE and can no longer be launched or updated until the Lua is installed again. If you own it, the game keeps working, but any DLC the Lua unlocked will show as PURCHASE.\n\n" +
-  'You can install the Lua again later from the Store.\n\nContinue?';
-
-/**
- * Human-readable one-liner for the per-game repair report, with its severity.
- *
- * A Lua that cannot load is a failure of the repair, not a success: it is
- * reported as an error so the Library alert shows it in red, and it names the
- * action that fixes it (Modify) instead of leaving the user at a dead end.
- */
-const summarizeManifestRepair = (
-  report: GameManifestSyncReport
-): { text: string; type: 'info' | 'success' | 'error' } => {
-  if (report.invalidPinLine) {
-    return {
-      text: `This game's Lua has an invalid pin at line ${report.invalidPinLine}, so AetherDLL ignores the whole file. Open Modify and repair that line.`,
-      type: 'error',
-    };
-  }
-  const acfNote =
-    report.acfRepaired > 0
-      ? `Restored Steam's install record for ${report.acfRepaired} depot(s) pointing at a manifest that no longer exists. `
-      : '';
-  if (report.skipped || report.pins === 0) {
-    return {
-      text: `${acfNote}No manifest pins found for this game.`,
-      type: report.acfRepaired > 0 ? 'success' : 'info',
-    };
-  }
-  const restored = report.restored ?? 0;
-  if (report.generated === 0) {
-    if (restored > 0) {
-      return {
-        text: `${acfNote}Restored ${restored} of ${report.pins} pinned manifest(s) from local backup into depotcache.`,
-        type: 'success',
-      };
-    }
-    return {
-      text: `${acfNote}All ${report.pins} pinned manifest(s) are already in depotcache; nothing to repair.`,
-      type: 'success',
-    };
-  }
-  if (restored > 0) {
-    return {
-      text: `${acfNote}Restored ${restored} from local backup and repaired ${report.generated} of ${report.pins} pinned manifest(s).`,
-      type: 'success',
-    };
-  }
-  return {
-    text: `${acfNote}Repaired ${report.generated} of ${report.pins} pinned manifest(s) and installed ${report.installed} into depotcache.`,
-    type: 'success',
-  };
-};
-
-/** Report returned by the backend `export_game_bundle` command. */
-interface GameBundleExportReport {
-  /** Absolute path of the ZIP written into Downloads. */
-  path: string;
-  pins: number;
-  manifestsIncluded: number;
-  manifestsGenerated: number;
-  /** Pins with no manifest anywhere, as `depot:gid`. */
-  manifestsMissing: string[];
-  generationError?: string | null;
-}
-
-interface GameUpdateStateRepairReport {
-  appId: number;
-  filesUpdated: number;
-  message: string;
-}
-
-interface GameDownloadStagingRepairReport {
-  appId: number;
-  dirsRemoved: number;
-  filesRemoved: number;
-  message: string;
-}
-
-type OfflineRepairAction = 'reset-update' | 'clear-staging';
-
-/**
- * One-liner for the bundle export, with its severity.
- *
- * Missing pins are not a failure — the ZIP still holds the Lua and every
- * manifest that exists — but they must be named: the user asked for a copy of
- * the game's pinned files and would otherwise believe it is complete.
- */
-const summarizeBundleExport = (report: GameBundleExportReport): { text: string; type: 'info' | 'success' } => {
-  const contents =
-    report.manifestsIncluded === 0
-      ? 'the Lua only'
-      : `${report.manifestsIncluded} of ${report.pins} pinned manifest(s)` +
-        (report.manifestsGenerated > 0 ? `, ${report.manifestsGenerated} generated via Hubcap` : '');
-  const parts = [`Saved ${report.path} (${contents}).`];
-  if (report.manifestsMissing.length > 0) {
-    parts.push(
-      `${report.manifestsMissing.length} pinned manifest(s) are missing` +
-        (report.generationError ? ` and could not be generated: ${report.generationError}` : ' and were not included') +
-        '.'
-    );
-  }
-  return {
-    text: parts.join(' '),
-    type: report.manifestsMissing.length > 0 ? 'info' : 'success',
-  };
-};
-
-/**
- * Failure of the per-game update toggle, phrased for the person who has to
- * solve it.
- *
- * The backend refuses to enable updates while the Lua holds a malformed pin
- * (enabling them would comment the pins back in and hand Steam a file
- * AetherDLL cannot load), so the message must point at the repair instead of
- * leaving a raw command error with no next step.
- */
-const describeUpdateToggleFailure = (error: string, enabling: boolean): string => {
-  const action = enabling ? 'enable' : 'disable';
-  if (/Invalid setManifestid call at Lua line (\d+)/.test(error)) {
-    const detail = error.endsWith('.') ? error : `${error}.`;
-    return `Cannot ${action} updates for this game: ${detail} Open Modify and repair that line first.`;
-  }
-  return `Could not update version pin state: ${error}`;
-};
 
 interface LibraryGameActionsModalProps {
   game: LibraryActionGame;
@@ -232,44 +86,12 @@ export const LibraryGameActionsModal = ({
   const [showAchievements, setShowAchievements] = useState(false);
   const [showRepairModal, setShowRepairModal] = useState(false);
   const [pendingOfflineRepair, setPendingOfflineRepair] = useState<OfflineRepairAction | null>(null);
-  const [showOnlineChoice, setShowOnlineChoice] = useState(false);
-  const [showOnlinePanel, setShowOnlinePanel] = useState(false);
-  const [onlineBusy, setOnlineBusy] = useState(false);
-  const [aetherOnline, setAetherOnline] = useState(false);
-  const [uco2Online, setUco2Online] = useState(false);
-  const [ofmePresent, setOfmePresent] = useState(false);
-  const [uco2FilesPresent, setUco2FilesPresent] = useState(false);
-  const [showOnline, setShowOnline] = useState(false);
-  const [aetherExcluded, setAetherExcluded] = useState(false);
-  const [presenceDefaultShowOnline, setPresenceDefaultShowOnline] = useState(true);
-  // OFME "Clean" (removes the online-fix.me files AND the UCOnline2 files).
-  const [cleanConfirm, setCleanConfirm] = useState<string | null>(null);
-  const [cleanWarning, setCleanWarning] = useState<string | null>(null);
-  const [cleanBusy, setCleanBusy] = useState(false);
   // Installed games get the ownership warning before their Lua is deleted;
   // Lua-only games (nothing on disk to break) remove immediately.
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
-  const [uco2InstallStatus, setUco2InstallStatus] = useState<ExternalToolStatus | null>(null);
-  const disabled = isProcessing || isBusy || onlineBusy || cleanBusy;
-  // An open child popup (online choice / UCO2 panel / cleanup / remove
-  // confirm) disables THIS popup's dismiss: ESC and outside clicks close only
-  // the topmost child in the Modify → Online → UCO2 chain, which steps down one
-  // level at a time without ever closing everything.
-  const childPopupOpen =
-    showOnlineChoice ||
-    showOnlinePanel ||
-    showAchievements ||
-    showRepairModal ||
-    pendingOfflineRepair !== null ||
-    cleanConfirm !== null ||
-    cleanWarning !== null ||
-    showRemoveConfirm ||
-    uco2InstallStatus !== null;
 
   const mountedRef = useRef(true);
-  const onlineOpenBusyRef = useRef(false);
   const updateStateSeqRef = useRef(0);
-  const onlineStateSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -277,6 +99,30 @@ export const LibraryGameActionsModal = ({
       mountedRef.current = false;
     };
   }, []);
+
+  const online = useOnlinePresenceController({
+    appId: game.appId,
+    gameName: game.name,
+    liveInstalled,
+    mountedRef,
+    onStatus,
+  });
+
+  const disabled = isProcessing || isBusy || online.onlineBusy || online.cleanBusy;
+  // An open child popup (online choice / UCO2 panel / cleanup / remove
+  // confirm) disables THIS popup's dismiss: ESC and outside clicks close only
+  // the topmost child in the Modify → Online → UCO2 chain, which steps down one
+  // level at a time without ever closing everything.
+  const childPopupOpen =
+    online.showOnlineChoice ||
+    online.showOnlinePanel ||
+    showAchievements ||
+    showRepairModal ||
+    pendingOfflineRepair !== null ||
+    online.cleanConfirm !== null ||
+    online.cleanWarning !== null ||
+    showRemoveConfirm ||
+    online.uco2InstallStatus !== null;
 
   const refreshUpdateState = async () => {
     const seq = ++updateStateSeqRef.current;
@@ -434,72 +280,6 @@ export const LibraryGameActionsModal = ({
     void performRemove();
   };
 
-  // Read-only: the ONLINE popup reports the presence settings the game already
-  // has. Opening it must never change them — an on-disk spoof already displays
-  // as None through `currentPresenceMode`, while a change happens only when the
-  // user picks a mode.
-  const refreshOnlineStates = async () => {
-    const seq = ++onlineStateSeqRef.current;
-    try {
-      // Parallel checks. UCO2 is read from get_online_status — the state record
-      // written by the panel (Engine::status: record present + ini/dll
-      // actually on disk). NOT is_uco2_active: that probe reads union-crax.ini,
-      // a RUNTIME file UCO2 leaves on disk even after Disable → a false
-      // "always active" that blocked Online Aether.
-      // 'broken' (record without files) counts as inactive for the gate.
-      const [aetherOnRaw, uco2Status, showOnRaw, excludedOnRaw, defaultShowOnline, foreign] = await Promise.all([
-        invoke<boolean>('get_aetheronline', { appId: Number(game.appId) }),
-        invoke<OnlineStatus>('get_online_status', { appId: Number(game.appId) }),
-        invoke<boolean>('get_aether_showonline', { appId: Number(game.appId) }),
-        invoke<boolean>('get_aether_excluded', { appId: Number(game.appId) }),
-        invoke<boolean>('get_presence_default_mode'),
-        invoke<{ ofme: boolean; uco2: boolean }>('inspect_foreign_online', { appId: Number(game.appId) }),
-      ]);
-      if (!mountedRef.current || seq !== onlineStateSeqRef.current) {
-        return;
-      }
-      const aetherOn = Boolean(aetherOnRaw);
-      const ofme = Boolean(foreign?.ofme);
-      const uco2Files = Boolean(foreign?.uco2);
-      const uco2On = uco2Status?.state === 'enabled' || uco2Files;
-      const defaultOn = defaultShowOnline !== false;
-      const showOn = Boolean(showOnRaw);
-      const excludedOn = Boolean(excludedOnRaw);
-
-      setAetherOnline(aetherOn);
-      setUco2Online(uco2On);
-      setOfmePresent(ofme);
-      setUco2FilesPresent(uco2Files);
-      setShowOnline(showOn);
-      setAetherExcluded(excludedOn);
-      setPresenceDefaultShowOnline(defaultOn);
-    } catch {
-      // Keep the previous state on failure.
-    }
-  };
-
-  const handleOpenOnline = async () => {
-    if (onlineOpenBusyRef.current) {
-      return;
-    }
-    if (!liveInstalled) {
-      toast.error('Online requires the game to be installed in Steam first.');
-      return;
-    }
-    onlineOpenBusyRef.current = true;
-    try {
-      if (await checkGameRunning(game.appId, game.name)) {
-        return;
-      }
-      await refreshOnlineStates();
-      if (mountedRef.current) {
-        setShowOnlineChoice(true);
-      }
-    } finally {
-      onlineOpenBusyRef.current = false;
-    }
-  };
-
   const handleOpenVersionEditor = async () => {
     if (updatesEnabled) {
       toast.error('Disable updates first to change version.');
@@ -516,114 +296,6 @@ export const LibraryGameActionsModal = ({
       return;
     }
     setShowAchievements(true);
-  };
-
-  const currentPresenceMode: AppPresenceMode = resolveEffectivePresenceMode(
-    aetherOnline,
-    showOnline,
-    aetherExcluded,
-    presenceDefaultShowOnline,
-    ofmePresent || uco2Online || uco2FilesPresent
-  );
-
-  const handleSelectPresenceMode = async (next: AppPresenceMode) => {
-    if (next === currentPresenceMode) return;
-    setOnlineBusy(true);
-    try {
-      const command =
-        next === 'aetheronline'
-          ? 'set_aetheronline'
-          : next === 'showonline'
-            ? 'set_aether_showonline'
-            : 'set_aether_excluded';
-      // A single argument contract for the three commands: the shape stays
-      // typed even though the command name is picked at runtime, so a Rust-side
-      // rename breaks compilation instead of behavior.
-      const args: PresenceToggleArgs = { appId: Number(game.appId), enabled: true };
-      const result: string = await invoke<string>(command, args);
-      onStatus(result, 'success');
-      await refreshOnlineStates();
-    } catch (err: unknown) {
-      onStatus(`Failed to set online mode: ${toErrorMessage(err)}`, 'error');
-    } finally {
-      setOnlineBusy(false);
-    }
-  };
-
-  const openUco2PanelDirect = async () => {
-    // UCO2 requires None: Show Online on wire 480 breaks invites.
-    if (currentPresenceMode !== 'none') {
-      setOnlineBusy(true);
-      try {
-        await invoke<string>('set_aether_excluded', {
-          appId: Number(game.appId),
-          enabled: true,
-        } satisfies PresenceToggleArgs);
-        await refreshOnlineStates();
-      } catch (err: unknown) {
-        onStatus(`Failed to switch to None for UCO2: ${toErrorMessage(err)}`, 'error');
-        setOnlineBusy(false);
-        return;
-      }
-      setOnlineBusy(false);
-    }
-    setShowOnlineChoice(false);
-    setShowOnlinePanel(true);
-  };
-
-  const handleOpenUco2Panel = async () => {
-    // When UCO2 is not yet active on this game, enforce tool install/update
-    // before mutating presence mode or opening the panel. Games that already
-    // have UCO2 active can still open the panel so Disable works offline.
-    if (!uco2Online && !uco2FilesPresent) {
-      try {
-        const toolStatus = await invoke<ExternalToolStatus>('get_external_tool_status', {
-          toolId: 'uco2',
-        });
-        if (toolStatus.state !== 'ready') {
-          setUco2InstallStatus(toolStatus);
-          return;
-        }
-      } catch (err: unknown) {
-        onStatus(`Failed to check UCO2 status: ${toErrorMessage(err)}`, 'error');
-        return;
-      }
-    }
-    await openUco2PanelDirect();
-  };
-
-  // Closing the UCO2 panel does NOT close the chain: we return to the online
-  // choice popup (with reloaded states, so the UCO2 ACTIVE badge is fresh),
-  // not to the Modify popup and least of all to the library.
-  const handleCloseUco2Panel = async () => {
-    setShowOnlinePanel(false);
-    await refreshOnlineStates();
-    setShowOnlineChoice(true);
-  };
-
-  // "Clean" in the OFME banner: one action removes the online-fix.me files and
-  // the UCOnline2 files (an OFME drop overwrites UCO2). The backend owns the
-  // confirmation text; the first call only asks, the second one (confirm) acts.
-  const runClean = async (confirm: boolean) => {
-    setCleanBusy(true);
-    if (confirm) setCleanConfirm(null);
-    try {
-      const result = await invoke<OnlineActionResult>('clean_online_conflicts', {
-        appId: Number(game.appId),
-        confirm,
-      });
-      if (result.confirmationRequired) {
-        setCleanConfirm(result.message);
-        return;
-      }
-      if (result.warning) setCleanWarning(result.warning);
-      onStatus(result.message, result.success ? 'success' : 'error');
-      await refreshOnlineStates();
-    } catch (err: unknown) {
-      onStatus(`Clean failed: ${toErrorMessage(err)}`, 'error');
-    } finally {
-      setCleanBusy(false);
-    }
   };
 
   return (
@@ -671,7 +343,7 @@ export const LibraryGameActionsModal = ({
                 </button>
               </span>
               <span className="game-action-btn-wrap">
-                <button className="game-action-btn" onClick={() => void handleOpenOnline()} disabled={disabled}>
+                <button className="game-action-btn" onClick={() => void online.handleOpenOnline()} disabled={disabled}>
                   ONLINE
                 </button>
               </span>
@@ -726,21 +398,27 @@ export const LibraryGameActionsModal = ({
         </div>
       </div>
 
-      {showOnlineChoice && (
+      {online.showOnlineChoice && (
         <OnlineChoiceModal
           game={game}
-          mode={currentPresenceMode}
-          uco2Enabled={uco2Online}
-          ofmePresent={ofmePresent}
-          uco2FilesPresent={uco2FilesPresent}
-          busy={onlineBusy || cleanBusy || cleanConfirm !== null || cleanWarning !== null || uco2InstallStatus !== null}
-          onSelectMode={handleSelectPresenceMode}
-          onOpenUco2Panel={handleOpenUco2Panel}
-          onClean={() => void runClean(false)}
-          onClose={() => setShowOnlineChoice(false)}
+          mode={online.currentPresenceMode}
+          uco2Enabled={online.uco2Online}
+          ofmePresent={online.ofmePresent}
+          uco2FilesPresent={online.uco2FilesPresent}
+          busy={
+            online.onlineBusy ||
+            online.cleanBusy ||
+            online.cleanConfirm !== null ||
+            online.cleanWarning !== null ||
+            online.uco2InstallStatus !== null
+          }
+          onSelectMode={online.handleSelectPresenceMode}
+          onOpenUco2Panel={online.handleOpenUco2Panel}
+          onClean={() => void online.runClean(false)}
+          onClose={() => online.setShowOnlineChoice(false)}
         />
       )}
-      {showOnlinePanel && <OnlinePanel game={game} onClose={handleCloseUco2Panel} />}
+      {online.showOnlinePanel && <OnlinePanel game={game} onClose={online.handleCloseUco2Panel} />}
       {showRepairModal && (
         <GameRepairModal
           game={game}
@@ -768,18 +446,23 @@ export const LibraryGameActionsModal = ({
         />
       )}
 
-      {cleanConfirm && (
+      {online.cleanConfirm && (
         <CleanupModal
           mode="confirm"
           title="Remove crack and UCO2 files?"
-          text={cleanConfirm}
-          busy={cleanBusy}
-          onConfirm={() => void runClean(true)}
-          onClose={() => setCleanConfirm(null)}
+          text={online.cleanConfirm}
+          busy={online.cleanBusy}
+          onConfirm={() => void online.runClean(true)}
+          onClose={() => online.setCleanConfirm(null)}
         />
       )}
-      {cleanWarning && (
-        <CleanupModal mode="warning" title="Files removed" text={cleanWarning} onClose={() => setCleanWarning(null)} />
+      {online.cleanWarning && (
+        <CleanupModal
+          mode="warning"
+          title="Files removed"
+          text={online.cleanWarning}
+          onClose={() => online.setCleanWarning(null)}
+        />
       )}
       {showRemoveConfirm && (
         <CleanupModal
@@ -791,11 +474,11 @@ export const LibraryGameActionsModal = ({
           onClose={() => setShowRemoveConfirm(false)}
         />
       )}
-      {uco2InstallStatus && (
+      {online.uco2InstallStatus && (
         <ExternalToolInstallModal
-          status={uco2InstallStatus}
-          onInstalled={() => setUco2InstallStatus(null)}
-          onCancel={() => setUco2InstallStatus(null)}
+          status={online.uco2InstallStatus}
+          onInstalled={() => online.setUco2InstallStatus(null)}
+          onCancel={() => online.setUco2InstallStatus(null)}
         />
       )}
     </div>
