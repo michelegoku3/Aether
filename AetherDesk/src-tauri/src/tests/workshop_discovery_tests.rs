@@ -4,7 +4,7 @@
 //! targets. Installed items prefer a newer `latest_manifest`; subscriptions
 //! require a positive `manifest` and never use `latest_manifest` as a fallback.
 
-use crate::commands::workshop::{discover_workshop_items, WorkshopTarget};
+use crate::workshop::discovery::{discover_workshop_items, WorkshopItem, WorkshopTarget};
 use std::fs;
 use std::path::Path;
 
@@ -119,7 +119,7 @@ fn separates_installed_from_subscription_targets() {
     assert_eq!(
         *subscription_targets[0],
         WorkshopTarget {
-            item: crate::commands::workshop::WorkshopItem {
+            item: WorkshopItem {
                 app_id: 3328490,
                 workshop_id: 3_806_068_832,
                 manifest_gid: 3_748_992_252_827_399_921,
@@ -182,7 +182,7 @@ fn deduplicates_by_item_id() {
     assert_eq!(
         targets,
         vec![WorkshopTarget {
-            item: crate::commands::workshop::WorkshopItem {
+            item: WorkshopItem {
                 app_id: 100,
                 workshop_id: 555,
                 manifest_gid: 111,

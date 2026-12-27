@@ -23,6 +23,7 @@ mod steamless;
 mod store;
 mod updater;
 mod util;
+mod workshop;
 
 #[cfg(test)]
 mod tests;
