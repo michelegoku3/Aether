@@ -11,7 +11,7 @@ const STEAMCMD_INFO_URL: &str = "https://api.steamcmd.net/v1/info";
 pub(super) const STEAMCMD_TIMEOUT_SECS: u64 = 12;
 const STEAMCMD_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const HAS_DEPOTS_IN_DLC_MAX_PROBES: usize = 64;
-pub(super) const HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY: usize = 6;
+const HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY: usize = 6;
 
 #[derive(Debug, Clone, Default)]
 pub struct RawDepotInfo {
@@ -355,6 +355,34 @@ pub fn cache_merged_dlc_depots(base_app_id: u32, merged: &SteamCmdAppInfo) {
     }
 }
 
+/// Probes a bounded batch of SteamCMD appinfos concurrently, dropping entries
+/// whose fetch fails.
+pub(super) async fn probe_steamcmd_batch(
+    ids: Vec<u32>,
+    force_refresh: bool,
+) -> Vec<(u32, SteamCmdAppInfo)> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(
+        HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
+    ));
+    let mut join_set = tokio::task::JoinSet::new();
+    for id in ids {
+        let permit_sem = Arc::clone(&sem);
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            let info = fetch_steamcmd_appinfo(id, force_refresh).await.ok()?;
+            Some((id, info))
+        });
+    }
+    let mut results = Vec::new();
+    while let Some(Ok(Some(item))) = join_set.join_next().await {
+        results.push(item);
+    }
+    results
+}
+
 /// Resolves `dlc_id -> Vec<depot_id>` for `target_dlc_ids`, probing individual
 /// DLC/soundtrack appinfos for any target missing from the base app's cached
 /// depot map (safe across cache TTL expiry and concurrent refreshes).
@@ -379,23 +407,12 @@ pub async fn resolve_dlc_depot_map(
 
     let mut fallback_depots: HashMap<u32, Vec<u32>> = HashMap::new();
     if !unique_targets.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(
-            HAS_DEPOTS_IN_DLC_MAX_CONCURRENCY,
-        ));
-        let mut join_set = tokio::task::JoinSet::new();
-        for id in unique_targets
+        let probe_ids: Vec<u32> = unique_targets
             .into_iter()
             .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
-        {
-            let permit_sem = Arc::clone(&sem);
-            join_set.spawn(async move {
-                let _permit = permit_sem.acquire_owned().await.ok()?;
-                let info = fetch_steamcmd_appinfo(id, false).await.ok()?;
-                Some((id, info))
-            });
-        }
+            .collect();
         let mut any_merged = false;
-        while let Some(Ok(Some((id, dlc_info)))) = join_set.join_next().await {
+        for (id, dlc_info) in probe_steamcmd_batch(probe_ids, false).await {
             if let Some(ref mut sc) = steamcmd {
                 if merge_dlc_own_depots(sc, id, &dlc_info) > 0 {
                     any_merged = true;
