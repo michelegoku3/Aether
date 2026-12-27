@@ -38,6 +38,10 @@ add_library(AetherCore SHARED
     # Network
     network/RuntimeHttp.cpp
     network/ManifestFetch.cpp
+    network/LocalManifestLookup.cpp
+    network/ManifestInstaller.cpp
+    network/MirrorClient.cpp
+    network/HubcapManifestClient.cpp
     network/MrcFetch.cpp
     network/ManifestIndex.cpp
     network/DepotCachePublisher.cpp

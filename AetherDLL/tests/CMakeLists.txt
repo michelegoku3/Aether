@@ -167,6 +167,10 @@ add_executable(wire_contract_tests wire_contract_tests.cpp contract_stubs.cpp
     ../AetherCore/core/Logger.cpp
     ../AetherCore/network/HubcapQuota.cpp
     ../AetherCore/network/ManifestFetch.cpp
+    ../AetherCore/network/LocalManifestLookup.cpp
+    ../AetherCore/network/ManifestInstaller.cpp
+    ../AetherCore/network/MirrorClient.cpp
+    ../AetherCore/network/HubcapManifestClient.cpp
     ../AetherCore/network/MrcFetch.cpp
     ../AetherCore/network/ManifestIndex.cpp
     ../AetherCore/network/DepotCachePublisher.cpp
