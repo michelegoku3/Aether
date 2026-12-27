@@ -26,7 +26,7 @@ export function useSteamRuntime() {
     try {
       const isRunning = running ?? (await invoke<boolean>('is_steam_running'));
       const message = isRunning ? await invoke<string>('restart_steam') : await invoke<string>('start_steam');
-      console.log('Steam action done:', message);
+      console.debug('Steam action done:', message);
       setRunning(await invoke<boolean>('is_steam_running'));
     } catch (error) {
       console.error('Failed to start/restart Steam:', error);

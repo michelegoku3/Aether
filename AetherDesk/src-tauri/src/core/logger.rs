@@ -227,6 +227,8 @@ fn format_line(level: LogLevel, module: &str, msg: &str) -> String {
 
 /// Core log writer. Formats timestamp, process/thread identity, level, module tag,
 /// and message body, emitting to both console and `desk.log`.
+// Logger sink writes formatted records directly to console.
+#[allow(clippy::print_stderr, clippy::print_stdout)]
 pub fn write(level: LogLevel, module: &str, msg: &str) {
     let Some(mutex) = LOGGER.get() else {
         // Fallback before init()

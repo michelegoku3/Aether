@@ -28,6 +28,8 @@ mod workshop;
 #[cfg(test)]
 mod tests;
 
+// Declarative Tauri command registration keeps the IPC surface in one place.
+#[allow(clippy::too_many_lines)]
 fn main() {
     // Portable helper entry points (no UI window). Must run before Tauri setup.
     //   --apply-update <staging> <install_root>
@@ -389,6 +391,8 @@ fn main() {
 /// Handles the `--apply-update <staging> <install_root>` invocation used by the
 /// portable self-updater. Returns `Some(exit_code)` when the flag is present
 /// (the process should terminate with that code), `None` otherwise.
+// CLI error output before logger/GUI init.
+#[allow(clippy::print_stderr)]
 fn try_run_apply_update() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     let position = args.iter().position(|arg| arg == "--apply-update")?;
@@ -414,6 +418,8 @@ fn try_run_apply_update() -> Option<i32> {
 
 /// Handles `--uninstall-desk <install_root> (--delete-user-data|--keep-user-data)`.
 /// Default is keep user data unless `--delete-user-data` is explicit.
+// CLI error output before logger/GUI init.
+#[allow(clippy::print_stderr)]
 fn try_run_uninstall_desk() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     let position = args.iter().position(|arg| arg == "--uninstall-desk")?;
@@ -432,6 +438,8 @@ fn try_run_uninstall_desk() -> Option<i32> {
 
 /// Handles `--cloud-sync-app <app_id>` invoked by `AetherDLL` when a managed
 /// game exits. Runs headless before the GUI single-instance guard.
+// CLI error output before logger/GUI init.
+#[allow(clippy::print_stderr)]
 fn try_run_cloud_sync_app() -> Option<i32> {
     match crate::cloud::headless::parse_cloud_sync_app_arg(std::env::args())? {
         Ok(app_id) => Some(crate::cloud::headless::run_headless_cloud_sync(app_id)),
@@ -445,6 +453,8 @@ fn try_run_cloud_sync_app() -> Option<i32> {
 /// Handles `--sidecar-add <app_id>` invoked by `AetherDLL` when the user clicks
 /// the Steam Store "Add" button. Runs headless before the GUI single-instance
 /// guard and streams NDJSON progress to stdout.
+// CLI error output before logger/GUI init.
+#[allow(clippy::print_stderr)]
 fn try_run_sidecar_add() -> Option<i32> {
     match crate::application::store::sidecar::parse_sidecar_add_arg(std::env::args())? {
         Ok(app_id) => Some(crate::application::store::sidecar::run_headless_sidecar_add(app_id)),

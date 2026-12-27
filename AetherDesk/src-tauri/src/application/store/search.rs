@@ -267,6 +267,8 @@ pub async fn check_denuvo_bulk(
     Ok(results)
 }
 
+// Store cache key mirrors independent catalog filter toggles verbatim.
+#[allow(clippy::fn_params_excessive_bools)]
 fn build_store_cache_key(
     hubcap_enabled: bool,
     store_currency: &str,

@@ -15,7 +15,7 @@
     "dependencies": "error",
     "devDependencies": "error",
     "unlisted": "error",
-    "duplicates": "warn",
-    "enumMembers": "warn"
+    "duplicates": "error",
+    "enumMembers": "error"
   }
 }

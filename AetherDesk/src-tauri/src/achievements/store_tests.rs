@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines)] // integration test fixtures
+
 use super::*;
 use crate::achievements::kv1::{parse_binary, serialize_binary, KvDict, KvDocument, KvValue};
 use crate::achievements::state::{

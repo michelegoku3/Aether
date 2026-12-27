@@ -13,7 +13,7 @@
     "check:unused:selftest": "node scripts/check_knip_selftest.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware",
-    "lint:ci": "oxlint --type-aware --quiet",
+    "lint:ci": "oxlint --type-aware --quiet --max-warnings=15",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"src-tauri/**/*.json\" \"src-tauri/**/*.css\" \"*.json\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"src-tauri/**/*.json\" \"src-tauri/**/*.css\" \"*.json\"",
     "test": "vitest",

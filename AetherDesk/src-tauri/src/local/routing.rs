@@ -171,6 +171,8 @@ pub(super) fn install_staged_tree(
     )
 }
 
+// Recursive phase walker threads explicit destination paths and transaction state.
+#[allow(clippy::too_many_arguments)]
 fn install_staged_tree_phase(
     app_id: u32,
     root: &Path,

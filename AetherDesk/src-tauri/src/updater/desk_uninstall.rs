@@ -381,6 +381,8 @@ pub fn schedule_uninstall(delete_user_data: bool) -> Result<(), String> {
 }
 
 /// Runs as the external `--uninstall-desk` helper (from system temp).
+// Headless CLI uninstall mode reports errors to stderr.
+#[allow(clippy::print_stderr)]
 pub fn run_uninstall(install_root: &Path, delete_user_data: bool) -> i32 {
     // Validate even direct CLI invocations before any side effects.
     let install_root = match validate_target(install_root) {

@@ -62,7 +62,11 @@ fn read_u32_le(bytes: &[u8], offset: &mut usize) -> Result<u32, String> {
     if bytes.len().saturating_sub(*offset) < 4 {
         return Err("Manifest header is truncated".to_string());
     }
-    let value = u32::from_le_bytes(bytes[*offset..*offset + 4].try_into().unwrap());
+    let value = u32::from_le_bytes(
+        bytes[*offset..*offset + 4]
+            .try_into()
+            .expect("4-byte slice bounds checked above"),
+    );
     *offset += 4;
     Ok(value)
 }

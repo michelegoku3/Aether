@@ -1,0 +1,9 @@
+# Pragmatic complexity and size caps enforced by `cargo clippy --all-targets -- -D warnings`.
+too-many-lines-threshold = 240
+too-many-arguments-threshold = 8
+cognitive-complexity-threshold = 35
+max-fn-params-bools = 3
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true

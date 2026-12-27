@@ -84,7 +84,7 @@ filetime = "0.2"
 dead_code = "warn"
 unused_imports = "warn"
 unused_must_use = "deny"
-unreachable_pub = "allow"
+unreachable_pub = "allow" # binary crate (no lib.rs): every internal pub item would be flagged
 unsafe_op_in_unsafe_fn = "warn"
 # Requires `// SAFETY:` above every unsafe block (11 in the code: DPAPI, Win32).
 # Clippy enforces it through undocumented_unsafe_blocks below.
@@ -105,12 +105,18 @@ cast_possible_truncation = "warn"    # silent u64 -> u32 on AppID/size
 manual_let_else = "warn"
 semicolon_if_nothing_returned = "warn"
 # --- known noise, disabled with reason ---
-too_many_arguments = "allow"         # Tauri commands with many params
+too_many_arguments = "warn"
 module_name_repetitions = "allow"
-# Re-evaluated after the Fase 3 splits (store/service, crack/apply, settings):
-# 124/203 files still exceed the 100-line default (orchestrators, command
-# modules, contract tests). A hard limit would push artificial splits or ~20
-# scattered attributes for zero behavior gain, so the global allow stays.
-too_many_lines = "allow"
+# Complexity and size caps live in clippy.toml so orchestrators, command
+# adapters, and test modules share explicit thresholds instead of defaults.
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+fn_params_excessive_bools = "warn"
+dbg_macro = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"

@@ -50,4 +50,30 @@ if [ -n "$web_files" ] && [ -x "$prettier" ]; then
     printf '%s\n' "$web_files" | restage
 fi
 
+# C++: format staged AetherDLL sources (excluding generated and build trees).
+cpp_files=$(printf '%s\n' "$staged" | grep -E '^AetherDLL/.*\.(cpp|h|hpp|inl)$' | grep -Ev '/(proto/generated|generated|out|build|_deps)/' || true)
+if [ -n "$cpp_files" ]; then
+    clang_format=""
+    if command -v clang-format >/dev/null 2>&1; then
+        clang_format=$(command -v clang-format)
+    else
+        for candidate in \
+            "/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/clang-format.exe" \
+            "/c/Program Files/Microsoft Visual Studio/18/Professional/VC/Tools/Llvm/x64/bin/clang-format.exe" \
+            "/c/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Tools/Llvm/x64/bin/clang-format.exe" \
+            "/c/Program Files/Microsoft Visual Studio/18/BuildTools/VC/Tools/Llvm/x64/bin/clang-format.exe" \
+            "/c/Program Files/LLVM/bin/clang-format.exe"; do
+            if [ -x "$candidate" ]; then
+                clang_format="$candidate"
+                break
+            fi
+        done
+    fi
+    if [ -n "$clang_format" ]; then
+        (cd "$root/AetherDLL" && printf '%s\n' "$cpp_files" | sed 's|^AetherDLL/||' | xargs -d '\n' \
+            "$clang_format" -i --style=file) || exit 1
+        printf '%s\n' "$cpp_files" | restage
+    fi
+fi
+
 exit 0

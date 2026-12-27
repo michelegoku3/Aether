@@ -65,7 +65,9 @@ Checks: >
   readability-misleading-indentation,
   readability-redundant-string-cstr,
   readability-container-size-empty,
-  readability-delete-null-pointer
+  readability-delete-null-pointer,
+  readability-function-size,
+  readability-function-cognitive-complexity
 
 # Only analyze our own code: no third-party headers (FetchContent
 # downloads into out/build/_deps) and no generated protobuf.
@@ -80,3 +82,19 @@ CheckOptions:
     value: 'shared_ptr;unique_ptr'
   - key: misc-definitions-in-headers.HeaderFileExtensions
     value: 'h,hpp,inl'
+  - key: readability-function-size.LineThreshold
+    value: '220'
+  - key: readability-function-size.StatementThreshold
+    value: '170'
+  - key: readability-function-size.BranchThreshold
+    value: '45'
+  - key: readability-function-size.ParameterThreshold
+    value: '12'
+  - key: readability-function-size.NestingThreshold
+    value: '8'
+  - key: readability-function-cognitive-complexity.Threshold
+    value: '85'
+  - key: readability-function-cognitive-complexity.IgnoreMacros
+    value: 'true'
+  - key: readability-function-cognitive-complexity.DescribeBasicIncrements
+    value: 'false'

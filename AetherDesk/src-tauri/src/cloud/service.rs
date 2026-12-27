@@ -927,7 +927,8 @@ fn run_smart_sync_game_blocking(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+// Smart-sync decision matrix combines orthogonal presence and scope flags.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn adjust_smart_sync_decision(
     mut decision: SmartSyncDecision,
     has_local_lua: bool,
@@ -988,7 +989,8 @@ fn build_smart_sync_conflict(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// End-to-end smart-sync orchestration stays together to preserve lock ordering.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_smart_sync_game_inner(
     app: &tauri::AppHandle,
     steam_root: &Path,
