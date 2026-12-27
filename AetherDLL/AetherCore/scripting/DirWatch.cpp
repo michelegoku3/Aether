@@ -343,7 +343,7 @@ void Run() {
 
 std::string NormalizeDirectory(const std::string& directory) {
     try {
-        return winfile::ToPath(directory).lexically_normal().make_preferred().string();
+        return NormalizedPath(winfile::ToPath(directory));
     } catch (...) {
         return directory;
     }

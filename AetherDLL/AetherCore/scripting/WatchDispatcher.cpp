@@ -100,6 +100,80 @@ void AppendPinChanges(const PinSnapshot& before, const PinSnapshot& after,
     }
 }
 
+void ApplyLuaPostReload(std::size_t changeCount, bool recheckPins, const std::vector<steam::AppId>& removalRoots,
+                        const std::vector<hooks::steamui::policy::PinChange>& pinChanges) {
+    // Persist any keys retired by this reload before Steam starts or
+    // defers its Reconfiguring teardown, so they survive a restart.
+    ac::retiredkeys::PersistFromMemory();
+    diag::Record("lua_hot_reload", std::to_string(changeCount) + " change(s)");
+    hooks::LicenseManager::NotifyLicenseChanged();
+    // A new .lua app needs its AppInfo before Steam lists it and its
+    // achievement schema before the user opens its page; both queues
+    // deduplicate per app, so an unrelated reload stays a no-op.
+    const std::vector<steam::AppId> libraryApps = luadata::LibraryAppIds();
+    hooks::productinfo::RequestAll(libraryApps);
+    ac::achieve::PrefetchApps(libraryApps, "hot-reload");
+    // A root taken away by this batch and named by no script any more is
+    // verified on BMainLoop after package-0 pruning before retiring its
+    // SteamUI card: a legit-owned or Steam-family-shared app keeps its card.
+    std::vector<steam::AppId> retiredRoots;
+    if (!removalRoots.empty()) {
+        const std::vector<steam::AppId> configured = luadata::AllDepotIds();
+        const std::unordered_set<steam::AppId> configuredAfter(configured.begin(), configured.end());
+        retiredRoots = hooks::steamui::policy::RetiredRoots(removalRoots, configuredAfter);
+        if (!retiredRoots.empty()) {
+            hooks::LicenseManager::RequestRetireAppsAfterReload(retiredRoots);
+            AC_LOG_INFO(kModule, "Queued post-reload ownership check before retiring %zu removed root app(s).",
+                        retiredRoots.size());
+        }
+    }
+    // After the license pass, so the client sees the new ownership answer
+    // together with the new intent. Removed roots wait for BMainLoop's
+    // ownership verification above before requesting a SteamUI recheck.
+    if (recheckPins) {
+        std::vector<steam::AppId> rechecks = hooks::steamui::policy::SelectRecheck(pinChanges, {});
+        if (!retiredRoots.empty()) {
+            const std::unordered_set<steam::AppId> retiredSet(retiredRoots.begin(), retiredRoots.end());
+            rechecks.erase(std::remove_if(rechecks.begin(), rechecks.end(),
+                                          [&retiredSet](steam::AppId id) { return retiredSet.count(id) != 0; }),
+                           rechecks.end());
+        }
+        if (!rechecks.empty()) {
+            hooks::steamui::RequestAppRecheck(rechecks);
+            AC_LOG_INFO(kModule, "Recheck requested for %zu app(s) after the Lua reload.", rechecks.size());
+        }
+    }
+    logutil::ResetAllIdLogSessions();
+    log::ResetDedup();
+    pipewatch::ResetSessionTracking();
+    status::Write();
+    ac::steamui::store::OnLibraryChanged();
+    AC_LOG_INFO(kModule, "Lua hot-reload refresh complete.");
+}
+
+void ApplyAppManifestEffects(std::vector<std::uint32_t>& removedApps, bool manifestChanged) {
+    std::sort(removedApps.begin(), removedApps.end());
+    removedApps.erase(std::unique(removedApps.begin(), removedApps.end()), removedApps.end());
+    for (const std::uint32_t appId : removedApps) {
+        AC_LOG_INFO(kModule, "Detected removal of Steam appmanifest_%u.acf; restoring backed-up manifests.", appId);
+        hooks::ManifestRestore::RestoreMissingManifestsForApp(appId);
+        hooks::UninstallCleanup::OnAppManifestRemoved(appId);
+    }
+
+    // Steam rewrites AppState.LastOwner whenever it writes app state (install,
+    // update, validate) with the account that is active at that moment. Re-apply
+    // the owner policy after any manifest write so another account's session
+    // cannot leave the "From the library of <account>" banner behind.
+    // Idempotent: when the recorded owner already matches the policy, the pass
+    // writes nothing and this does not loop.
+    if (manifestChanged) {
+        ac::appmanifest::RequestOwnerApply();
+        hooks::UninstallCleanup::IndexInstalledAcfs();
+    }
+    if (manifestChanged || !removedApps.empty())
+        ac::retiredkeys::PruneAgainstInstalledAcfs();
+}
+
 } // namespace
 
 bool IsLuaPath(const fs::path& path) { return paths::HasExtension(path, ".lua"); }
@@ -219,76 +293,9 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
             AppendPinChanges(beforePins, luadata::PinsByLibraryAppForFile(path), pinChanges);
     }
 
-    if (luaChanged) {
-        // Persist any keys retired by this reload before Steam starts or
-        // defers its Reconfiguring teardown, so they survive a restart.
-        ac::retiredkeys::PersistFromMemory();
-        diag::Record("lua_hot_reload", std::to_string(order.size()) + " change(s)");
-        hooks::LicenseManager::NotifyLicenseChanged();
-        // A new .lua app needs its AppInfo before Steam lists it and its
-        // achievement schema before the user opens its page; both queues
-        // deduplicate per app, so an unrelated reload stays a no-op.
-        const std::vector<steam::AppId> libraryApps = luadata::LibraryAppIds();
-        hooks::productinfo::RequestAll(libraryApps);
-        ac::achieve::PrefetchApps(libraryApps, "hot-reload");
-        // A root taken away by this batch and named by no script any more is
-        // verified on BMainLoop after package-0 pruning before retiring its
-        // SteamUI card: a legit-owned or Steam-family-shared app keeps its card.
-        std::vector<steam::AppId> retiredRoots;
-        if (!removalRoots.empty()) {
-            const std::vector<steam::AppId> configured = luadata::AllDepotIds();
-            const std::unordered_set<steam::AppId> configuredAfter(configured.begin(), configured.end());
-            retiredRoots = hooks::steamui::policy::RetiredRoots(removalRoots, configuredAfter);
-            if (!retiredRoots.empty()) {
-                hooks::LicenseManager::RequestRetireAppsAfterReload(retiredRoots);
-                AC_LOG_INFO(kModule, "Queued post-reload ownership check before retiring %zu removed root app(s).",
-                            retiredRoots.size());
-            }
-        }
-        // After the license pass, so the client sees the new ownership answer
-        // together with the new intent. Removed roots wait for BMainLoop's
-        // ownership verification above before requesting a SteamUI recheck.
-        if (recheckPins) {
-            std::vector<steam::AppId> rechecks = hooks::steamui::policy::SelectRecheck(pinChanges, {});
-            if (!retiredRoots.empty()) {
-                const std::unordered_set<steam::AppId> retiredSet(retiredRoots.begin(), retiredRoots.end());
-                rechecks.erase(std::remove_if(rechecks.begin(), rechecks.end(),
-                                              [&retiredSet](steam::AppId id) { return retiredSet.count(id) != 0; }),
-                               rechecks.end());
-            }
-            if (!rechecks.empty()) {
-                hooks::steamui::RequestAppRecheck(rechecks);
-                AC_LOG_INFO(kModule, "Recheck requested for %zu app(s) after the Lua reload.", rechecks.size());
-            }
-        }
-        logutil::ResetAllIdLogSessions();
-        log::ResetDedup();
-        pipewatch::ResetSessionTracking();
-        status::Write();
-        ac::steamui::store::OnLibraryChanged();
-        AC_LOG_INFO(kModule, "Lua hot-reload refresh complete.");
-    }
-
-    std::sort(removedApps.begin(), removedApps.end());
-    removedApps.erase(std::unique(removedApps.begin(), removedApps.end()), removedApps.end());
-    for (const std::uint32_t appId : removedApps) {
-        AC_LOG_INFO(kModule, "Detected removal of Steam appmanifest_%u.acf; restoring backed-up manifests.", appId);
-        hooks::ManifestRestore::RestoreMissingManifestsForApp(appId);
-        hooks::UninstallCleanup::OnAppManifestRemoved(appId);
-    }
-
-    // Steam rewrites AppState.LastOwner whenever it writes app state (install,
-    // update, validate) with the account that is active at that moment. Re-apply
-    // the owner policy after any manifest write so another account's session
-    // cannot leave the "From the library of <account>" banner behind.
-    // Idempotent: when the recorded owner already matches the policy, the pass
-    // writes nothing and this does not loop.
-    if (manifestChanged) {
-        ac::appmanifest::RequestOwnerApply();
-        hooks::UninstallCleanup::IndexInstalledAcfs();
-    }
-    if (manifestChanged || !removedApps.empty())
-        ac::retiredkeys::PruneAgainstInstalledAcfs();
+    if (luaChanged)
+        ApplyLuaPostReload(order.size(), recheckPins, removalRoots, pinChanges);
+    ApplyAppManifestEffects(removedApps, manifestChanged);
 }
 
 void OnSettingsReloaded(const std::shared_ptr<const Settings>& previousSettings,
