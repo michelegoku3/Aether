@@ -153,3 +153,4 @@ void TicketWarmupPolicyTest();
 void WorkshopAcfTest();
 void StatsBinPolicyTest();
 void CloudGateTest();
+void LoaderDiagnosticsTest();

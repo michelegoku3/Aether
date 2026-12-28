@@ -3,6 +3,8 @@
 // Unlike DLL forwarder strings, the explicit System32 path cannot resolve
 // back to this proxy by accident. This module also forwards for non-Steam
 // hosts, but the shared bootstrap will never inject into them.
+#include "LoaderDiagnostics.h"
+
 #include <cwchar>
 #include <windows.h>
 
@@ -33,6 +35,9 @@ DWORD WINAPI LoadCoreOutsideLoaderLock(LPVOID parameter) {
         OutputDebugStringW(L"[Aether] XInput is not beside steam.exe; injection skipped.\n");
         return 0;
     }
+    wchar_t steamDir[MAX_PATH] = {};
+    wcsncpy_s(steamDir, MAX_PATH, exePath, exeDirLen);
+
     constexpr wchar_t kCore[] = L"AetherCore.dll";
     if (proxyDirLen + 1 + (sizeof(kCore) / sizeof(wchar_t)) > MAX_PATH) {
         OutputDebugStringW(L"[Aether] XInput: AetherCore path too long.\n");
@@ -41,7 +46,15 @@ DWORD WINAPI LoadCoreOutsideLoaderLock(LPVOID parameter) {
     wcscpy_s(proxyName + 1, MAX_PATH - (proxyDirLen + 1), kCore);
 
     if (!LoadLibraryW(proxyPath)) {
+        // Capture GetLastError immediately before any other Win32 call clobbers it.
+        const DWORD loadErr = GetLastError();
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        WriteLoaderErrorAtomic(steamDir, st, GetCurrentProcessId(), GetCurrentThreadId(), loadErr, exePath, proxyPath);
         OutputDebugStringW(L"[Aether] XInput could not load AetherCore.dll from Steam root.\n");
+    } else {
+        // Clear any stale error from a prior failed launch so logs never report old failures.
+        ClearLoaderError(steamDir);
     }
     return 0;
 }
