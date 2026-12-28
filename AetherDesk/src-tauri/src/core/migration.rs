@@ -120,6 +120,21 @@ pub fn run_deferred_startup_tasks(app: &tauri::AppHandle) {
         ensure_start_menu_shortcut();
         Ok(())
     });
+    run_isolated("runtime and DLL health check", || {
+        let vc = crate::core::log_diagnostics::probe_vc_redist_x64();
+        let steam_path = crate::core::settings::SettingsManager::new(app)
+            .load()
+            .steam_path;
+        let dll = if steam_path.trim().is_empty() {
+            None
+        } else {
+            Some(crate::core::log_diagnostics::collect_dll_health(Path::new(
+                &steam_path,
+            )))
+        };
+        crate::core::log_diagnostics::log_runtime_and_dll_health(&vc, dll.as_ref(), "startup");
+        Ok(())
+    });
 }
 
 /// Runs one deferred step and turns any outcome into a log line. The

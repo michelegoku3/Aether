@@ -351,6 +351,17 @@ fn export_logs_bundle_for_paths(
     let mut copied = 0;
     let mut steam_copied = 0;
 
+    // Emit runtime & DLL health diagnostics before copying desk.log so the
+    // exported desk.log always carries the current snapshot.
+    let vc_report = crate::core::log_diagnostics::probe_vc_redist_x64();
+    let dll_report =
+        has_steam_path.then(|| crate::core::log_diagnostics::collect_dll_health(steam_path_buf));
+    crate::core::log_diagnostics::log_runtime_and_dll_health(
+        &vc_report,
+        dll_report.as_ref(),
+        "export",
+    );
+
     // 1. AetherDesk logs
     for (src, dest_name) in [
         (desk_log_dir.join("desk.log"), "desk.log.txt"),
@@ -376,6 +387,7 @@ fn export_logs_bundle_for_paths(
             ("main.log", "aetherdll_main.log.txt"),
             ("main.log.last", "aetherdll_main.log.last.txt"),
             ("status.json", "aetherdll_status.json.txt"),
+            ("loader_error.log", "aetherdll_loader_error.log.txt"),
         ] {
             let src = dir.join(file_name);
             let dest = aether_dir.join(timed(dest_name));
@@ -673,6 +685,7 @@ mod tests {
         std::fs::create_dir_all(steam.join("steamapps")).unwrap();
         std::fs::create_dir_all(steam.join("depotcache")).unwrap();
         std::fs::create_dir_all(steam.join("logs")).unwrap();
+        std::fs::create_dir_all(steam.join("aethercore")).unwrap();
         std::fs::create_dir_all(data_root.join("config")).unwrap();
         std::fs::create_dir_all(data_root.join("logs")).unwrap();
         std::fs::create_dir_all(data_root.join("backup").join("220")).unwrap();
@@ -702,6 +715,11 @@ mod tests {
         std::fs::write(
             steam.join("logs").join("cloud_log.txt"),
             "[2099-01-01 00:00:00] Cloud sync test\n",
+        )
+        .unwrap();
+        std::fs::write(
+            steam.join("aethercore").join("loader_error.log"),
+            "[2099-01-01 00:00:00] win32_error=126\n",
         )
         .unwrap();
         std::fs::write(
@@ -739,6 +757,9 @@ mod tests {
 
         assert!(names.iter().any(|n| n == "AetherLog/lua_summary.json"));
         assert!(names.iter().any(|n| n == "AetherLog/env_and_config.json"));
+        assert!(names
+            .iter()
+            .any(|n| n.starts_with("AetherLog/aetherdll_loader_error.log")));
         assert!(names.iter().any(|n| n == "AetherLog/depotcache_index.txt"));
         assert!(names.iter().any(|n| n == "AetherLog/backup_index.txt"));
         assert!(names.iter().any(|n| n == "SteamLog/cloud_log.txt"));
@@ -769,6 +790,8 @@ mod tests {
         assert!(!env_json.contains("hc_live_secret"));
         assert!(!env_json.contains("toml_secret"));
         assert!(env_json.contains("[REDACTED]"));
+        assert!(env_json.contains("\"vcRedist\""));
+        assert!(env_json.contains("\"dllHealth\""));
     }
 
     #[test]
