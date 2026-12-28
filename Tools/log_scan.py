@@ -157,6 +157,39 @@ def main():
         if found:
             out.append(f"\n## Status summary {rel(r['path'])}: " + " ".join(f"{k}={v}" for k, v in found.items()))
 
+    for r in results:
+        if "error" in r or not r["path"].name.startswith("env_and_config"):
+            continue
+        try:
+            data = json.loads("\n".join(r["lines"]))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        vc = data.get("vcRedist")
+        dll = data.get("dllHealth")
+        if not isinstance(vc, dict) and not isinstance(dll, dict):
+            continue
+        out.append(f"\n## Runtime & DLL health ({rel(r['path'])})")
+        if isinstance(vc, dict):
+            missing = vc.get("missingDlls") or []
+            ver = vc.get("registryVersion") or "none"
+            extra = f" missing={missing}" if missing else ""
+            out.append(f"- vcRedist: status={vc.get('status')} registry={ver}{extra}")
+        if isinstance(dll, dict):
+            parts = [
+                f"dlls(xinput={dll.get('xinputPresent')},core={dll.get('corePresent')},payload={dll.get('payloadPresent')})",
+                f"loaderError={dll.get('loaderErrorPresent')}",
+                f"steamPathMatches={dll.get('steamPathMatches')}",
+                f"staleMainLog={dll.get('staleRelativeToSteamLogs')}",
+            ]
+            if dll.get("steamPathMatches") is False and dll.get("mainLogSteamFolder"):
+                parts.append(f"loggedSteam={dll.get('mainLogSteamFolder')}")
+            out.append("- dllHealth: " + " ".join(parts))
+            if dll.get("loaderErrorPreview"):
+                preview = " | ".join(str(dll["loaderErrorPreview"]).splitlines())[:240]
+                out.append(f"- loaderErrorPreview: {preview}")
+
     anomaly_results = [r for r in results if "error" not in r and r["uniques"]]
     for r in anomaly_results:
         out.append(f"\n## Anomalies: {rel(r['path'])}")
