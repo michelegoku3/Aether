@@ -159,3 +159,21 @@ fn duplicate_dll_entry_is_rejected_before_replacing_any_dll() {
     assert!(error.contains("Duplicate"), "{error}");
     assert!(!f.root().join("AetherCore.dll").exists());
 }
+
+#[test]
+fn dll_install_removes_conflicting_third_party_plugin_script() {
+    let f = SteamFixture::new();
+    let plugin_dir = f.root().join("config").join("stplug-in");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let conflict = plugin_dir.join("00_LetUpdate_override.lua");
+    let valid = plugin_dir.join("3259780.lua");
+    fs::write(&conflict, "setManifestid = function() end\n").unwrap();
+    fs::write(&valid, "addappid(3259780)\n").unwrap();
+
+    let zip = f.zip(&AETHER_DLL_FILES);
+    f.installer().install_from_zip(&zip).unwrap();
+
+    assert!(f.installer().verify_installation());
+    assert!(!conflict.exists());
+    assert!(valid.is_file());
+}

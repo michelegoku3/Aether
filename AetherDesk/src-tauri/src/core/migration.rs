@@ -120,6 +120,18 @@ pub fn run_deferred_startup_tasks(app: &tauri::AppHandle) {
         ensure_start_menu_shortcut();
         Ok(())
     });
+    run_isolated("conflicting plugin script cleanup", || {
+        let steam_path = crate::core::settings::SettingsManager::new(app)
+            .load()
+            .steam_path;
+        if !steam_path.trim().is_empty() {
+            let _ = crate::steam::compat::cleanup_conflicting_plugin_scripts(
+                Path::new(&steam_path),
+                "startup",
+            );
+        }
+        Ok(())
+    });
     run_isolated("runtime and DLL health check", || {
         let vc = crate::core::log_diagnostics::probe_vc_redist_x64();
         let steam_path = crate::core::settings::SettingsManager::new(app)

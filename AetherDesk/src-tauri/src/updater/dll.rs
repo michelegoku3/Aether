@@ -201,6 +201,10 @@ impl DllInstaller {
                 })?;
             }
         }
+        let _ = crate::steam::compat::cleanup_conflicting_plugin_scripts(
+            &self.steam_path,
+            "dll-install",
+        );
         Ok(())
     }
 
