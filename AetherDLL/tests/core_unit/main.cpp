@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
         {"stats_bin_policy", StatsBinPolicyTest},
         {"cloud_gate", CloudGateTest},
         {"loader_diagnostics", LoaderDiagnosticsTest},
+        {"conflicting_scripts", ConflictingScriptsTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},
