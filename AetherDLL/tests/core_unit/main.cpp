@@ -93,6 +93,9 @@ int main(int argc, char** argv) {
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},
 #endif
+#ifdef AETHER_HAVE_LUA
+        {"lua_bindings_protection", LuaBindingsProtectionTest},
+#endif
     };
     try {
         if (argc == 1) {

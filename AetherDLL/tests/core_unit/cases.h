@@ -155,3 +155,4 @@ void StatsBinPolicyTest();
 void CloudGateTest();
 void LoaderDiagnosticsTest();
 void ConflictingScriptsTest();
+void LuaBindingsProtectionTest();

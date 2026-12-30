@@ -38,6 +38,10 @@ void InstallCaseInsensitiveGlobals(lua_State* L);
 // case-insensitive globals. Called once during Init().
 void RegisterAll(lua_State* L);
 
+// Removes any direct _G entries (e.g. via rawset) that shadow a protected
+// binding name. Called before parsing each .lua file.
+void ScrubShadowedGlobals(lua_State* L);
+
 // Sets the active per-file stats pointer. Bindings increment counters here.
 // Pass nullptr to disable stats collection.
 void SetActiveStats(ParseStats* stats);

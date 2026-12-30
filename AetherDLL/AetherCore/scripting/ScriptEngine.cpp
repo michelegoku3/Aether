@@ -104,6 +104,7 @@ bool ParseFileLocked(const fs::path& file) {
     // A re-parse first releases the file's old references.
     luadata::UnloadFile(path);
 
+    bindings::ScrubShadowedGlobals(s_lua);
     bindings::ParseStats stats;
     bindings::SetActiveStats(&stats);
     luadata::BeginFile(path);

@@ -133,6 +133,13 @@ if(TARGET aether_proto)
     add_test(NAME achievement_service COMMAND core_unit_tests achievement_service)
     add_test(NAME gamesplayed_order COMMAND core_unit_tests gamesplayed_order)
 endif()
+if(TARGET lua_static)
+    target_sources(core_unit_tests PRIVATE
+        core_unit/lua_bindings_protection.cpp)
+    target_link_libraries(core_unit_tests PRIVATE lua_static)
+    target_compile_definitions(core_unit_tests PRIVATE AETHER_HAVE_LUA=1)
+    add_test(NAME lua_bindings_protection COMMAND core_unit_tests lua_bindings_protection)
+endif()
 add_test(NAME cmake_source_inventory COMMAND ${CMAKE_COMMAND}
     -DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/inventory-test
     -DCHECK_MODULE=${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckSources.cmake

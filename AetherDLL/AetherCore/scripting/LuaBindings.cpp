@@ -26,6 +26,7 @@ extern "C" {
 #include "credentials/HexCodec.h"
 #include "network/RuntimeHttp.h"
 #include "scripting/LuaData.h"
+#include "scripting/LuaGlobalsGuard.h"
 #include "scripting/LuaSandbox.h"
 #include "utils/Paths.h"
 
@@ -236,20 +237,25 @@ int L_SetEticketUrl(lua_State* L) {
     return 0;
 }
 
-// ---- Case-insensitive globals ----------------------------------------------
+// ---- Protected case-insensitive globals ------------------------------------
 
-int L_GlobalsIndex(lua_State* L) {
-    lua_pushstring(L, paths::LowerAscii(luaL_checkstring(L, 2)).c_str());
-    lua_rawget(L, 1);
-    return 1;
+void OnBindingOverrideBlocked(std::string_view key) {
+    const std::string name(key);
+    AC_LOG_WARN(kModule, "Blocked attempt to overwrite protected Lua binding '%s'.", name.c_str());
+    diag::Record("lua_binding_override_blocked", name);
 }
 
-int L_GlobalsNewIndex(lua_State* L) {
-    lua_pushstring(L, paths::LowerAscii(luaL_checkstring(L, 2)).c_str());
-    lua_pushvalue(L, 3);
-    lua_rawset(L, 1);
-    return 0;
+void OnShadowedBindingScrubbed(std::string_view key) {
+    const std::string name(key);
+    AC_LOG_WARN(kModule, "Removed shadowed Lua global '%s' before parsing next script.", name.c_str());
+    diag::Record("lua_binding_shadow_scrubbed", name);
 }
+
+constexpr ProtectedBinding kCoreBindings[] = {
+    {"addappid", L_AddAppId},         {"addtoken", L_AddToken},     {"setmanifestid", L_SetManifestId},
+    {"setappticket", L_SetAppTicket}, {"seteticket", L_SetETicket}, {"seteticketurl", L_SetEticketUrl},
+    {"lchttpget", L_HttpGet},
+};
 
 // ---- Sandbox (implemented in LuaSandbox.cpp) ----------------------------
 
@@ -258,27 +264,15 @@ int L_GlobalsNewIndex(lua_State* L) {
 // ---- Public interface ------------------------------------------------------
 
 void InstallCaseInsensitiveGlobals(lua_State* L) {
-    lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
-    lua_newtable(L);
-    lua_pushcfunction(L, L_GlobalsIndex);
-    lua_setfield(L, -2, "__index");
-    lua_pushcfunction(L, L_GlobalsNewIndex);
-    lua_setfield(L, -2, "__newindex");
-    lua_setmetatable(L, -2);
-    lua_pop(L, 1);
+    InstallProtectedCaseInsensitiveGlobals(L, kCoreBindings, std::size(kCoreBindings), OnBindingOverrideBlocked);
 }
 
 void RegisterAll(lua_State* L) {
     sandbox::Install(L);
-    lua_register(L, "addappid", L_AddAppId);
-    lua_register(L, "addtoken", L_AddToken);
-    lua_register(L, "setmanifestid", L_SetManifestId);
-    lua_register(L, "setappticket", L_SetAppTicket);
-    lua_register(L, "seteticket", L_SetETicket);
-    lua_register(L, "seteticketurl", L_SetEticketUrl);
-    lua_register(L, "lchttpget", L_HttpGet);
     InstallCaseInsensitiveGlobals(L);
 }
+
+void ScrubShadowedGlobals(lua_State* L) { ScrubShadowedProtectedGlobals(L, OnShadowedBindingScrubbed); }
 
 // Called by ScriptEngine before parsing each file.
 void SetActiveStats(ParseStats* stats) { s_activeStats = stats; }
