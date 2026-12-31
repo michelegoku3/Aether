@@ -5,6 +5,7 @@ import { ResetSteamConfirmModal, UninstallDeskConfirmModal } from '../modals/Uni
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { getSettings } from '../hooks/useSettings';
 import { useDeskUpdateProgress } from '../hooks/useDeskUpdateProgress';
+import { useDllUpdateProgress } from '../hooks/useDllUpdateProgress';
 import { useSteamDowngradeProgress } from '../hooks/useSteamDowngradeProgress';
 import {
   EXTERNAL_TOOL_PROGRESS_EVENT,
@@ -53,8 +54,8 @@ type StatusTone = 'info' | 'success' | 'error';
 type AetherPageIndex = 0 | 1 | 2;
 
 const AETHER_PAGES: readonly { index: AetherPageIndex; id: string; label: string }[] = [
-  { index: 0, id: 'core', label: 'Core' },
-  { index: 1, id: 'game-tools', label: 'Game Tools' },
+  { index: 0, id: 'game-tools', label: 'Game Tools' },
+  { index: 1, id: 'core', label: 'Core' },
   { index: 2, id: 'backup-cloud', label: 'Backup & Cloud' },
 ];
 
@@ -65,8 +66,8 @@ const EXTERNAL_TOOL_DISPLAY_NAMES: Record<ExternalToolId, string> = {
   rclone: 'rclone',
 };
 
-const PAGE_TOOL_IDS: Record<1 | 2, readonly ExternalToolId[]> = {
-  1: ['steamless', 'uco2'],
+const PAGE_TOOL_IDS: Record<0 | 2, readonly ExternalToolId[]> = {
+  0: ['steamless', 'uco2'],
   2: ['ludusavi', 'rclone'],
 };
 
@@ -101,7 +102,7 @@ export const AetherView = memo(function AetherView({
 }: AetherViewProps) {
   const [state, setState] = useState<AetherViewState>(INITIAL_AETHER_VIEW_STATE);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
-  const [pageIndex, setPageIndex] = useState<AetherPageIndex>(0);
+  const [pageIndex, setPageIndex] = useState<AetherPageIndex>(1);
   const [externalTools, setExternalTools] = useState<Partial<Record<ExternalToolId, ExternalToolStatus>>>({});
   const [toolProgress, setToolProgress] = useState<ExternalToolInstallProgress | null>(null);
   const toolsEpochRef = useRef(0);
@@ -139,9 +140,11 @@ export const AetherView = memo(function AetherView({
   const isProcessing = isAetherViewLocked(state);
   const activeUpdate = getActiveUpdate(state);
   const isDeskUpdating = state.phase === 'runningDeskUpdate' && state.showProgress;
+  const isDllUpdating = activeUpdate === 'dll-update';
   const steamSyncMode = state.phase === 'runningSteamSync' ? state.mode : null;
   const runningTool = state.phase === 'runningExternalTool' ? state : null;
   const deskUpdateProgress = useDeskUpdateProgress(isDeskUpdating);
+  const dllUpdateProgress = useDllUpdateProgress(isDllUpdating);
   const steamDowngradeProgress = useSteamDowngradeProgress(steamSyncMode !== null);
 
   const goToPage = useCallback((nextIndex: AetherPageIndex) => {
@@ -325,6 +328,24 @@ export const AetherView = memo(function AetherView({
         return `Preparing the restart (${seconds})`;
       case 'restarting':
         return 'Restarting AetherDesk to apply the update...';
+    }
+  })();
+
+  const dllUpdateLine = (() => {
+    if (!isDllUpdating) return null;
+    if (!dllUpdateProgress) return 'Preparing AetherDLL install...';
+    const { phase, elapsedSeconds } = dllUpdateProgress;
+    const seconds = `${elapsedSeconds}s`;
+
+    switch (phase) {
+      case 'looking-up':
+        return `Looking for the latest AetherDLL build (${seconds})`;
+      case 'downloading':
+        return `Downloading AetherDLL (${seconds})`;
+      case 'verifying':
+        return `Verifying AetherDLL package (${seconds})`;
+      case 'installing':
+        return `Installing AetherDLL into Steam (${seconds})`;
     }
   })();
 
@@ -729,8 +750,8 @@ export const AetherView = memo(function AetherView({
     : 'Downgrade Steam to the approved Stable build and lock updates automatically.';
 
   const pageHasUpdate: Record<AetherPageIndex, boolean> = {
-    0: isDeskUpdateAvailable || (dllStatus.isInstalled && isUpdateAvailable) || showSteamUpdate || showSteamDowngrade,
-    1: PAGE_TOOL_IDS[1].some((id) => externalTools[id]?.state === 'outdated'),
+    0: PAGE_TOOL_IDS[0].some((id) => externalTools[id]?.state === 'outdated'),
+    1: isDeskUpdateAvailable || (dllStatus.isInstalled && isUpdateAvailable) || showSteamUpdate || showSteamDowngrade,
     2: PAGE_TOOL_IDS[2].some((id) => externalTools[id]?.state === 'outdated'),
   };
 
@@ -822,69 +843,70 @@ export const AetherView = memo(function AetherView({
     );
   };
 
+  const activeProgress = (() => {
+    if (deskUpdateLine) {
+      return {
+        labelId: 'aether-desk-update-label',
+        ariaLabel: 'AetherDesk update',
+        label: deskUpdateLine,
+        valueNow: deskUpdateProgress ? deskUpdateProgress.progress : undefined,
+        fillWidth: `${deskUpdateProgress?.progress ?? 0}%`,
+      };
+    }
+    if (dllUpdateLine) {
+      return {
+        labelId: 'aether-dll-update-label',
+        ariaLabel: 'AetherDLL install',
+        label: dllUpdateLine,
+        valueNow: dllUpdateProgress ? dllUpdateProgress.progress : undefined,
+        fillWidth: `${dllUpdateProgress?.progress ?? 0}%`,
+      };
+    }
+    if (steamDowngradeLine) {
+      return {
+        labelId: 'steam-downgrade-label',
+        ariaLabel: 'Steam client downgrade',
+        label: steamDowngradeLine,
+        valueNow: steamDowngradeProgress ? steamDowngradeProgress.progress : undefined,
+        fillWidth: `${steamDowngradeProgress?.progress ?? 0}%`,
+      };
+    }
+    if (externalToolProgressInfo) {
+      return {
+        labelId: 'external-tool-progress-label',
+        ariaLabel: `${externalToolProgressInfo.displayName} progress`,
+        label: externalToolProgressInfo.label,
+        valueNow: externalToolProgressInfo.percent,
+        fillWidth: `${externalToolProgressInfo.percent ?? 100}%`,
+      };
+    }
+    return null;
+  })();
+
   return (
     <div className="aether-view">
-      <div className="aether-header">
-        <h1 className="aether-title">AETHER</h1>
-        <span className="aether-subtitle">{AETHER_PAGES[pageIndex].label}</span>
+      <h1 className="aether-title">AETHER</h1>
+
+      <div className="aether-progress-slot">
+        {activeProgress && (
+          <div className="version-progress aether-update-progress">
+            <div className="version-progress-label" id={activeProgress.labelId}>
+              {activeProgress.label}
+            </div>
+            <div
+              className="version-progress-bar"
+              role="progressbar"
+              aria-label={activeProgress.ariaLabel}
+              aria-describedby={activeProgress.labelId}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={activeProgress.valueNow}
+            >
+              <div className="version-progress-fill" style={{ width: activeProgress.fillWidth }} />
+            </div>
+          </div>
+        )}
       </div>
-
-      {deskUpdateLine && (
-        <div className="version-progress aether-update-progress">
-          <div className="version-progress-label" id="aether-desk-update-label">
-            {deskUpdateLine}
-          </div>
-          <div
-            className="version-progress-bar"
-            role="progressbar"
-            aria-label="AetherDesk update"
-            aria-describedby="aether-desk-update-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={deskUpdateProgress ? deskUpdateProgress.progress : undefined}
-          >
-            <div className="version-progress-fill" style={{ width: `${deskUpdateProgress?.progress ?? 0}%` }} />
-          </div>
-        </div>
-      )}
-
-      {steamDowngradeLine && (
-        <div className="version-progress aether-update-progress">
-          <div className="version-progress-label" id="steam-downgrade-label">
-            {steamDowngradeLine}
-          </div>
-          <div
-            className="version-progress-bar"
-            role="progressbar"
-            aria-label="Steam client downgrade"
-            aria-describedby="steam-downgrade-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={steamDowngradeProgress ? steamDowngradeProgress.progress : undefined}
-          >
-            <div className="version-progress-fill" style={{ width: `${steamDowngradeProgress?.progress ?? 0}%` }} />
-          </div>
-        </div>
-      )}
-
-      {externalToolProgressInfo && (
-        <div className="version-progress aether-update-progress">
-          <div className="version-progress-label" id="external-tool-progress-label">
-            {externalToolProgressInfo.label}
-          </div>
-          <div
-            className="version-progress-bar"
-            role="progressbar"
-            aria-label={`${externalToolProgressInfo.displayName} progress`}
-            aria-describedby="external-tool-progress-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={externalToolProgressInfo.percent}
-          >
-            <div className="version-progress-fill" style={{ width: `${externalToolProgressInfo.percent ?? 100}%` }} />
-          </div>
-        </div>
-      )}
 
       <div className="aether-carousel">
         <button
@@ -901,7 +923,7 @@ export const AetherView = memo(function AetherView({
         </button>
 
         <div className="aether-carousel-track" role="tabpanel" aria-label={AETHER_PAGES[pageIndex].label}>
-          {pageIndex === 0 ? (
+          {pageIndex === 1 ? (
             <>
               {/* SECTION 1: AetherDesk */}
               <div className="aether-panel">

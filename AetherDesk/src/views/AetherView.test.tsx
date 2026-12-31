@@ -774,34 +774,42 @@ const makeExternalTools = (
 };
 
 describe('AetherView carousel and external tools', () => {
-  it('navigates circularly across 3 pages via arrows, dots, and keyboard', async () => {
+  it('starts centered on Core without section subtitles and navigates circularly across 3 pages', async () => {
     mockInvokeCommands({
       get_settings: {},
       get_all_external_tools_status: makeExternalTools(),
     });
-    render(<AetherView {...baseProps()} />);
+    const { container } = render(<AetherView {...baseProps()} />);
     await act(async () => {});
 
-    // Page 1 (Core)
+    // Starts on center page (index 1: Core) with fixed progress slot mounted and no subtitle.
+    expect(container.querySelector('.aether-subtitle')).toBeNull();
+    expect(container.querySelector('.aether-progress-slot')).not.toBeNull();
     expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Core' })).toHaveAttribute('aria-selected', 'true');
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[1]).toHaveAttribute('aria-label', 'Core');
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
 
-    // Circular wrap: Left arrow from Core -> Backup & Cloud
+    // Left arrow from Core (1) -> Game Tools (0)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(screen.getByText('Steamless', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByText('UCOnline2', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Game Tools' })).toHaveAttribute('aria-selected', 'true');
+
+    // Circular wrap: Left arrow from Game Tools (0) -> Backup & Cloud (2)
     fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     expect(screen.getByText('Ludusavi', { selector: '.panel-title' })).toBeInTheDocument();
     expect(screen.getByText('rclone', { selector: '.panel-title' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Backup & Cloud' })).toHaveAttribute('aria-selected', 'true');
 
-    // Circular wrap: Right arrow from Backup & Cloud -> Core
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
-
-    // Right arrow from Core -> Game Tools
+    // Circular wrap: Right arrow from Backup & Cloud (2) -> Game Tools (0)
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect(screen.getByText('Steamless', { selector: '.panel-title' })).toBeInTheDocument();
-    expect(screen.getByText('UCOnline2', { selector: '.panel-title' })).toBeInTheDocument();
 
-    // Keyboard navigation and direct dot jump
+    // Keyboard navigation right -> Core (1), right -> Backup & Cloud (2), direct dot jump -> Core (1)
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(screen.getByText('Ludusavi', { selector: '.panel-title' })).toBeInTheDocument();
 
@@ -823,19 +831,68 @@ describe('AetherView carousel and external tools', () => {
     const prevBtn = screen.getByRole('button', { name: 'Previous page' });
     const nextBtn = screen.getByRole('button', { name: 'Next page' });
 
-    // On Core (page 0): Next -> Game Tools (outdated UCOnline2), Prev -> Backup & Cloud (outdated rclone).
-    expect(nextBtn.querySelector('.btn-update-dot')).not.toBeNull();
+    // On Core (center, page 1): Prev -> Game Tools (outdated UCOnline2), Next -> Backup & Cloud (outdated rclone).
     expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
-
-    // Move to Game Tools (page 1): Next -> Backup & Cloud (outdated), Prev -> Core (no update).
-    fireEvent.click(nextBtn);
     expect(nextBtn.querySelector('.btn-update-dot')).not.toBeNull();
-    expect(prevBtn.querySelector('.btn-update-dot')).toBeNull();
 
-    // Move to Backup & Cloud (page 2): Next -> Core (no update), Prev -> Game Tools (outdated).
-    fireEvent.click(nextBtn);
+    // Move to Game Tools (page 0): Prev -> Backup & Cloud (outdated), Next -> Core (no update).
+    fireEvent.click(prevBtn);
+    expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
     expect(nextBtn.querySelector('.btn-update-dot')).toBeNull();
-    expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
+
+    // Move to Backup & Cloud (page 2): Prev -> Core (no update), Next -> Game Tools (outdated).
+    fireEvent.click(prevBtn);
+    expect(prevBtn.querySelector('.btn-update-dot')).toBeNull();
+    expect(nextBtn.querySelector('.btn-update-dot')).not.toBeNull();
+  });
+
+  it('renders inline progress bar while AetherDLL is installing', async () => {
+    let resolveInstall!: (value: string) => void;
+    const installPromise = new Promise<string>((resolve) => {
+      resolveInstall = resolve;
+    });
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools(),
+      probe_steam_running: false,
+      install_aether_dll: () => installPromise,
+    });
+    const { container } = render(
+      <>
+        <AetherView
+          {...baseProps()}
+          dllStatus={{ isInstalled: false, installedVersion: 'N/A', isSteamBlocked: false }}
+        />
+        <ToastViewport />
+      </>
+    );
+    await act(async () => {});
+
+    const dllPanel = screen
+      .getByText('AetherDLL', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(dllPanel).getByRole('button', { name: 'Install' }));
+    await act(async () => {});
+
+    expect(screen.getByText('Preparing AetherDLL install...')).toBeInTheDocument();
+
+    act(() => {
+      emitTauriEvent('dll-update://progress', {
+        phase: 'downloading',
+        downloadedBytes: 500_000,
+        totalBytes: 1_000_000,
+      });
+    });
+
+    expect(screen.getByText(/Downloading AetherDLL/i)).toBeInTheDocument();
+    expect(container.querySelector('.version-progress-fill')).toHaveStyle({ width: '42%' });
+
+    await act(async () => {
+      resolveInstall('AetherDLL dll-1.2.0 installed into Steam.');
+      await installPromise;
+    });
+
+    expect(container.querySelector('.version-progress')).toBeNull();
   });
 
   it('installs with inline progress bar and uninstalls an external tool', async () => {
