@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
         {"store_ui_policy", StoreUiPolicyTest},
         {"ticket_reply_policy", TicketReplyPolicyTest},
         {"ticket_warmup_policy", TicketWarmupPolicyTest},
+        {"ticket_forge_policy", TicketForgePolicyTest},
         {"workshop_acf", WorkshopAcfTest},
         {"stats_bin_policy", StatsBinPolicyTest},
         {"cloud_gate", CloudGateTest},

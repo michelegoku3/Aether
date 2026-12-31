@@ -150,6 +150,7 @@ void StoreCdpTest();
 void StoreUiPolicyTest();
 void TicketReplyPolicyTest();
 void TicketWarmupPolicyTest();
+void TicketForgePolicyTest();
 void WorkshopAcfTest();
 void StatsBinPolicyTest();
 void CloudGateTest();
