@@ -65,6 +65,13 @@ constexpr bool ShouldForceAppLicensesReload(bool package0Ready, std::size_t pack
     return (package0Ready && package0AppCount > 0) || aetherRefreshInFlight;
 }
 
+// True when an id must stay out of Package 0 during seeding or hot-reload:
+// real Valve family-shared roots, genuinely owned apps, and library roots
+// currently undergoing a Package-0 unmask probe.
+constexpr bool ShouldExcludeFromPackage0Seed(bool isValveFamily, bool isOwned, bool isUnmaskPending) noexcept {
+    return isValveFamily || isOwned || isUnmaskPending;
+}
+
 // Computes the net set of AppIDs/DepotIDs to prune from Package 0 during a Lua
 // hot-reload.
 //

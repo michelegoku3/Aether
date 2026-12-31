@@ -360,6 +360,14 @@ void NoOpQueueRequestsPreserveRetryBudget() {
     CHECK_EQ(q.refreshRetryCount, 0u);
 }
 
+void SeedExclusionKeepsOwnedFamilyAndUnmaskPendingOutOfPackage0() {
+    using ac::hooks::license::policy::ShouldExcludeFromPackage0Seed;
+    CHECK(!ShouldExcludeFromPackage0Seed(false, false, false));
+    CHECK(ShouldExcludeFromPackage0Seed(true, false, false));
+    CHECK(ShouldExcludeFromPackage0Seed(false, true, false));
+    CHECK(ShouldExcludeFromPackage0Seed(false, false, true));
+}
+
 } // namespace
 
 void LicenseDispatchTest() {
@@ -375,4 +383,5 @@ void LicenseDispatchTest() {
     RetryBudgetExhaustionClearsRebuildPendingAndReleasesUpdateChecks();
     PendingRetryPollsWithoutReMarkingLicense();
     NoOpQueueRequestsPreserveRetryBudget();
+    SeedExclusionKeepsOwnedFamilyAndUnmaskPendingOutOfPackage0();
 }

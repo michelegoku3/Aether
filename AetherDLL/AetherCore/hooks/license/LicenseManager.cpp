@@ -88,20 +88,27 @@ bool IsOwnBannerRoot(AppId appId) {
                                          settings->libraryOwnerBannerSteamId, credential::ReadActiveUserId());
 }
 
-// Collects any active Valve family-shared or genuinely owned root ids so
-// package-0 seeds and hot-reloads keep them out of both appIdVec and
-// depotIdVec without dropping distinct companion DLC or depot ids.
+// Collects any active Valve family-shared, genuinely owned, or unmask-pending
+// root ids so package-0 seeds and hot-reloads keep them out of both appIdVec
+// and depotIdVec without dropping distinct companion DLC or depot ids.
 std::vector<AppId> FilterFamilyIdsOut(const std::vector<AppId>& ids, const char* context) {
     std::vector<AppId> excluded;
+    std::size_t unmaskPendingCount = 0;
     for (const AppId id : ids) {
-        if (id != 0 && (IsValveFamilyLicense(id) || luadata::IsOwned(id)))
+        if (id == 0)
+            continue;
+        const bool isUnmaskPending = luadata::IsUnmaskPending(id);
+        if (policy::ShouldExcludeFromPackage0Seed(IsValveFamilyLicense(id), luadata::IsOwned(id), isUnmaskPending)) {
             excluded.push_back(id);
+            if (isUnmaskPending)
+                ++unmaskPendingCount;
+        }
     }
     if (excluded.empty())
         return policy::NormalizeSeed(ids);
     const std::vector<AppId> filtered = policy::ExcludeIds(ids, excluded);
-    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu owned/family-shared id(s) (%zu kept).", context ? context : "seed",
-                ids.size() - filtered.size(), filtered.size());
+    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu owned/family-shared/unmask id(s) (unmask_pending=%zu, %zu kept).",
+                context ? context : "seed", ids.size() - filtered.size(), unmaskPendingCount, filtered.size());
     return filtered;
 }
 

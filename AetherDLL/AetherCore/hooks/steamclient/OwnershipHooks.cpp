@@ -463,14 +463,14 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
                             "raw_steamId32=%u, cleared_spoof=%d); deferring classification until root is pruned.",
                             app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
                             spoofed ? 1 : 0);
+                LicenseManager::RequestRemoveAppFromPackage0(app);
             } else {
-                AC_LOG_DEBUG(kModule,
-                             "CheckAppOwnership: app %u still masked by package 0 while unmask pending (pkg=%u, "
-                             "exist=%u, free=%d, rebuild_pending=%d).",
-                             app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0,
-                             g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0);
+                AC_LOG_DEBUG_ONCE(kModule,
+                                  "CheckAppOwnership: app %u still masked by package 0 while unmask pending (pkg=%u, "
+                                  "exist=%u, free=%d, rebuild_pending=%d).",
+                                  app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0,
+                                  g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0);
             }
-            LicenseManager::RequestRemoveAppFromPackage0(app);
         } else {
             AC_LOG_INFO(kModule,
                         "CheckAppOwnership: app %u classified as owned (pkg=%u, exist=%u, free=%d, raw_steamId32=%u, "

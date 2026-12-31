@@ -789,16 +789,18 @@ client is asked to look again. Mid-session reloads and settled deferred
 refreshes therefore queue the configured roots for a SteamUI app recheck (see
 [App recheck after a pin change](#app-recheck-after-a-pin-change)).
 
-A genuinely owned app or real Steam Family licence is skipped when seeding
-package 0 (`SeedableIds`, `luadata::IsOwned`, `familyclass::IsValveFamilyLicense`)
+A genuinely owned app, real Steam Family licence, or unmask-pending root is
+skipped when seeding package 0 (`SeedableIds`, `ShouldExcludeFromPackage0Seed`)
 and refused on on-demand package-0 additions: any `CheckAppOwnership` answer
-backed by a valid non-zero Steam package (`IsDirectNonZeroPackageLicense`,
-excluding `0` and `kPackageIdInvalid` / requiring `existInPackageNums >= 1`), or a
-real license masked by package 0 (`package0Masked` on a numeric `.lua` library
-root that has not already completed an unmask probe, which clears any premature
-spoof flag and strips the root from package 0), passes through untouched and
-clears any earlier SteamUI overview tracking (`UntrackApp`). Non-root DLC/depot
-ids never trigger speculative `package0Masked` pruning, and a library root that
+backed by a valid non-zero Steam package (`IsDirectNonZeroPackageLicense` for
+direct ownership or `IsDirectNonZeroFamilyLicense` for real Steam Family /
+borrowed shares, both excluding `0` and `kPackageIdInvalid` / requiring
+`existInPackageNums >= 1`), or a real license masked by package 0
+(`package0Masked` on a numeric `.lua` library root that has not already
+completed an unmask probe, which clears any premature spoof flag and strips the
+root from package 0 once per unmask cycle), passes through untouched and clears
+any earlier SteamUI overview tracking (`UntrackApp`). Non-root DLC/depot ids
+never trigger speculative `package0Masked` pruning, and a library root that
 answers unowned after unmasking records `unmaskProbed` so re-adding it to
 package 0 never ping-pongs. Genuine Steam ownership and real Steam Family shares
 belong to the account, so `LuaData` preserves `ownedAppIds` and real shares
