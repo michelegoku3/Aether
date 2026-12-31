@@ -1924,12 +1924,104 @@ body {
   gap: 24px; /* Spaced out sections */
 }
 
+.aether-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
 .aether-title {
   font-size: 32px;
   font-weight: 800;
   color: var(--text-strong);
   letter-spacing: 2px;
-  margin-bottom: 8px; /* Elegant gap below the big title */
+  margin-bottom: 0;
+}
+
+.aether-subtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+}
+
+.aether-carousel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+
+.aether-carousel-track {
+  width: 460px;
+  min-height: 396px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 24px;
+}
+
+.aether-carousel-arrow {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  color: var(--text-strong);
+  font-size: 24px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.aether-carousel-arrow:hover {
+  border-color: var(--color-cyan);
+  background-color: var(--bg-control-hover);
+  color: var(--color-cyan);
+}
+
+.aether-carousel-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.aether-carousel-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-control);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.aether-carousel-dot:hover {
+  border-color: var(--color-cyan);
+}
+
+.aether-carousel-dot.active {
+  width: 24px;
+  border-color: var(--color-cyan);
+  background-color: var(--color-cyan);
+  box-shadow: 0 0 8px var(--color-cyan);
+}
+
+.aether-carousel-dot.has-update {
+  border-color: var(--color-cyan);
+  background-color: var(--color-cyan);
+  opacity: 0.75;
+  box-shadow: 0 0 8px var(--color-cyan);
 }
 
 /* Designed to look like download sources / card panels */
