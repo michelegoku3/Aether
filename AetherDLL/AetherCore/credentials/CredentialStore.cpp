@@ -159,6 +159,8 @@ std::vector<std::uint8_t> ReadAppOwnershipTicket(steam::AppId appId) {
     return ReadBinary(appId, "AppTicket");
 }
 
+std::vector<std::uint8_t> ReadRegistryAppOwnershipTicket(steam::AppId appId) { return ReadBinary(appId, "AppTicket"); }
+
 std::vector<std::uint8_t> ReadEncryptedTicket(steam::AppId appId) { return ReadBinary(appId, "ETicket"); }
 
 std::uint32_t ReadActiveUserId() {
