@@ -37,6 +37,8 @@ struct AetherCoreState {
         std::unordered_set<steam::AppId> familySharedAppIds;
         std::unordered_set<steam::AppId> bannerFamilyAppIds;
         std::unordered_set<steam::AppId> spoofedAppIds;
+        std::unordered_set<steam::AppId> unmaskPendingAppIds;
+        std::unordered_set<steam::AppId> unmaskProbedAppIds;
         std::unordered_map<steam::AppId, std::uint32_t> familyLenderAppIds;
         std::unordered_set<steam::AppId> mapDerivedFamilyAppIds;
         std::unordered_set<steam::AppId> libraryAppIds;

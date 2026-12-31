@@ -88,20 +88,27 @@ bool IsOwnBannerRoot(AppId appId) {
                                          settings->libraryOwnerBannerSteamId, credential::ReadActiveUserId());
 }
 
-// Collects any active Valve family-shared or genuinely owned root ids so
-// package-0 seeds and hot-reloads keep them out of both appIdVec and
-// depotIdVec without dropping distinct companion DLC or depot ids.
+// Collects any active Valve family-shared, genuinely owned, or unmask-pending
+// root ids so package-0 seeds and hot-reloads keep them out of both appIdVec
+// and depotIdVec without dropping distinct companion DLC or depot ids.
 std::vector<AppId> FilterFamilyIdsOut(const std::vector<AppId>& ids, const char* context) {
     std::vector<AppId> excluded;
+    std::size_t unmaskPendingCount = 0;
     for (const AppId id : ids) {
-        if (id != 0 && (IsValveFamilyLicense(id) || luadata::IsOwned(id)))
+        if (id == 0)
+            continue;
+        const bool isUnmaskPending = luadata::IsUnmaskPending(id);
+        if (policy::ShouldExcludeFromPackage0Seed(IsValveFamilyLicense(id), luadata::IsOwned(id), isUnmaskPending)) {
             excluded.push_back(id);
+            if (isUnmaskPending)
+                ++unmaskPendingCount;
+        }
     }
     if (excluded.empty())
         return policy::NormalizeSeed(ids);
     const std::vector<AppId> filtered = policy::ExcludeIds(ids, excluded);
-    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu owned/family-shared id(s) (%zu kept).", context ? context : "seed",
-                ids.size() - filtered.size(), filtered.size());
+    AC_LOG_INFO(kModule, "Package-0 %s: skipped %zu owned/family-shared/unmask id(s) (unmask_pending=%zu, %zu kept).",
+                context ? context : "seed", ids.size() - filtered.size(), unmaskPendingCount, filtered.size());
     return filtered;
 }
 
@@ -292,7 +299,7 @@ void TriggerLibraryRecheck() {
 // Asks Steam to re-evaluate licenses. Must run on `BMainLoop` (`t_draining ==
 // true`) so Steam's `BCheckUserLicensesUpdate` and `CPackageInfo` RB-tree are
 // never mutated concurrently by two threads.
-bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
+bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false, bool markChanged = true) {
     const bool pkgSeeded = g_state.package0Seeded.load(std::memory_order_acquire);
     const bool pkgPublished = g_state.package0Published.load(std::memory_order_acquire);
     if (!policy::ShouldRunLicenseRefresh(pkgSeeded, pkgPublished, didMutate)) {
@@ -316,8 +323,10 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
             InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(true, std::memory_order_release); }
             ~InFlightGuard() noexcept { g_state.aetherRefreshInFlight.store(false, std::memory_order_release); }
         } inFlightGuard;
-        ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
-        ++g_state.licenseReloadDirectCount;
+        if (markChanged) {
+            ac::hooks::MarkLicenseAsChangedOnSteamThread(cUser, 0, true);
+            ++g_state.licenseReloadDirectCount;
+        }
         applied = ac::hooks::ProcessPendingLicenseUpdatesOnSteamThread(cUser);
     }
     const std::uint64_t nowMs = GetTickCount64();
@@ -325,7 +334,7 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
     std::uint32_t attempt = 0;
     {
         std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
-        g_state.licenseQueue.NoteRefreshResult(applied, nowMs, clearedPending);
+        g_state.licenseQueue.NoteRefreshResult(applied, nowMs, clearedPending, /*resetRetryBudget=*/markChanged);
         attempt = g_state.licenseQueue.refreshRetryCount;
         g_state.licenseRebuildPending.store(g_state.licenseQueue.rebuildPending, std::memory_order_release);
         g_state.nextLicenseRetryMs.store(applied ? 0 : (nowMs + kRebuildRetryIntervalMs), std::memory_order_release);
@@ -335,13 +344,14 @@ bool RefreshLicensesOnSteamThread(const char* reason, bool didMutate = false) {
     if (hasPkg0 && (pkgSeeded || didMutate))
         g_state.package0Published.store(true, std::memory_order_release);
     if (applied) {
-        AC_LOG_INFO(kModule, "License refresh (%s, applied=1%s, tid=%lu).", reason ? reason : "unknown",
-                    clearedPending ? ", cleared_pending=1" : "", static_cast<unsigned long>(GetCurrentThreadId()));
+        AC_LOG_INFO(kModule, "License refresh (%s, applied=1, mark_changed=%d%s, tid=%lu).",
+                    reason ? reason : "unknown", markChanged ? 1 : 0, clearedPending ? ", cleared_pending=1" : "",
+                    static_cast<unsigned long>(GetCurrentThreadId()));
     } else {
         AC_LOG_WARN(kModule,
-                    "License refresh deferred in Steam (%s, applied=0, attempt=%u/%u, tid=%lu): waiting for "
-                    "AppInfo/package cache before UI recheck.",
-                    reason ? reason : "unknown", attempt, kMaxRebuildAttempts,
+                    "License refresh deferred in Steam (%s, applied=0, mark_changed=%d, attempt=%u/%u, tid=%lu): "
+                    "waiting for AppInfo/package cache before UI recheck.",
+                    reason ? reason : "unknown", markChanged ? 1 : 0, attempt, kMaxRebuildAttempts,
                     static_cast<unsigned long>(GetCurrentThreadId()));
     }
     diag::Record("license_refresh", reason ? reason : "unknown");
@@ -425,8 +435,16 @@ void RemoveAppsFromPackage0OnSteamThread(const std::vector<AppId>& requestedRemo
     RemoveAllFromPackage0(pkg, pkg->appIdVec, candidates, removedApps);
     RemoveAllFromPackage0(pkg, pkg->depotIdVec, candidates, removedDepots);
     if (removedApps == 0 && removedDepots == 0) {
-        AC_LOG_DEBUG(kModule, "Package 0 prune for [%s]: already absent from appIdVec/depotIdVec (rebuild_pending=%d).",
-                     candidateList.c_str(), g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0);
+        std::uint32_t retryCount = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_state.licenseQueueMutex);
+            retryCount = g_state.licenseQueue.refreshRetryCount;
+        }
+        AC_LOG_DEBUG(kModule,
+                     "Package 0 prune for [%s]: already absent from appIdVec/depotIdVec (rebuild_pending=%d, "
+                     "retry=%u/%u).",
+                     candidateList.c_str(), g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0,
+                     retryCount, kMaxRebuildAttempts);
         return;
     }
 
@@ -789,7 +807,8 @@ void TryDrainOnSteamThread() {
             releasedUpdateChecks = g_state.licenseQueue.updateCheckApps.size();
             g_state.licenseRebuildPending.store(false, std::memory_order_release);
             g_state.nextLicenseRetryMs.store(0, std::memory_order_relaxed);
-        } else if (g_state.licenseQueue.rebuildPending && !g_state.licenseQueue.refresh) {
+        } else if (g_state.licenseQueue.rebuildPending && !g_state.licenseQueue.refresh &&
+                   !g_state.licenseQueue.retryPoll) {
             g_state.nextLicenseRetryMs.store(g_state.licenseQueue.lastRefreshMs + kRebuildRetryIntervalMs,
                                              std::memory_order_relaxed);
         }
@@ -813,7 +832,7 @@ void TryDrainOnSteamThread() {
     bool didMutate = false;
     bool publishAttempted = false;
     bool publishSeedChanged = false;
-    bool needRefresh = batch.refresh;
+    bool needRefresh = batch.refresh || batch.retryPoll;
     const char* refreshReason =
         batch.hotReload ? "hotreload"
                         : (batch.acquirePackage0
@@ -866,8 +885,10 @@ void TryDrainOnSteamThread() {
     RemoveAppsFromPackage0OnSteamThread(batch.removeApps, didMutate, needRefresh);
 
     bool refreshed = true;
+    bool markChanged = false;
     if (needRefresh) {
-        refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate);
+        markChanged = policy::ShouldMarkLicenseAsChanged(didMutate, batch.refresh, batch.retryPoll);
+        refreshed = RefreshLicensesOnSteamThread(refreshReason, didMutate, markChanged);
     }
 
     if (publishAttempted) {
@@ -926,10 +947,13 @@ void TryDrainOnSteamThread() {
 
     AC_LOG_DEBUG(kModule,
                  "Drained license work on steamclient main thread %lu (acquire=%d, hotreload=%d, ondemand=%zu, "
-                 "prune=%zu, refresh=%d, retire=%zu, update_checks=%zu).",
+                 "prune=%zu, refresh=%d, retry_poll=%d, mark_changed=%d, did_mutate=%d, rebuild_pending=%d, "
+                 "retire=%zu, update_checks=%zu).",
                  static_cast<unsigned long>(GetCurrentThreadId()), batch.acquirePackage0 ? 1 : 0,
                  batch.hotReload ? 1 : 0, batch.apps.size(), batch.removeApps.size(), needRefresh ? 1 : 0,
-                 batch.retireApps.size(), batch.updateCheckApps.size());
+                 batch.retryPoll ? 1 : 0, markChanged ? 1 : 0, didMutate ? 1 : 0,
+                 g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0, batch.retireApps.size(),
+                 batch.updateCheckApps.size());
 
     if (didMutate || needRefresh || publishAttempted || !batch.retireApps.empty() || !batch.updateCheckApps.empty())
         status::Write();
