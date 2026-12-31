@@ -551,6 +551,49 @@ void OwnershipDecisionTest() {
         CHECK(!ac::luadata::IsUnmaskPending(2399830));
         CHECK(!ac::luadata::IsUnmaskProbed(2399830));
     }
+    {
+        // A real non-zero Valve package with exist == 1 and familyShared/borrowed
+        // proves a genuine Steam Family license even before Package 0 is rebuilt
+        // into appToLicenses. Package 0 (pkg == 0) and kPackageIdInvalid must NOT
+        // qualify so synthetic cosmetic banners and unowned apps stay spoofed.
+        CHECK(ac::ownership::IsDirectNonZeroFamilyLicense(true, 1, AppReleaseState::Released, 511844, false, true));
+        CHECK(ac::ownership::IsDirectNonZeroFamilyLicense(true, 1, AppReleaseState::Released, 511844, true, false));
+        CHECK(!ac::ownership::IsDirectNonZeroFamilyLicense(true, 1, AppReleaseState::Released, 0, false, true));
+        CHECK(!ac::ownership::IsDirectNonZeroFamilyLicense(true, 1, AppReleaseState::Released,
+                                                           ac::steam::kPackageIdInvalid, false, true));
+        CHECK(!ac::ownership::IsDirectNonZeroFamilyLicense(true, 0, AppReleaseState::Released, 511844, false, true));
+        CHECK(!ac::ownership::IsDirectNonZeroFamilyLicense(true, 1, AppReleaseState::Released, 511844, false, false));
+
+        CHECK(ac::ownership::IsSteamReportedFamily(true, 1, AppReleaseState::Released, 511844, false, true));
+        CHECK(ac::ownership::IsSteamReportedFamily(true, 2, AppReleaseState::Released, 0, false, true));
+        CHECK(!ac::ownership::IsSteamReportedFamily(true, 1, AppReleaseState::Released, 0, false, true));
+
+        // First call with exist == 1 and a real Valve family sub -> PassThrough + steamFamilyShared.
+        OwnershipFacts f = facts(true, 1, AppReleaseState::Released);
+        f.familyShared = true;
+        f.directSteamFamilyLicense = true;
+        CHECK(IsSteamProvided(f));
+        const auto d = DecideOwnership(f);
+        CHECK(d.action == OwnershipAction::PassThrough);
+        CHECK(d.steamFamilyShared);
+        CHECK(!d.steamOwned);
+        CHECK(!d.needsPackage0Unmask);
+
+        // Prematurely spoofed root reclaimed by a direct non-zero family license (exist == 1).
+        OwnershipFacts reclaim = f;
+        reclaim.spoofed = true;
+        const auto dReclaim = DecideOwnership(reclaim);
+        CHECK(dReclaim.action == OwnershipAction::PassThrough);
+        CHECK(dReclaim.steamFamilyShared);
+        CHECK(!dReclaim.steamOwned);
+
+        // Synthetic Package 0 with exist == 1 and familyShared == true stays Spoof.
+        OwnershipFacts synth = facts(true, 1, AppReleaseState::Released);
+        synth.familyShared = true;
+        synth.directSteamFamilyLicense = false;
+        const auto dSynth = DecideOwnership(synth);
+        CHECK(dSynth.action == OwnershipAction::Spoof);
+    }
 
     SeedIncludesUnclassifiedLuaApp();
     PreSeededLuaAppStaysSpoofed();

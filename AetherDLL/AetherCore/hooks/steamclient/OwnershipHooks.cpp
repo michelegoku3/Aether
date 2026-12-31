@@ -340,9 +340,8 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
     std::uint32_t familyLender = luadata::FamilyLender(app);
     const std::uint32_t mapLender = ac::family::LenderFor(app);
     const std::uint32_t activeAccountId = credential::ReadActiveUserId();
-    const bool steamReportedFamily = result && out->existInPackageNums > 1 &&
-                                     out->releaseState == AppReleaseState::Released &&
-                                     (out->borrowed || out->familyShared);
+    const bool steamReportedFamily = ownership::IsSteamReportedFamily(
+        result, out->existInPackageNums, out->releaseState, out->packageId, out->borrowed, out->familyShared);
     if (!steamReportedFamily &&
         familyclass::ShouldClearMapFamilyShare(luadata::IsMapDerivedFamilyShare(app),
                                                luadata::IsFamilyShared(app) && !luadata::IsRealFamilyShare(app),
@@ -411,6 +410,8 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
         out->packageId == 0 && !out->freeLicense,
         ownership::IsDirectNonZeroPackageLicense(result, out->existInPackageNums, out->releaseState, out->packageId,
                                                  out->borrowed, out->familyShared),
+        ownership::IsDirectNonZeroFamilyLicense(result, out->existInPackageNums, out->releaseState, out->packageId,
+                                                out->borrowed, out->familyShared),
         isLibraryRoot,
         unmaskProbed,
     };
@@ -439,10 +440,10 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
                 luadata::MarkFamilyShared(app, lender, ownBanner, stickyFromSteam);
                 AC_LOG_INFO(kModule,
                             "CheckAppOwnership: app %u %s family share (lender=%u, prev_lender=%u, from_steam=%d, "
-                            "own_banner=%d, pkg=%u, exist=%u, raw_steamId32=%u).",
+                            "own_banner=%d, direct_family=%d, pkg=%u, exist=%u, raw_steamId32=%u).",
                             app, newlyFamilyShared ? "recorded" : "updated", lender, familyLender,
-                            stickyFromSteam ? 1 : 0, ownBanner ? 1 : 0, out->packageId, out->existInPackageNums,
-                            out->steamId32);
+                            stickyFromSteam ? 1 : 0, ownBanner ? 1 : 0, facts.directSteamFamilyLicense ? 1 : 0,
+                            out->packageId, out->existInPackageNums, out->steamId32);
             }
             if (newlyFamilyShared) {
                 ac::appmanifest::RequestOwnerApply();

@@ -58,6 +58,11 @@ struct OwnershipFacts {
     // `kPackageIdInvalid`). Proves genuine ownership even when Package 0 was
     // stripped or not yet rebuilt into `appToLicenses`.
     bool directSteamLicense = false;
+    // True when Steam returned a released, shared/borrowed, non-zero real
+    // package license (`existInPackageNums >= 1` and `packageId` neither `0`
+    // nor `kPackageIdInvalid`). Proves a genuine Valve Steam Family license
+    // even when Package 0 has not been rebuilt into `appToLicenses` yet.
+    bool directSteamFamilyLicense = false;
     // True when the app is a numeric .lua library root rather than a companion
     // DLC/depot id. Only library roots undergo speculative Package-0 unmasking.
     bool isLibraryRoot = true;
@@ -95,7 +100,7 @@ inline bool IsSteamProvided(const OwnershipFacts& facts) {
         facts.releaseState != steam::AppReleaseState::Released) {
         return false;
     }
-    return facts.directSteamLicense || facts.existInPackageNums > 1;
+    return facts.directSteamLicense || facts.directSteamFamilyLicense || facts.existInPackageNums > 1;
 }
 
 // True when Steam's raw answer proves a direct non-shared license on the active
@@ -110,6 +115,29 @@ inline bool IsDirectNonZeroPackageLicense(bool steamResult, std::uint32_t existI
            IsRealNonZeroPackageId(packageId) && !borrowed && !familyShared;
 }
 
+// True when Steam's raw answer proves a real Valve Steam Family / borrowed
+// license via at least one matched package (`existInPackageNums >= 1`) with a
+// valid non-zero package id. Excluding `packageId == 0` prevents synthetic
+// Package 0 banner entries from being treated as real Valve family licenses.
+inline bool IsDirectNonZeroFamilyLicense(bool steamResult, std::uint32_t existInPackageNums,
+                                         steam::AppReleaseState releaseState, std::uint32_t packageId, bool borrowed,
+                                         bool familyShared) noexcept {
+    return steamResult && existInPackageNums >= 1 && releaseState == steam::AppReleaseState::Released &&
+           IsRealNonZeroPackageId(packageId) && (borrowed || familyShared);
+}
+
+// True when Steam's raw CheckAppOwnership response reports a real Valve Steam
+// Family license, either directly via a non-zero package id (`exist >= 1`) or
+// across multiple packages (`exist > 1`).
+inline bool IsSteamReportedFamily(bool steamResult, std::uint32_t existInPackageNums,
+                                  steam::AppReleaseState releaseState, std::uint32_t packageId, bool borrowed,
+                                  bool familyShared) noexcept {
+    if (!steamResult || releaseState != steam::AppReleaseState::Released || (!borrowed && !familyShared)) {
+        return false;
+    }
+    return existInPackageNums > 1 || (existInPackageNums >= 1 && IsRealNonZeroPackageId(packageId));
+}
+
 inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
     // No Aether data: nothing to spoof and nothing to mark.
     if (!facts.hasDepot)
@@ -120,9 +148,9 @@ inline OwnershipDecision DecideOwnership(const OwnershipFacts& facts) {
     // the decision is Steam's own answer, marked as the family share it is.
     // Even if Aether speculatively spoofed the app at boot before Steam loaded
     // CM family state, a fresh unmasked borrowed/familyShared answer wins.
-    const bool steamReportedFamily = facts.hasDepot && facts.steamResult && facts.existInPackageNums > 1 &&
-                                     facts.releaseState == steam::AppReleaseState::Released &&
-                                     (facts.borrowed || facts.familyShared);
+    const bool steamReportedFamily =
+        facts.hasDepot && facts.steamResult && facts.releaseState == steam::AppReleaseState::Released &&
+        (facts.borrowed || facts.familyShared) && (facts.directSteamFamilyLicense || facts.existInPackageNums > 1);
     if (facts.valveFamilyLicense || (facts.familyLenderAccountId == 0 && steamReportedFamily)) {
         OwnershipDecision decision;
         decision.action = OwnershipAction::PassThrough;
