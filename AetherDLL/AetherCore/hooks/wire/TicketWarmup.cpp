@@ -11,6 +11,9 @@
 #include "core/Logger.h"
 #include "core/Workers.h"
 #include "credentials/CredentialStore.h"
+#include "credentials/SteamId.h"
+#include "credentials/Ticket.h"
+#include "credentials/TicketForgePolicy.h"
 #include "hooks/wire/PacketRouter.h"
 #include "hooks/wire/TicketWarmupPolicy.h"
 
@@ -19,6 +22,12 @@ namespace {
 
 namespace policy = ticketwarmup::policy;
 constexpr const char* kModule = "Wire.TicketWarmup";
+
+std::uint64_t CurrentUnixEpoch() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now).count();
+    return secs > 0 ? static_cast<std::uint64_t>(secs) : 0;
+}
 
 } // namespace
 
@@ -104,15 +113,62 @@ void OnRecvOwnershipTicketResponse(const WireFrame& frame) {
     }
 
     if (reply.eresult == constants::kEResultOk && reply.appId != 0 && !reply.ticket.empty()) {
-        credential::CacheConfigStoreAppOwnershipTicket(reply.appId, reply.ticket);
-        {
-            std::lock_guard<std::mutex> lock(g_state.ticketWarmup.mutex);
-            policy::OnTicketObserved(g_state.ticketWarmup.machine);
+        const std::uint64_t activeSteamId = steamid::GetActiveSteamId64();
+        const std::uint64_t nowEpoch = CurrentUnixEpoch();
+        const ticket::AppTicketInspection insp =
+            ticket::InspectAppOwnershipTicket(reply.ticket, reply.appId, activeSteamId, nowEpoch);
+
+        if (insp.status == ticket::AppTicketStatus::OkStandard) {
+            credential::CacheConfigStoreAppOwnershipTicket(reply.appId, reply.ticket);
+            bool shouldPersist = false;
+            {
+                std::lock_guard<std::mutex> lock(g_state.ticketWarmup.mutex);
+                shouldPersist = policy::OnValidTicketObserved(g_state.ticketWarmup.machine, reply.appId);
+            }
+            g_state.ticketWarmup.done.store(true, std::memory_order_release);
+
+            const ticket::forge::TicketTimestamps ts =
+                ticket::forge::ReadTicketTimestamps(reply.ticket, insp.signatureOffset);
+            const std::int64_t ttlHours = ticket::forge::RemainingTtlHours(ts, nowEpoch);
+            AC_LOG_INFO(kModule,
+                        "Cached AppOwnershipTicket from wire response for app %u (%zu bytes, issue=%u, expire=%u, "
+                        "ttl=%lldh, persist=%d); warmup ready.",
+                        reply.appId, reply.ticket.size(), insp.issueTime, insp.expireTime,
+                        static_cast<long long>(ttlHours), shouldPersist ? 1 : 0);
+
+            if (shouldPersist && !g_state.shuttingDown.load(std::memory_order_acquire)) {
+                const steam::AppId persistAppId = reply.appId;
+                const std::uint32_t persistExpire = insp.expireTime;
+                std::vector<std::uint8_t> persistBlob = std::move(reply.ticket);
+                const bool queued = workers::Submit([persistAppId, persistExpire, blob = std::move(persistBlob)]() {
+                    if (g_state.shuttingDown.load(std::memory_order_acquire))
+                        return;
+                    if (credential::WriteAppOwnershipTicket(persistAppId, blob)) {
+                        AC_LOG_INFO(kModule,
+                                    "Persisted warmup AppOwnershipTicket for app %u (%zu bytes, expire=%u) to "
+                                    "registry.",
+                                    persistAppId, blob.size(), persistExpire);
+                    } else {
+                        AC_LOG_WARN(kModule,
+                                    "Failed to persist warmup AppOwnershipTicket for app %u (%zu bytes) to registry.",
+                                    persistAppId, blob.size());
+                    }
+                });
+                if (!queued) {
+                    AC_LOG_DEBUG(kModule,
+                                 "Skipped async persistence of warmup AppOwnershipTicket for app %u (workers shut "
+                                 "down).",
+                                 persistAppId);
+                }
+            }
+            return;
         }
-        g_state.ticketWarmup.done.store(true, std::memory_order_release);
-        AC_LOG_INFO(kModule, "Cached AppOwnershipTicket from wire response for app %u (%zu bytes); warmup ready.",
-                    reply.appId, reply.ticket.size());
-        return;
+
+        AC_LOG_WARN(kModule,
+                    "Rejected wire AppOwnershipTicket for app %u (%zu bytes, status=%s, expire=%u, now=%llu); not "
+                    "caching.",
+                    reply.appId, reply.ticket.size(), ticket::AppTicketStatusName(insp.status), insp.expireTime,
+                    static_cast<unsigned long long>(nowEpoch));
     }
 
     bool exhausted = false;
