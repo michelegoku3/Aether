@@ -129,6 +129,11 @@ void AchievementSchema() {
     CHECK(!parsed.progressStat.contains(Key(2, 4)));  // unknown stat
     CHECK(!parsed.progressStat.contains(Key(2, 33))); // bit >= 32
 
+    // Every valid achievement bit (0..31) is collected in schema order,
+    // regardless of whether it has a progress counter.
+    const std::vector<std::uint32_t> expectedKeys = {Key(2, 0), Key(2, 1), Key(2, 2), Key(2, 3), Key(2, 4)};
+    CHECK(parsed.achievementKeys == expectedKeys);
+
     // A schema that keeps "stats" at the top level parses the same way.
     Bin flat;
     flat.Dict("stats")
@@ -154,6 +159,7 @@ void AchievementSchema() {
     CHECK(ParseStatsSchema(flat.bytes.data(), flat.bytes.size(), flatParsed));
     CHECK(flatParsed.progressStat.size() == 1);
     CHECK(flatParsed.progressStat[Key(5, 7)] == 12u);
+    CHECK(flatParsed.achievementKeys == std::vector<std::uint32_t>{Key(5, 7)});
 
     // A schema with no achievement bits yields an empty map.
     Bin empty;
@@ -161,6 +167,7 @@ void AchievementSchema() {
     StatsSchema emptyParsed;
     CHECK(ParseStatsSchema(empty.bytes.data(), empty.bytes.size(), emptyParsed));
     CHECK(emptyParsed.progressStat.empty());
+    CHECK(emptyParsed.achievementKeys.empty());
 
     // A truncated stream is reported and leaves whatever was fully read. The
     // caller keeps answering with 0 progress rather than failing the page.
