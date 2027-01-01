@@ -527,6 +527,7 @@ void* h_RecvPkt(void* self, CNetPacket* packet) {
         }
 
         PersonaInject::TryDeliver(self, packet, o_RecvPkt);
+        ac::achieve::TryDeliverImmediate(self, packet, o_RecvPkt);
     }
     void* result = o_RecvPkt(self, packet);
     LicenseManager::TryDrainOnSteamThread();
