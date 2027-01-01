@@ -1,8 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -148,6 +151,87 @@ template <typename Response> void FillReply(Response& reply, const Decision& dec
         item->set_groupid(group.groupid);
         item->set_is_achievable(true);
     }
+}
+
+// Pure deduplication and cooldown gate for on-demand Player.GetGameAchievements
+// requests when the client asks for user achievements while its own catalog is
+// already cached locally.
+class SchemaFetchGate {
+  public:
+    static constexpr std::uint64_t kInFlightTimeoutMs = 10000;
+    static constexpr std::size_t kMaxInFlight = 64;
+
+    bool TryBegin(std::uint32_t appId, std::uint64_t nowMs) {
+        if (appId == 0 || knownEmpty_.contains(appId))
+            return false;
+        const auto it = inFlight_.find(appId);
+        if (it != inFlight_.end()) {
+            if (nowMs >= it->second && (nowMs - it->second) < kInFlightTimeoutMs)
+                return false;
+            it->second = nowMs;
+            return true;
+        }
+        while (inFlightOrder_.size() >= kMaxInFlight) {
+            inFlight_.erase(inFlightOrder_.front());
+            inFlightOrder_.pop_front();
+        }
+        inFlight_.emplace(appId, nowMs);
+        inFlightOrder_.push_back(appId);
+        return true;
+    }
+
+    void MarkFailed(std::uint32_t appId) { EraseInFlight(appId); }
+
+    void MarkResolved(std::uint32_t appId) {
+        EraseInFlight(appId);
+        knownEmpty_.erase(appId);
+    }
+
+    void MarkEmpty(std::uint32_t appId) {
+        EraseInFlight(appId);
+        if (appId != 0)
+            knownEmpty_.insert(appId);
+    }
+
+    bool IsKnownEmpty(std::uint32_t appId) const { return knownEmpty_.contains(appId); }
+
+    bool IsInFlight(std::uint32_t appId, std::uint64_t nowMs) const {
+        const auto it = inFlight_.find(appId);
+        if (it == inFlight_.end())
+            return false;
+        return nowMs >= it->second && (nowMs - it->second) < kInFlightTimeoutMs;
+    }
+
+  private:
+    void EraseInFlight(std::uint32_t appId) {
+        if (inFlight_.erase(appId) == 0)
+            return;
+        const auto order = std::find(inFlightOrder_.begin(), inFlightOrder_.end(), appId);
+        if (order != inFlightOrder_.end())
+            inFlightOrder_.erase(order);
+    }
+
+    std::unordered_map<std::uint32_t, std::uint64_t> inFlight_;
+    std::deque<std::uint32_t> inFlightOrder_;
+    std::unordered_set<std::uint32_t> knownEmpty_;
+};
+
+// Synthesizes minimal schema entries and a default group from the keys parsed
+// out of UserGameStatsSchema_<appid>.bin when the CM catalog never arrived.
+inline void FallbackSchemaFromKeys(const std::vector<std::uint32_t>& keys, std::vector<SchemaEntry>& entries,
+                                   std::vector<std::uint32_t>& groups) {
+    entries.clear();
+    groups.clear();
+    if (keys.empty())
+        return;
+    entries.reserve(keys.size());
+    for (const std::uint32_t key : keys) {
+        SchemaEntry entry;
+        entry.key = key;
+        entry.groupid = 0;
+        entries.push_back(std::move(entry));
+    }
+    groups.push_back(0);
 }
 
 } // namespace ac::achieve

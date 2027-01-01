@@ -156,4 +156,63 @@ void AchievementPolicy() {
         CHECK(d.verdict == Verdict::Rebuild);
         CHECK(d.reply.groups.empty());
     }
+
+    // --- on-demand schema fetch gate: dedup, timeout, failure, empty ---------
+    {
+        SchemaFetchGate gate;
+        CHECK(!gate.TryBegin(0, 1000));
+        CHECK(gate.TryBegin(976730, 1000));
+        CHECK(gate.IsInFlight(976730, 1000));
+        // Duplicate while still in flight is suppressed.
+        CHECK(!gate.TryBegin(976730, 5000));
+        CHECK(!gate.TryBegin(976730, 10999));
+        // Past the in-flight timeout, a dropped request may be retried.
+        CHECK(!gate.IsInFlight(976730, 11000));
+        CHECK(gate.TryBegin(976730, 11000));
+        // A send failure releases the slot immediately for a retry.
+        gate.MarkFailed(976730);
+        CHECK(!gate.IsInFlight(976730, 11001));
+        CHECK(gate.TryBegin(976730, 11001));
+        // Receiving an empty CM answer suppresses further fetches this session.
+        gate.MarkEmpty(976730);
+        CHECK(gate.IsKnownEmpty(976730));
+        CHECK(!gate.IsInFlight(976730, 11002));
+        CHECK(!gate.TryBegin(976730, 50000));
+        // A later real schema capture clears both in-flight and known-empty.
+        gate.MarkResolved(976730);
+        CHECK(!gate.IsKnownEmpty(976730));
+        CHECK(gate.TryBegin(976730, 50001));
+    }
+
+    // --- disk fallback schema keys feed Decide cleanly -----------------------
+    {
+        std::vector<SchemaEntry> entries;
+        std::vector<std::uint32_t> groups;
+        FallbackSchemaFromKeys({256, 258, 259}, entries, groups);
+        CHECK_EQ(entries.size(), 3u);
+        CHECK_EQ(entries[0].key, 256u);
+        CHECK_EQ(entries[1].key, 258u);
+        CHECK_EQ(entries[2].key, 259u);
+        CHECK(groups == std::vector<std::uint32_t>{0});
+
+        Input in;
+        in.managed = true;
+        in.schemaKnown = !entries.empty();
+        in.stateLoaded = true;
+        in.entries = entries;
+        in.groups = groups;
+        in.unlocked = {{258, 1700000000u}};
+        const auto d = Decide(in);
+        CHECK(d.verdict == Verdict::Rebuild);
+        CHECK_EQ(d.reply.entries.size(), 3u);
+        CHECK(d.reply.entries[1].unlocked);
+        CHECK_EQ(d.reply.groups.size(), 1u);
+
+        // Empty key list produces an empty fallback (Decide still holds/skips).
+        std::vector<SchemaEntry> emptyEntries;
+        std::vector<std::uint32_t> emptyGroups;
+        FallbackSchemaFromKeys({}, emptyEntries, emptyGroups);
+        CHECK(emptyEntries.empty());
+        CHECK(emptyGroups.empty());
+    }
 }
