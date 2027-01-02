@@ -62,6 +62,7 @@ export default function App() {
     refreshHubcapUsage: hubcap.refresh,
     checkDeskUpdates: updates.checkDeskUpdates,
     checkDllUpdates: updates.checkDllUpdates,
+    checkExternalToolUpdates: updates.checkExternalToolUpdates,
     checkSteamClientUpdate: updates.checkSteamClientUpdate,
     warnIfSteamPathMissing: navigation.warnIfSteamPathMissing,
     checkInstallLocation: installLocation.checkInstallLocation,
@@ -188,7 +189,9 @@ export default function App() {
             steamRunning={steam.running}
             steamBusy={steam.busy}
             locked={uiLocked}
-            dllUpdateAvailable={updates.dllUpdateAvailable || updates.deskUpdateAvailable}
+            dllUpdateAvailable={
+              updates.dllUpdateAvailable || updates.deskUpdateAvailable || updates.externalToolUpdateAvailable
+            }
             updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
             steamSafeUpdateAvailable={Boolean(updates.steamUpdateAdvisory?.updateAvailable)}
             steamDowngradeAvailable={Boolean(updates.steamUpdateAdvisory?.downgradeAvailable)}

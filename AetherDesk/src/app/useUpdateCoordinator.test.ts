@@ -59,7 +59,42 @@ describe('useUpdateCoordinator', () => {
     expect(invokeMock).toHaveBeenCalledWith('get_settings');
     expect(invokeMock).toHaveBeenCalledWith('check_aether_desk_update');
     expect(invokeMock).toHaveBeenCalledWith('check_aether_dll_update');
+    expect(invokeMock).toHaveBeenCalledWith('get_all_external_tools_status');
     expect(invokeMock).toHaveBeenCalledWith('check_steam_client_update', { forceRefresh: false });
+  });
+
+  it('flags externalToolUpdateAvailable when any external tool is outdated', async () => {
+    mockInvokeCommands({
+      get_all_external_tools_status: [
+        {
+          toolId: 'steamless',
+          displayName: 'Steamless',
+          state: 'outdated',
+          installedVersion: 'v0.0.1',
+          requiredVersion: 'v3.1.0.5',
+          downloadSizeBytes: 610_646,
+        },
+      ],
+    });
+    const { result } = renderHook(() => useUpdateCoordinator());
+
+    await act(() => result.current.checkExternalToolUpdates());
+    expect(result.current.externalToolUpdateAvailable).toBe(true);
+
+    mockInvokeCommands({
+      get_all_external_tools_status: [
+        {
+          toolId: 'steamless',
+          displayName: 'Steamless',
+          state: 'ready',
+          installedVersion: 'v3.1.0.5',
+          requiredVersion: 'v3.1.0.5',
+          downloadSizeBytes: 610_646,
+        },
+      ],
+    });
+    await act(() => result.current.checkExternalToolUpdates());
+    expect(result.current.externalToolUpdateAvailable).toBe(false);
   });
 
   it('populates steamUpdateAdvisory on a valid response', async () => {

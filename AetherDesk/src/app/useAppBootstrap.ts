@@ -8,6 +8,7 @@ interface Params {
   refreshHubcapUsage: (forcedKey: undefined, settings: AppSettings) => Promise<void>;
   checkDeskUpdates: () => Promise<void>;
   checkDllUpdates: (settings: AppSettings) => Promise<void>;
+  checkExternalToolUpdates: () => Promise<void>;
   checkSteamClientUpdate: (forceRefresh?: boolean) => Promise<void>;
   warnIfSteamPathMissing: () => Promise<void>;
   checkInstallLocation: () => Promise<void>;
@@ -50,6 +51,7 @@ export function useAppBootstrap(params: Params) {
           params.refreshAppearance(settings),
           params.refreshHubcapUsage(undefined, settings),
           params.checkDllUpdates(settings),
+          params.checkExternalToolUpdates(),
           params.checkSteamClientUpdate(false),
           // The Desk dot is the one the user waits for, and its check does not
           // read settings on the frontend side: running it here keeps it out of
@@ -57,7 +59,7 @@ export function useAppBootstrap(params: Params) {
           params.checkDeskUpdates(),
         ]);
       } else {
-        await Promise.all([params.refreshAppearance(), params.checkDeskUpdates()]);
+        await Promise.all([params.refreshAppearance(), params.checkExternalToolUpdates(), params.checkDeskUpdates()]);
       }
 
       await Promise.all([installLocationCheck, steamPathWarning, deskVersionPromise]);

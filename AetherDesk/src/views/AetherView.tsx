@@ -683,6 +683,7 @@ export const AetherView = memo(function AetherView({
         'ui-aether'
       );
       showStatus(`${updated.displayName} (${updated.requiredVersion}) ${verb} successfully.`, 'success');
+      onUpdateComplete();
     } catch (err: unknown) {
       const message = toErrorMessage(err);
       logSm('warn', 'aether_view', `event=EXTERNAL_TOOL_INSTALL_ERR tool=${toolId} err=${message}`, 'ui-aether');
@@ -723,6 +724,7 @@ export const AetherView = memo(function AetherView({
       } else {
         showStatus(`${updated.displayName} removed (custom user files were preserved).`, 'info');
       }
+      onUpdateComplete();
     } catch (err: unknown) {
       const message = toErrorMessage(err);
       logSm('warn', 'aether_view', `event=EXTERNAL_TOOL_UNINSTALL_ERR tool=${toolId} err=${message}`, 'ui-aether');
