@@ -39,12 +39,35 @@ describe('LuaToolsFixesModal', () => {
     });
   });
 
-  it('renders fix title with Apply Crack and Install Manifest buttons without date or markdown instructions', () => {
+  it('renders readable crack type and build summary without date or markdown instructions', () => {
     render(
       <LuaToolsFixesModal
-        appId={2358720}
-        gameName="Black Myth: Wukong"
-        fixes={sampleFixes}
+        appId={3259780}
+        gameName="FINAL FANTASY RESONANCE"
+        fixes={[
+          {
+            id: 'fix-ffr',
+            title: '24250053',
+            description: '# How To Use - voices38 cracks on steamtools',
+            tags: [{ id: 't1', name: 'voices38 (crack)', slug: 'voices38-crack', color: '#22c55e' }],
+            hasManifest: true,
+            hasFix: true,
+            manifestFilename: '3259780_24250053.lua',
+            fixFilename: 'FINAL FANTASY RESONANCE.zip',
+            createdAt: '2026-12-09T16:18:42Z',
+          },
+          {
+            id: 'fix-of',
+            title: 'Online Fix',
+            description: 'Drop-in replacement files.',
+            tags: [{ id: 't2', name: 'Online Fix', slug: 'online-fix', color: '#3b82f6' }],
+            hasManifest: false,
+            hasFix: true,
+            manifestFilename: null,
+            fixFilename: '4656000.zip',
+            createdAt: '1970-01-01T00:00:00.000Z',
+          },
+        ]}
         installed={true}
         hasAppliedCrack={false}
         onFixApplied={vi.fn()}
@@ -52,11 +75,14 @@ describe('LuaToolsFixesModal', () => {
       />
     );
 
-    expect(screen.getByText('Denuvo Bypass v1.2 (Build 15423901)')).toBeInTheDocument();
-    expect(screen.queryByText(/Requires build 15423901/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/2026/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText((_, el) => el?.textContent === 'This is a voices38 crack for Build 24250053.')
+    ).toBeInTheDocument();
+    expect(screen.getByText((_, el) => el?.textContent === 'This is an Online Fix crack.')).toBeInTheDocument();
+    expect(screen.queryByText(/How To Use/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/1970|2026/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Install Manifest' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Apply Crack' })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: 'Apply Crack' })).toHaveLength(2);
   });
 
   it('shows an error toast when trying to apply crack on an uninstalled game', async () => {

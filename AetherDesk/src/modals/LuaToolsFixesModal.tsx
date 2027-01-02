@@ -47,6 +47,78 @@ export interface LuaToolsFixesModalProps {
 
 type BusyAction = { fixId: string; slot: 'fix' | 'manifest' } | null;
 
+interface CrackSummary {
+  article: 'a' | 'an';
+  crackType: string;
+  buildId: string | null;
+  extraTitle: string | null;
+}
+
+const PURE_BUILD_ID_RE = /^\d{5,}$/;
+const TRAILING_CRACK_SUFFIX_RE = /\s*(?:\(\s*crack\s*\)|crack)$/i;
+
+function normalizeCrackLabel(raw: string): string {
+  const cleaned = raw.trim().replace(TRAILING_CRACK_SUFFIX_RE, '').trim();
+  return cleaned || raw.trim();
+}
+
+function indefiniteArticle(word: string): 'a' | 'an' {
+  return /^[aeiou]/i.test(word.trim()) ? 'an' : 'a';
+}
+
+function summarizeFix(fix: LuaToolsFix): CrackSummary {
+  const rawTitle = fix.title.trim();
+  const tagNames = fix.tags.map((t) => t.name.trim()).filter(Boolean);
+  const rawTagLabel = tagNames.join(' / ');
+
+  if (rawTagLabel) {
+    const crackType = normalizeCrackLabel(rawTagLabel);
+    if (PURE_BUILD_ID_RE.test(rawTitle)) {
+      return {
+        article: indefiniteArticle(crackType),
+        crackType,
+        buildId: rawTitle,
+        extraTitle: null,
+      };
+    }
+    const normalizedTitle = normalizeCrackLabel(rawTitle);
+    const sameAsTag = !normalizedTitle || normalizedTitle.toLowerCase() === crackType.toLowerCase();
+    return {
+      article: indefiniteArticle(crackType),
+      crackType,
+      buildId: null,
+      extraTitle: sameAsTag ? null : rawTitle,
+    };
+  }
+
+  if (PURE_BUILD_ID_RE.test(rawTitle)) {
+    return {
+      article: 'a',
+      crackType: 'LuaTools',
+      buildId: rawTitle,
+      extraTitle: null,
+    };
+  }
+
+  const crackType = normalizeCrackLabel(rawTitle || 'LuaTools');
+  return {
+    article: indefiniteArticle(crackType),
+    crackType,
+    buildId: null,
+    extraTitle: null,
+  };
+}
+
+function actionHint(fix: LuaToolsFix): string {
+  if (fix.hasManifest && fix.hasFix) {
+    return 'Install the pinned manifest first so Steam locks to this build, then apply the crack.';
+  }
+  if (fix.hasManifest) {
+    return 'Install the pinned manifest to lock Steam to this build.';
+  }
+  return 'The crack files will be applied directly to the installed game folder.';
+}
+
 export function LuaToolsFixesModal({
   appId,
   gameName,
@@ -159,13 +231,24 @@ export function LuaToolsFixesModal({
       {fixes.map((fix, index) => {
         const applyingThis = busyAction?.fixId === fix.id && busyAction.slot === 'fix';
         const installingManifestThis = busyAction?.fixId === fix.id && busyAction.slot === 'manifest';
+        const summary = summarizeFix(fix);
 
         return (
           <div key={fix.id} className="luatools-fix-entry">
             {index > 0 && <div className="modal-separator" />}
-            <p className="uninstall-modal-lead">
-              <strong style={{ color: '#ffffff' }}>{fix.title || 'LuaTools Crack'}</strong>
+            <p className="uninstall-modal-copy" style={{ color: 'var(--text-strong)' }}>
+              This is {summary.article} <strong style={{ color: '#ffffff' }}>{summary.crackType}</strong> crack
+              {summary.buildId ? (
+                <>
+                  {' '}
+                  for <strong style={{ color: '#ffffff' }}>Build {summary.buildId}</strong>
+                </>
+              ) : summary.extraTitle ? (
+                <> ({summary.extraTitle})</>
+              ) : null}
+              .
             </p>
+            <p className="uninstall-modal-copy">{actionHint(fix)}</p>
             <div className="uninstall-modal-actions">
               {fix.hasManifest && (
                 <button
