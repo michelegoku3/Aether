@@ -2622,10 +2622,9 @@ body {
 }
 
 .uninstall-modal .modal-title {
-  color: var(--text-strong);
   font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
+  font-weight: 500;
+  color: var(--color-muted);
 }
 
 .uninstall-modal-body {
