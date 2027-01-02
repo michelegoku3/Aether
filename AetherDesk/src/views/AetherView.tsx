@@ -786,9 +786,7 @@ export const AetherView = memo(function AetherView({
     if (status.state === 'missing') return 'N/A';
     if (status.state === 'corrupted') return 'Corrupted';
     if (status.state === 'outdated') {
-      return status.installedVersion
-        ? `${status.installedVersion} → ${status.requiredVersion}`
-        : `→ ${status.requiredVersion}`;
+      return status.installedVersion ?? 'N/A';
     }
     return status.installedVersion ?? status.requiredVersion;
   };

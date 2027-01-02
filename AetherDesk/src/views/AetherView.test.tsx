@@ -839,6 +839,15 @@ describe('AetherView carousel and external tools', () => {
     fireEvent.click(prevBtn);
     expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
     expect(nextBtn.querySelector('.btn-update-dot')).toBeNull();
+    // Outdated tool meta shows only the installed version (matching Core panels).
+    const ucoPanel = screen
+      .getByText('UCOnline2', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    expect(ucoPanel.querySelector('.panel-meta')?.textContent).toBe('v1.19.3');
+    expect(within(ucoPanel).getByRole('button', { name: 'Update' })).toHaveAttribute(
+      'title',
+      'Update UCOnline2 to v1.19.8'
+    );
 
     // Move to Backup & Cloud (page 2): Prev -> Core (no update), Next -> Game Tools (outdated).
     fireEvent.click(prevBtn);
