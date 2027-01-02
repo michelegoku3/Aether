@@ -328,6 +328,14 @@ rewrites them on exit and while an update runs.
 - The evaluator is fail-closed: any missing local input, unknown beta branch, network failure, unsupported `schema_version`, or mismatch where `latest != approved_build` suppresses the safe-update signal.
 - `check_steam_client_update` feeds `useUpdateCoordinator.ts`, which drives the pulsing green indicator on `Unlock Update` in `AetherView.tsx` (and the `Sidebar.tsx` Aether tab dot when no Desk/DLL update is pending) whenever `state === 'update-safe'` and updates are blocked.
 
+### Modal titles
+
+Every dialog in `AetherDesk/src/modals/` and view-scoped modal follows one of three header conventions:
+
+- **Game-scoped modals**: `Action: <Game> (<AppId>)` with only the game name in bold white (`<strong style={{ color: '#ffffff' }}>`), e.g. `Download: Big Walk (1478500)`, `Apply Crack: Big Walk (1478500)`, `Add DLCs: Big Walk (1478500)`.
+- **Feature / tool modals** (not bound to a single game): plain Title Case with no `—` subtitle and no partial bolding, e.g. `Manage Crack`, `Find Crack`, `Workshop Report`, `Local Import`, `Install Steamless`.
+- **Confirmation / warning modals**: Sentence case, ending with `?` when asking for confirmation, e.g. `Close Steam?`, `Uninstall AetherDesk?`, `Reset settings?`, `Unsaved changes`, `Steam path not found`.
+
 ## Where to add…
 
 | Change | Touch |

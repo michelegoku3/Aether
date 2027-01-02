@@ -145,6 +145,10 @@ model changes.
   names; no snake_case fallback (`docs/shared_contracts.md` §7).
 - **The Steam path is resolved in the backend**, never passed by the client
   (`docs/shared_contracts.md` §8).
+- **Modal titles** follow three uniform patterns (`AetherDesk/docs/ARCHITECTURE.md`):
+  game modals use `Action: <Game> (<AppId>)` (bold white game name), feature/tool
+  modals use plain Title Case (`Manage Crack`), and confirmations/warnings use
+  Sentence case (`Close Steam?`, `Unsaved changes`).
 - **Do not commit build outputs** (`AetherDesk/dist/`, `target/`, `AetherDLL/out/`,
   `node_modules/` are ignored).
 - When a shared rule in `docs/shared_contracts.md` changes, update **both**
