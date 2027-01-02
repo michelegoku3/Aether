@@ -4,7 +4,7 @@ import { InstalledGame, useLibraryGames } from '../hooks/useLibraryGames';
 import { AddDlcModal } from '../modals/AddDlcModal';
 import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
-import { LuaToolsFixesModal } from '../modals/LuaToolsFixesModal';
+import { LuaToolsFixesModal, type LuaToolsFix, type LuaToolsFixesResponse } from '../modals/LuaToolsFixesModal';
 import { ManageCrackModal } from '../modals/ManageCrackModal';
 import { CleanupModal } from '../modals/CleanupModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
@@ -93,7 +93,12 @@ export const HomeView = memo(function HomeView() {
   const [crackStatus, setCrackStatus] = useState<CrackStatus>(EMPTY_CRACK_STATUS);
   const crackProbeSeqRef = useRef(0);
   const [showFindCrack, setShowFindCrack] = useState(false);
-  const [showLuaToolsFixes, setShowLuaToolsFixes] = useState(false);
+  const [luaToolsFixesModal, setLuaToolsFixesModal] = useState<{
+    appId: number;
+    gameName: string;
+    fixes: LuaToolsFix[];
+  } | null>(null);
+  const luaToolsFetchSeqRef = useRef(0);
   const [steamlessInstallStatus, setSteamlessInstallStatus] = useState<ExternalToolStatus | null>(null);
   const [showAddDlc, setShowAddDlc] = useState(false);
   const searchPanelRef = useRef<HTMLDivElement | null>(null);
@@ -116,14 +121,40 @@ export const HomeView = memo(function HomeView() {
 
   useEffect(() => {
     crackProbeSeqRef.current += 1;
+    luaToolsFetchSeqRef.current += 1;
     setCrackStatus(EMPTY_CRACK_STATUS);
+    setLuaToolsFixesModal(null);
     if (liveGame?.installed) {
       void refreshCrackStatus(liveGame.id);
     }
     return () => {
       crackProbeSeqRef.current += 1;
+      luaToolsFetchSeqRef.current += 1;
     };
   }, [liveGame?.id, liveGame?.installed, refreshCrackStatus]);
+
+  const openLuaToolsCrack = useCallback(async (target: InstalledGame) => {
+    const seq = ++luaToolsFetchSeqRef.current;
+    try {
+      const response = await invoke<LuaToolsFixesResponse | null>('fetch_luatools_fixes', {
+        appId: target.id,
+      });
+      if (seq !== luaToolsFetchSeqRef.current) return;
+      const available = (response?.fixes ?? []).filter((fix) => fix.hasFix || fix.hasManifest);
+      if (available.length === 0) {
+        toast.error('LuaTools does not have a crack for this game.');
+        return;
+      }
+      setLuaToolsFixesModal({
+        appId: target.id,
+        gameName: target.name,
+        fixes: available,
+      });
+    } catch (err: unknown) {
+      if (seq !== luaToolsFetchSeqRef.current) return;
+      toast.error(toErrorMessage(err));
+    }
+  }, []);
 
   /**
    * Entry point after antivirus gate: probe crack state fresh, then route to
@@ -433,7 +464,10 @@ export const HomeView = memo(function HomeView() {
           onSelect={(site) => {
             setShowFindCrack(false);
             if (site === 'luatools') {
-              setShowLuaToolsFixes(true);
+              const target = liveGame ?? selectedGame;
+              if (target) {
+                void openLuaToolsCrack(target);
+              }
               return;
             }
             void openResource(site);
@@ -441,16 +475,17 @@ export const HomeView = memo(function HomeView() {
         />
       )}
 
-      {showLuaToolsFixes && selectedGame && (
+      {luaToolsFixesModal && (
         <LuaToolsFixesModal
-          appId={(liveGame ?? selectedGame).id}
-          gameName={(liveGame ?? selectedGame).name}
-          installed={Boolean(liveGame?.installed)}
-          hasAppliedCrack={crackStatus.hasAppliedCrack}
+          appId={luaToolsFixesModal.appId}
+          gameName={luaToolsFixesModal.gameName}
+          fixes={luaToolsFixesModal.fixes}
+          installed={Boolean(liveGame?.id === luaToolsFixesModal.appId && liveGame.installed)}
+          hasAppliedCrack={liveGame?.id === luaToolsFixesModal.appId && crackStatus.hasAppliedCrack}
           onFixApplied={() => {
-            void refreshCrackStatus((liveGame ?? selectedGame).id);
+            void refreshCrackStatus(luaToolsFixesModal.appId);
           }}
-          onClose={() => setShowLuaToolsFixes(false)}
+          onClose={() => setLuaToolsFixesModal(null)}
         />
       )}
 

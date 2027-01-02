@@ -398,13 +398,41 @@ describe('HomeView game actions', () => {
     await user.click(screen.getByRole('button', { name: 'LuaTools' }));
 
     expect(await screen.findByText('Alpha Bypass')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Apply Fix' }));
+    const modalButtons = screen.getAllByRole('button', { name: 'Apply Crack' });
+    await user.click(modalButtons[modalButtons.length - 1]);
 
     await waitFor(() =>
       expect(screen.getByText('LuaTools fix applied: 2 files applied (1 replaced).')).toBeInTheDocument()
     );
     await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(await screen.findByRole('button', { name: 'Manage Crack' })).toBeInTheDocument();
+  });
+
+  it('shows an error toast instead of opening a popup when LuaTools has no crack', async () => {
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: { hasAppliedCrack: false },
+      fetch_luatools_fixes: null,
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(screen.getByRole('button', { name: 'Find Crack' }));
+    await user.click(screen.getByRole('button', { name: 'LuaTools' }));
+
+    expect(await screen.findByText('LuaTools does not have a crack for this game.')).toBeInTheDocument();
+    expect(screen.queryByText(/LuaTools Crack:/i)).not.toBeInTheDocument();
   });
 });
 

@@ -2381,148 +2381,16 @@ body {
   width: 620px;
 }
 
-.luatools-fixes-modal {
-  width: 640px;
-  max-width: 92vw;
-}
-
-.luatools-fixes-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.luatools-fixes-auth-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.luatools-fixes-quota {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(var(--color-cyan-rgb), 0.12);
-  color: var(--color-cyan);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.luatools-fixes-inline-btn {
-  padding: 4px 10px;
-  font-size: 12px;
-  min-height: 0;
-}
-
-.luatools-fixes-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 0;
-}
-
-.luatools-fixes-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.luatools-fix-tag-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--color-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    border-color 0.15s ease,
-    color 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.luatools-fix-tag-pill:hover {
-  border-color: var(--color-cyan);
-  color: var(--text-strong);
-}
-
-.luatools-fix-tag-pill.active {
-  border-color: var(--color-cyan);
-  background: rgba(var(--color-cyan-rgb), 0.16);
-  color: #ffffff;
-}
-
-.luatools-fixes-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 380px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.luatools-fix-card {
+.luatools-fix-entry {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  background: rgba(255, 255, 255, 0.025);
-}
-
-.luatools-fix-card-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.luatools-fix-title {
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 600;
 }
 
 .luatools-fix-date {
   color: var(--color-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.luatools-fix-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.luatools-fix-tag {
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border-color);
-  font-size: 11px;
-  color: var(--color-muted);
-}
-
-.luatools-fix-desc {
-  margin: 0;
-  color: var(--color-muted);
   font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-}
-
-.luatools-fix-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 2px;
+  font-weight: 400;
 }
 
 /* Dashed drop zone: click to browse, or drag & drop a file onto it. */
