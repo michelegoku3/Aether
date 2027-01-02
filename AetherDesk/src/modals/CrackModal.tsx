@@ -78,7 +78,7 @@ export const CrackModal = ({ game, onApplied, onClose }: CrackModalProps) => {
       <div className="modal-container crack-modal-container" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span className="modal-title">
-            Apply Crack for: <strong style={{ color: '#ffffff' }}>{game.name}</strong> ({game.appId})
+            Apply Crack: <strong style={{ color: '#ffffff' }}>{game.name}</strong> ({game.appId})
           </span>
           <button
             onClick={() => {

@@ -215,7 +215,7 @@ describe('BackupView', () => {
     });
 
     // Closing the completed Ludusavi modal returns to the gate card without auto-opening rclone.
-    expect(await screen.findByText('Ludusavi installed')).toBeTruthy();
+    expect(await screen.findByText('Ludusavi Installed')).toBeTruthy();
     fireEvent.click(screen.getByText('Close'));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(await screen.findByText('Ready (v0.31.0)')).toBeTruthy();
@@ -231,7 +231,7 @@ describe('BackupView', () => {
     });
 
     // Closing the completed rclone modal unlocks Backup on the Setup tab (provider unconfigured).
-    expect(await screen.findByText('rclone installed')).toBeTruthy();
+    expect(await screen.findByText('rclone Installed')).toBeTruthy();
     fireEvent.click(screen.getByText('Close'));
     expect(await screen.findByRole('tab', { name: 'Setup', selected: true })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Games', selected: false })).toBeTruthy();

@@ -115,8 +115,6 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
   const visibleFileNames = fileNames.slice(0, MAX_VISIBLE_FILES);
   const hiddenFileCount = fileNames.length - visibleFileNames.length;
 
-  const modalTitle = game ? `Local Install for: ${game.name} (${game.appId})` : 'Local Import (Bulk Lua & Manifests)';
-
   return (
     <div className="modal-overlay" onClick={isInstalling ? undefined : onClose}>
       <div className="modal-container crack-modal-container" onClick={(e) => e.stopPropagation()}>
@@ -124,10 +122,10 @@ export const LocalDownloadModal = ({ game, onClose, onInstalled }: LocalDownload
           <span className="modal-title">
             {game ? (
               <>
-                Local Install for: <strong style={{ color: '#ffffff' }}>{game.name}</strong> ({game.appId})
+                Local Install: <strong style={{ color: '#ffffff' }}>{game.name}</strong> ({game.appId})
               </>
             ) : (
-              <strong style={{ color: '#ffffff' }}>{modalTitle}</strong>
+              'Local Import'
             )}
           </span>
           <button

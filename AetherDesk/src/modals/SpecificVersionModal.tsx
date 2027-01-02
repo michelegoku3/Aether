@@ -80,7 +80,7 @@ const NonHostDepotConfirmModal = ({
   onCancel: () => void;
 }) => (
   <ModalShell
-    title={`Non-applicable depot (${row.hostSkip?.label ?? 'Other host'})`}
+    title={`Non-Applicable Depot (${row.hostSkip?.label ?? 'Other Host'})`}
     onClose={onCancel}
     containerClassName="uninstall-modal"
     bodyClassName="uninstall-modal-body"
