@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <vector>
 
 namespace ac::achieve {
 
@@ -36,6 +37,9 @@ namespace ac::achieve {
 struct StatsSchema {
     // internal_key = bucket * 256 + bit  ->  stat id holding the current value
     std::unordered_map<std::uint32_t, std::uint32_t> progressStat;
+    // All valid achievement internal_keys (bucket * 256 + bit, bit < 32) in
+    // schema order, used as a disk fallback when the CM catalog is unavailable.
+    std::vector<std::uint32_t> achievementKeys;
 };
 
 // Parses a KV1 stats schema. Rows collected before a malformed entry stay

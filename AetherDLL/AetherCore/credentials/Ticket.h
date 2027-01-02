@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/SteamTypes.h"
+#include "credentials/TicketForgePolicy.h"
 
 // ---------------------------------------------------------------------------
 // Ticket inspection and forge — binary-level operations on AppOwnershipTicket
@@ -30,9 +31,12 @@ enum class AppTicketStatus {
     InvalidLayout,
     SteamIdMismatch,
     AppIdMismatch,
+    Expired,
     OkStandard,
     OkForged,
 };
+
+const char* AppTicketStatusName(AppTicketStatus status);
 
 struct AppTicketInspection {
     AppTicketStatus status = AppTicketStatus::Empty;
@@ -41,6 +45,8 @@ struct AppTicketInspection {
     steam::AppId forgedAppId = 0;
     std::uint32_t signatureOffset = 0;
     std::uint32_t forgedAppIdOffset = 0;
+    std::uint32_t issueTime = 0;
+    std::uint32_t expireTime = 0;
 };
 
 struct OwnershipTicket {
@@ -52,9 +58,10 @@ struct OwnershipTicket {
     std::uint32_t signatureSize = kAppTicketSignatureSize;
 };
 
-// Validates a raw ticket blob against the expected appId and SteamID.
+// Validates a raw ticket blob against the expected appId, SteamID, and
+// optional Unix wall-clock epoch (0 skips expiry checks).
 AppTicketInspection InspectAppOwnershipTicket(const std::vector<std::uint8_t>& data, steam::AppId appId,
-                                              std::uint64_t expectedSteamId);
+                                              std::uint64_t expectedSteamId, std::uint64_t nowEpoch = 0);
 
 // Best-effort ownership ticket for appId: reads from CredentialStore, forges
 // from a valid source (AppID 7 or any other owned app) when no direct ticket

@@ -41,4 +41,54 @@ describe('useDllRuntime', () => {
 
     expect(result.current.status.installedVersion).toBe('N/A');
   });
+
+  it('ignores out-of-order checkStatus responses', async () => {
+    let resolveFirstVersion!: (value: unknown) => void;
+    let call = 0;
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'is_dll_installed') {
+        call += 1;
+        return Promise.resolve(call !== 1);
+      }
+      if (cmd === 'is_steam_blocked') return Promise.resolve(call !== 1);
+      if (cmd === 'get_installed_dll_version') {
+        if (call === 1) {
+          return new Promise((resolve) => {
+            resolveFirstVersion = resolve;
+          });
+        }
+        return Promise.resolve('2.0.0');
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const { result } = renderHook(() => useDllRuntime());
+
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.checkStatus(settings);
+      second = result.current.checkStatus(settings);
+    });
+
+    await act(async () => {
+      await second;
+    });
+    expect(result.current.status).toEqual({
+      isInstalled: true,
+      installedVersion: '2.0.0',
+      isSteamBlocked: true,
+    });
+
+    await act(async () => {
+      resolveFirstVersion('1.0.0');
+      await first;
+    });
+    expect(result.current.status).toEqual({
+      isInstalled: true,
+      installedVersion: '2.0.0',
+      isSteamBlocked: true,
+    });
+  });
 });

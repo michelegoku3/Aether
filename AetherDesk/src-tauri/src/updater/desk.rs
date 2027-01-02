@@ -39,7 +39,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,35 +52,21 @@ const STAGED_UPDATER_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// Distinguishes staging directories created within the same process.
 static STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// True while a download/apply is in flight. The button is disabled in the UI,
-/// but a double click before the first render still reaches the command twice,
-/// and two writers on the same temp ZIP corrupt it. It also covers the Restore
-/// command, which writes the same workdir.
-static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Holds the single global operation slot for an AetherDesk update or restore
+/// and releases it on drop, so every return path — including a cancelled
+/// command or a panic — frees it.
+pub(crate) struct UpdateSlot(#[allow(dead_code)] crate::core::op_gate::GlobalOpGuard<'static>);
 
-/// Holds the single update slot for as long as it lives and releases it on
-/// drop, so every return path — including a cancelled command or a panic —
-/// frees it. A `store(false)` per branch leaks the slot on the branch somebody
-/// forgets, and then updates are refused until the app restarts.
-pub(crate) struct UpdateSlot(());
-
-impl Drop for UpdateSlot {
-    fn drop(&mut self) {
-        UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
-    }
+/// Claims the global operation gate for an AetherDesk update or restore.
+pub(crate) fn claim_update_slot_for(caller: &'static str) -> Result<UpdateSlot, String> {
+    crate::core::op_gate::try_acquire(crate::core::op_gate::GlobalOp::DeskUpdate, caller)
+        .map(UpdateSlot)
 }
 
-/// Returns `true` while an AetherDesk portable update or restore is in flight.
-pub(crate) fn is_update_in_flight() -> bool {
-    UPDATE_IN_FLIGHT.load(Ordering::SeqCst)
-}
-
-/// Claims the single update slot; `None` when another update is running.
+/// Claims the update slot, returning `None` when any global operation is active.
+#[cfg(test)]
 pub(crate) fn claim_update_slot() -> Option<UpdateSlot> {
-    UPDATE_IN_FLIGHT
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .ok()
-        .map(|_| UpdateSlot(()))
+    claim_update_slot_for("claim_update_slot").ok()
 }
 
 /// Name of the executable copy inside a per-run directory.
@@ -961,4 +947,22 @@ fn merge_tree(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_update_slot_blocked_while_steam_sync_is_active() {
+        let _serial = crate::core::op_gate::TEST_GLOBAL_OP_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _steam_guard = crate::steam::downgrade::DowngradeGuard::try_acquire()
+            .expect("steam sync guard should acquire when idle");
+        assert!(
+            claim_update_slot().is_none(),
+            "Desk update slot must not be claimable while Steam sync is active"
+        );
+    }
 }

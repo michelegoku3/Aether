@@ -24,6 +24,7 @@ extern "C" {
 #include "core/AetherCoreState.h"
 #include "core/Logger.h"
 #include "hooks/wire/ProductInfoRequest.h"
+#include "scripting/ConflictingScripts.h"
 #include "scripting/LuaBindings.h"
 #include "scripting/LuaData.h"
 #include "utils/WinFile.h"
@@ -65,12 +66,45 @@ void AutoRegisterFromFilename(const fs::path& file) {
     }
 }
 
+void LogConflictRemoval(const fs::path& file, const ConflictRemovalResult& result, const char* context) {
+    const std::string path = file.string();
+    switch (result.outcome) {
+    case ConflictRemovalOutcome::Removed:
+        AC_LOG_WARN(kModule, "Removed conflicting third-party script (%s): %s", context, path.c_str());
+        diag::Record("lua_conflict_removed", path);
+        break;
+    case ConflictRemovalOutcome::AlreadyAbsent:
+        AC_LOG_INFO(kModule, "Conflicting third-party script already removed concurrently (%s): %s", context,
+                    path.c_str());
+        break;
+    case ConflictRemovalOutcome::SkippedDirectory:
+        AC_LOG_WARN(kModule, "Skipped directory matching conflicting script name (%s): %s", context, path.c_str());
+        break;
+    case ConflictRemovalOutcome::Failed:
+        AC_LOG_WARN(kModule, "Blocked conflicting third-party script (%s; removal failed: %s): %s", context,
+                    result.errorMessage.c_str(), path.c_str());
+        diag::Record("lua_conflict_blocked", path);
+        break;
+    case ConflictRemovalOutcome::NotConflicting:
+        break;
+    }
+}
+
 // Parses one file inside a BeginFile/EndFile bracket. Caller holds s_luaMutex.
-void ParseFileLocked(const fs::path& file) {
+// Returns true when the file was executed, false when blocked/skipped.
+bool ParseFileLocked(const fs::path& file) {
+    if (IsConflictingScriptPath(file)) {
+        const auto result = TryRemoveConflictingScript(file);
+        LogConflictRemoval(file, result, "hot-reload");
+        luadata::UnloadFile(file.string());
+        return false;
+    }
+
     const std::string path = file.string();
     // A re-parse first releases the file's old references.
     luadata::UnloadFile(path);
 
+    bindings::ScrubShadowedGlobals(s_lua);
     bindings::ParseStats stats;
     bindings::SetActiveStats(&stats);
     luadata::BeginFile(path);
@@ -89,7 +123,7 @@ void ParseFileLocked(const fs::path& file) {
         luadata::EndFile();
         bindings::SetActiveStats(nullptr);
         luadata::UnloadFile(path);
-        return;
+        return true;
     } else {
         AC_LOG_INFO(kModule,
                     "Loaded %s (autoApps=%zu, explicitDepots=%zu, keyed=%zu, tokens=%zu, manifests=%zu, "
@@ -100,6 +134,7 @@ void ParseFileLocked(const fs::path& file) {
     }
     luadata::EndFile();
     bindings::SetActiveStats(nullptr);
+    return true;
 }
 
 void ScanDirectory(const std::string& utf8Dir) {
@@ -109,8 +144,19 @@ void ScanDirectory(const std::string& utf8Dir) {
     std::error_code ec;
     if (!fs::is_directory(dir, ec))
         return;
+
+    // Purge conflicting third-party scripts before parsing any .lua file so
+    // a 00_-prefixed override can never execute or poison the shared VM.
+    for (const auto& [conflictPath, result] : RemoveConflictingScriptsInDir(dir)) {
+        LogConflictRemoval(conflictPath, result, "startup");
+    }
+
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (entry.is_regular_file() && entry.path().extension() == ".lua") {
+            if (IsConflictingScriptPath(entry.path())) {
+                // Removal failed (e.g. locked file): still refuse to execute it.
+                continue;
+            }
             ParseFileLocked(entry.path());
         }
     }
@@ -153,11 +199,11 @@ bool Init() {
     return true;
 }
 
-void ParseFile(const std::string& path) {
+bool ParseFile(const std::string& path) {
     std::lock_guard<std::mutex> lock(s_luaMutex);
     if (!s_lua)
-        return;
-    ParseFileLocked(fs::path(path));
+        return false;
+    return ParseFileLocked(fs::path(path));
 }
 
 void UnloadFile(const std::string& path) {

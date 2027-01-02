@@ -98,6 +98,13 @@ void AchievementState() {
     CHECK(partial.unlocked.size() == 24);
     CHECK(partial.unlocked[256u] == 0u);
 
+    // Zero-filled file (NTFS crash artifact) returns false cleanly without
+    // overflowing the stack or emitting bogus achievements.
+    const std::vector<std::uint8_t> zeroFilled(32768, 0x00);
+    ac::achieve::UserState corrupt;
+    CHECK(!ac::achieve::ParseUserState(zeroFilled.data(), zeroFilled.size(), corrupt));
+    CHECK(corrupt.unlocked.empty());
+
     // A high bucket number and a bucket without dates.
     Bin high;
     high.Dict("cache").Dict("358").Int("data", 1).End(2).End();

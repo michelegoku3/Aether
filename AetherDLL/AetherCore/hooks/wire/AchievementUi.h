@@ -89,10 +89,20 @@ struct CachedStatsSchema {
 // attributed (responses carry only jobid_target).
 struct Pending {
     bool userCall = false; // false: GetGameAchievements
-    bool prefetch = false; // composed by Aether at startup, not by the client
+    bool prefetch = false; // composed by Aether at startup or on demand, not by the client
+    bool hashOnly = false; // client sent hash_only=1 (reply carries no entries)
     std::uint32_t appId = 0;
     std::uint64_t steamId = 0; // as sent; 0 when the request named no account
     std::string language;      // the language the schema was requested in
+};
+
+// Complete 147 frame queued for delivery by TryDeliver / TryDeliverImmediate.
+struct OutboxFrame {
+    std::vector<std::uint8_t> packet;
+    // Safe to deliver right after DispatchRecv before o_RecvPkt runs (e.g.
+    // flushed by an Aether-initiated schema fetch or disk fallback, where the
+    // current packet is not a client schema the UI must process first).
+    bool immediate = false;
 };
 
 // A user reply that could not be answered yet: the header already carries
@@ -119,7 +129,9 @@ struct State {
     std::deque<std::uint32_t> statsSchemaOrder;
     std::unordered_set<std::uint64_t> refreshing;
     std::vector<HeldReply> held;
-    std::deque<std::vector<std::uint8_t>> outbox; // complete 147 frames ready to deliver
+    std::deque<OutboxFrame> outbox; // complete 147 frames ready to deliver
+    SchemaFetchGate schemaFetch;    // deduplicates on-demand GetGameAchievements calls
+    std::uint64_t dataVersion = 0;  // bumped on schema/state stores to close FlushHeld races
     ac::hooks::wire::prefetch::PrefetchQueue prefetchQueue;
     std::unordered_set<std::uint32_t> prefetchEmpty; // apps whose CM reply was empty in this session
     bool prefetchWorkerActive = false;
@@ -152,6 +164,11 @@ std::int32_t OnRecvUser(std::uint64_t jobId, const std::uint8_t* header, std::ui
 // Called by the RecvPkt hook before it dispatches the current packet, so a frame
 // queued during a dispatch goes out on the next one.
 void TryDeliver(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*));
+
+// Delivers one immediate-flagged queued reply right after DispatchRecv and
+// before o_RecvPkt, so replies unblocked by an on-demand schema fetch do not
+// wait for an idle connection's next unrelated packet.
+void TryDeliverImmediate(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*));
 
 // True when the settings snapshot enables the page rewrite.
 bool Enabled();

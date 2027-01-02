@@ -4,64 +4,89 @@ use crate::steam::resolve::resolve_steam_path;
 use crate::updater::dll::DllInstaller;
 use crate::updater::dll_version::read_installed_dll_version;
 use crate::updater::github::{self, GithubReleaseManager, TestChannel};
+use tauri::Emitter;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::core::op_gate::{self, GlobalOp, GlobalOpGuard};
 
-static DLL_OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Event name of the AetherDLL install/update progress stream; mirrors
+/// `DLL_UPDATE_PROGRESS_EVENT` in `src/constants/updates.ts`.
+pub const DLL_UPDATE_PROGRESS_EVENT: &str = "dll-update://progress";
 
-/// Returns `true` while an AetherDLL install or uninstall operation is active.
-pub(crate) fn is_dll_op_in_flight() -> bool {
-    DLL_OP_IN_FLIGHT.load(Ordering::Acquire)
+/// Minimum byte delta between consecutive download progress events.
+pub(crate) const DLL_PROGRESS_STEP_BYTES: u64 = 128 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DllUpdatePhase {
+    LookingUp,
+    Downloading,
+    Verifying,
+    Installing,
 }
 
-struct DllOpGuard;
-
-impl DllOpGuard {
-    fn try_acquire(op_name: &str) -> Result<Self, String> {
-        if DLL_OP_IN_FLIGHT
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            crate::desk_log_warn!(
-                "updater",
-                "Refusing {}: another AetherDLL operation is already in progress",
-                op_name
-            );
-            return Err("An AetherDLL operation is already in progress.".to_string());
+impl DllUpdatePhase {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::LookingUp => "looking-up",
+            Self::Downloading => "downloading",
+            Self::Verifying => "verifying",
+            Self::Installing => "installing",
         }
-        Ok(Self)
     }
 }
 
-impl Drop for DllOpGuard {
-    fn drop(&mut self) {
-        DLL_OP_IN_FLIGHT.store(false, Ordering::Release);
+pub(crate) fn should_report_dll_progress(
+    phase: DllUpdatePhase,
+    received: u64,
+    total: Option<u64>,
+    last_reported: u64,
+) -> bool {
+    let is_download_tick = phase == DllUpdatePhase::Downloading && received > 0;
+    let reached_total = total.is_some_and(|total| received >= total);
+    !is_download_tick
+        || reached_total
+        || received.saturating_sub(last_reported) >= DLL_PROGRESS_STEP_BYTES
+}
+
+/// Payload of `dll-update://progress`; camelCase per `docs/shared_contracts.md` §7.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DllUpdateProgressPayload {
+    phase: &'static str,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+}
+
+struct DllProgressEmitter {
+    app: tauri::AppHandle,
+    last_reported_bytes: u64,
+}
+
+impl DllProgressEmitter {
+    fn new(app: tauri::AppHandle) -> Self {
+        Self {
+            app,
+            last_reported_bytes: 0,
+        }
+    }
+
+    fn emit(&mut self, phase: DllUpdatePhase, received: u64, total: Option<u64>) {
+        if !should_report_dll_progress(phase, received, total, self.last_reported_bytes) {
+            return;
+        }
+        self.last_reported_bytes = received;
+        let _ = self.app.emit(
+            DLL_UPDATE_PROGRESS_EVENT,
+            DllUpdateProgressPayload {
+                phase: phase.wire_name(),
+                downloaded_bytes: received,
+                total_bytes: total,
+            },
+        );
     }
 }
 
-fn ensure_no_conflicting_update(op_name: &str) -> Result<(), String> {
-    if crate::steam::downgrade::is_in_progress() {
-        crate::desk_log_warn!(
-            "updater",
-            "Refusing {} while a Steam client update/downgrade is in progress",
-            op_name
-        );
-        return Err(
-            "A Steam client update/downgrade is in progress. Wait for it to finish first."
-                .to_string(),
-        );
-    }
-    if crate::updater::desk::is_update_in_flight() {
-        crate::desk_log_warn!(
-            "updater",
-            "Refusing {} while an AetherDesk update is in progress",
-            op_name
-        );
-        return Err(
-            "An AetherDesk update is in progress. Wait for it to finish first.".to_string(),
-        );
-    }
-    Ok(())
+fn acquire_dll_op(op_name: &'static str) -> Result<GlobalOpGuard<'static>, String> {
+    op_gate::try_acquire(GlobalOp::DllOp, op_name)
 }
 
 #[tauri::command]
@@ -229,8 +254,7 @@ pub async fn install_aether_dll(
     origin: Option<String>,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
-    ensure_no_conflicting_update("install_aether_dll")?;
-    let _dll_guard = DllOpGuard::try_acquire("install_aether_dll")?;
+    let _dll_guard = acquire_dll_op("install_aether_dll")?;
     let origin = origin.unwrap_or_else(|| "dll-install".to_string());
     // Strict validation first: fail fast before any download or Steam-side write.
     // The path comes from settings and is already validated in here.
@@ -255,6 +279,9 @@ pub async fn install_aether_dll(
         "Starting installation of AetherDLL into steam_path='{}'",
         steam_path
     );
+
+    let mut progress = DllProgressEmitter::new(app.clone());
+    progress.emit(DllUpdatePhase::LookingUp, 0, None);
 
     let installed_version =
         crate::updater::dll_version::read_installed_dll_version(std::path::Path::new(&steam_path));
@@ -327,7 +354,7 @@ pub async fn install_aether_dll(
         download_url
     );
 
-    let response = reqwest::Client::new()
+    let mut response = reqwest::Client::new()
         .get(&download_url)
         .header("User-Agent", "AetherDesk-Downloader")
         .send()
@@ -352,18 +379,49 @@ pub async fn install_aether_dll(
         ));
     }
 
-    let bytes = response.bytes().await.map_err(|e| {
-        crate::desk_log_error!("updater", "AetherDLL download body error: {}", e);
-        "Could not read the downloaded update. Please try again.".to_string()
-    })?;
-    crate::desk_log_info!("updater", "AetherDLL zip size={} bytes", bytes.len());
+    let total_bytes = response.content_length();
+    progress.emit(DllUpdatePhase::Downloading, 0, total_bytes);
 
     let temp_zip_path = std::env::temp_dir().join("aether_dll_latest.zip");
-    std::fs::write(&temp_zip_path, &bytes).map_err(|e| {
-        crate::desk_log_error!("updater", "AetherDLL temp zip write error: {}", e);
-        "Could not save the temporary download file.".to_string()
-    })?;
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(&temp_zip_path).await.map_err(|e| {
+            crate::desk_log_error!("updater", "AetherDLL temp zip create error: {}", e);
+            "Could not save the temporary download file.".to_string()
+        })?;
+        let mut received: u64 = 0;
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(chunk) => chunk,
+                Err(e) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&temp_zip_path).await;
+                    crate::desk_log_error!("updater", "AetherDLL download body error: {}", e);
+                    return Err(
+                        "Could not read the downloaded update. Please try again.".to_string()
+                    );
+                }
+            };
+            let Some(chunk) = chunk else { break };
+            if let Err(e) = file.write_all(&chunk).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&temp_zip_path).await;
+                crate::desk_log_error!("updater", "AetherDLL temp zip write error: {}", e);
+                return Err("Could not save the temporary download file.".to_string());
+            }
+            received = received.saturating_add(chunk.len() as u64);
+            progress.emit(DllUpdatePhase::Downloading, received, total_bytes);
+        }
+        if let Err(e) = file.sync_all().await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp_zip_path).await;
+            crate::desk_log_error!("updater", "AetherDLL temp zip flush error: {}", e);
+            return Err("Could not save the temporary download file.".to_string());
+        }
+        crate::desk_log_info!("updater", "AetherDLL zip size={} bytes", received);
+    }
 
+    progress.emit(DllUpdatePhase::Verifying, 0, None);
     if let Err(error) = crate::updater::github::verify_file_sha256(
         &temp_zip_path,
         asset.digest.as_deref(),
@@ -382,6 +440,7 @@ pub async fn install_aether_dll(
         let _ = std::fs::remove_file(&temp_zip_path);
         return Err(error);
     }
+    progress.emit(DllUpdatePhase::Installing, 0, None);
     let install_result = installer.install_from_zip_for_tag(&temp_zip_path, Some(&tag_name));
     let _ = std::fs::remove_file(temp_zip_path);
 
@@ -413,8 +472,7 @@ pub async fn uninstall_aether_dll(
     app: tauri::AppHandle,
     allow_steam_kill: bool,
 ) -> Result<String, String> {
-    ensure_no_conflicting_update("uninstall_aether_dll")?;
-    let _dll_guard = DllOpGuard::try_acquire("uninstall_aether_dll")?;
+    let _dll_guard = acquire_dll_op("uninstall_aether_dll")?;
     let steam_path = command_steam_path(&app)?;
 
     // Killing Steam and replacing files in its folder is blocking work: keep
@@ -621,5 +679,60 @@ mod tests {
         assert!(dll_update_available(true, "1.0.0", "dll-1.1.0"));
         assert!(!dll_update_available(true, "1.1.0", "dll-1.1.0"));
         assert!(!dll_update_available(true, "1.2.0", "dll-1.1.0"));
+    }
+
+    #[test]
+    fn dll_progress_throttles_mid_download_and_always_reports_phase_boundaries() {
+        assert_eq!(DllUpdatePhase::LookingUp.wire_name(), "looking-up");
+        assert_eq!(DllUpdatePhase::Downloading.wire_name(), "downloading");
+        assert_eq!(DllUpdatePhase::Verifying.wire_name(), "verifying");
+        assert_eq!(DllUpdatePhase::Installing.wire_name(), "installing");
+
+        // Non-download phases and the initial 0-byte download tick always report.
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::LookingUp,
+            0,
+            None,
+            0
+        ));
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::Downloading,
+            0,
+            Some(500_000),
+            0
+        ));
+        // Mid-download below step threshold is suppressed.
+        assert!(!should_report_dll_progress(
+            DllUpdatePhase::Downloading,
+            32_000,
+            Some(500_000),
+            0
+        ));
+        // Crossing the step threshold reports.
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::Downloading,
+            DLL_PROGRESS_STEP_BYTES,
+            Some(500_000),
+            0
+        ));
+        // Final byte always reports even if below the step delta.
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::Downloading,
+            500_000,
+            Some(500_000),
+            480_000
+        ));
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::Verifying,
+            0,
+            None,
+            500_000
+        ));
+        assert!(should_report_dll_progress(
+            DllUpdatePhase::Installing,
+            0,
+            None,
+            500_000
+        ));
     }
 }

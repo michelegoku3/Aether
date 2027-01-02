@@ -39,6 +39,7 @@
 #include "hooks/wire/ProductInfoRequest.h"
 #include "hooks/wire/UninstallCleanup.h"
 #include "network/ManifestFetch.h"
+#include "scripting/ConflictingScripts.h"
 #include "scripting/LuaData.h"
 #include "scripting/RetiredDepotKeys.h"
 #include "scripting/ScriptEngine.h"
@@ -424,7 +425,6 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
             continue;
         }
 
-        luaChanged = true;
         // Snapshots are copies taken under the Lua shared lock: no reference may
         // survive into the parse, which unloads and re-records this file's
         // contributions under the unique lock.
@@ -434,11 +434,24 @@ void ApplyChanges(const std::unordered_map<std::string, DWORD>& acc, const std::
         const PinSnapshot beforePins = luadata::PinsByLibraryAppForFile(path);
         const bool removed = action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME;
         if (removed) {
+            if (script::IsConflictingScriptPath(fs::path(path)) && beforePins.empty()) {
+                // Deleting a conflicting script in ParseFile produces a follow-up
+                // FILE_ACTION_REMOVED event; skip license reload because nothing
+                // was ever loaded from this file.
+                AC_LOG_DEBUG(kModule, "Ignoring removal event for unloaded conflicting script: %s", path.c_str());
+                continue;
+            }
+            luaChanged = true;
             for (const auto& entry : beforePins)
                 removalRoots.push_back(entry.first);
             script::UnloadFile(path);
         } else {
-            script::ParseFile(path);
+            if (!script::ParseFile(path) && beforePins.empty()) {
+                // Conflicting script was blocked/removed before execution; avoid
+                // triggering a spurious license reload.
+                continue;
+            }
+            luaChanged = true;
         }
         if (recheckPins)
             AppendPinChanges(beforePins, luadata::PinsByLibraryAppForFile(path), pinChanges);

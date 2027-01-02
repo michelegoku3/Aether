@@ -130,7 +130,9 @@ class MrcCache {
                     entry.mrc = 0;
                     entry.negativeDeadline = now + kNegativeTtl;
                     bool circuitJustOpened = false;
-                    RecordRejection(now, circuitJustOpened);
+                    if (fallbackAvailable) {
+                        RecordRejection(now, circuitJustOpened);
+                    }
                     return SendResult{
                         SendDecision::EscalateFallback, EscalationReason::RejectedMrc, rejected, circuitJustOpened,
                         consecutiveRejections_,         CircuitRemaining(now)};
@@ -166,7 +168,8 @@ class MrcCache {
         return EvaluateSend(gid, now, fallbackAvailable).decision;
     }
 
-    CompleteOutcome CompleteSuccess(std::uint64_t gid, std::uint64_t mrc, TimePoint now) {
+    CompleteOutcome CompleteSuccess(std::uint64_t gid, std::uint64_t mrc, TimePoint now,
+                                    bool fallbackAvailable = true) {
         if (gid == 0)
             return CompleteOutcome::Invalid;
         if (mrc == 0) {
@@ -178,8 +181,10 @@ class MrcCache {
             it->second.state = State::Failed;
             it->second.mrc = 0;
             it->second.negativeDeadline = now + kNegativeTtl;
-            bool dummy = false;
-            RecordRejection(now, dummy);
+            if (fallbackAvailable) {
+                bool dummy = false;
+                RecordRejection(now, dummy);
+            }
             return CompleteOutcome::RejectedDuplicate;
         }
         Entry next{};

@@ -15,7 +15,7 @@ void NotifyLicenseChanged() {}
 } // namespace ac::hooks::LicenseManager
 
 namespace ac::script {
-void ParseFile(const std::string&) {}
+bool ParseFile(const std::string&) { return true; }
 } // namespace ac::script
 
 namespace ac::luadata {

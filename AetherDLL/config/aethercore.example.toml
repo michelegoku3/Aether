@@ -29,12 +29,6 @@ http_allowlist = []
 # substituted at runtime. Leave empty to use the built-in mirror chain.
 pattern_mirror = ""
 
-[manifest_fetch]
-# DEPRECATED — ignored by the DLL (logged once at load). The legacy
-# request-code wire-bridge was removed; manifests come from the local
-# index and authenticated Hubcap generation only.
-urls = []
-
 [presence]
 # Unified friends/UI presence (with AND without -aetheronline).
 # Does NOT change GetAppIDForCurrentPipe / multiplayer session identity.

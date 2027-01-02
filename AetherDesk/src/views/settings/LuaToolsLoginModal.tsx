@@ -33,9 +33,7 @@ export function LuaToolsLoginModal({
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-container" onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">
-            Login to <strong>LuaTools</strong>
-          </span>
+          <span className="modal-title">Login to LuaTools</span>
           <button type="button" className="modal-close-btn" disabled={busy} onClick={onClose}>
             &times;
           </button>

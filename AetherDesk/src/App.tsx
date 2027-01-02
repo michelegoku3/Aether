@@ -8,6 +8,8 @@ import type {
   MainContentUpdates,
 } from './layout/MainContent';
 import { LibraryGamesProvider } from './hooks/useLibraryGames';
+import { CloudSavesProvider } from './hooks/useCloudSaves';
+import { toast } from './ui/toastStore';
 import { HubcapKeyExpiredModal } from './modals/HubcapKeyExpiredModal';
 import { InstallLocationWarningModal } from './modals/InstallLocationWarningModal';
 import { SteamPathWarningModal } from './modals/SteamPathWarningModal';
@@ -60,6 +62,7 @@ export default function App() {
     refreshHubcapUsage: hubcap.refresh,
     checkDeskUpdates: updates.checkDeskUpdates,
     checkDllUpdates: updates.checkDllUpdates,
+    checkExternalToolUpdates: updates.checkExternalToolUpdates,
     checkSteamClientUpdate: updates.checkSteamClientUpdate,
     warnIfSteamPathMissing: navigation.warnIfSteamPathMissing,
     checkInstallLocation: installLocation.checkInstallLocation,
@@ -171,69 +174,77 @@ export default function App() {
     [dll.status, dll.checkStatus]
   );
 
+  const handleCloudStatus = useCallback((message: string, type: 'success' | 'error' | 'info') => {
+    toast.show(message, type, { replaceKey: 'backup-status' });
+  }, []);
+
   return (
     <LibraryGamesProvider>
-      <div className="app-container">
-        <Sidebar
-          activeTab={navigation.activeTab}
-          onTabChange={handleTabChange}
-          onSteamAction={handleSteamAction}
-          steamRunning={steam.running}
-          steamBusy={steam.busy}
-          locked={uiLocked}
-          dllUpdateAvailable={updates.dllUpdateAvailable || updates.deskUpdateAvailable}
-          updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
-          steamSafeUpdateAvailable={Boolean(updates.steamUpdateAdvisory?.updateAvailable)}
-          steamDowngradeAvailable={Boolean(updates.steamUpdateAdvisory?.downgradeAvailable)}
-        />
-
-        <MainContent
-          activeTab={navigation.activeTab}
-          updates={updatesGroup}
-          appearance={appearanceGroup}
-          settings={settingsGroup}
-          dll={dllGroup}
-        />
-
-        {installLocation.blocked && installLocation.status && (
-          <InstallLocationWarningModal
-            installRoot={installLocation.status.installRoot}
-            protectedFolder={installLocation.status.protectedFolder ?? 'a protected folder'}
-            onOpenFolder={() => void installLocation.openFolder()}
-            onCloseApp={() => void installLocation.closeApp()}
+      <CloudSavesProvider onStatus={handleCloudStatus}>
+        <div className="app-container">
+          <Sidebar
+            activeTab={navigation.activeTab}
+            onTabChange={handleTabChange}
+            onSteamAction={handleSteamAction}
+            steamRunning={steam.running}
+            steamBusy={steam.busy}
+            locked={uiLocked}
+            dllUpdateAvailable={
+              updates.dllUpdateAvailable || updates.deskUpdateAvailable || updates.externalToolUpdateAvailable
+            }
+            updateIsTest={updates.dllUpdateIsTest || updates.deskUpdateIsTest}
+            steamSafeUpdateAvailable={Boolean(updates.steamUpdateAdvisory?.updateAvailable)}
+            steamDowngradeAvailable={Boolean(updates.steamUpdateAdvisory?.downgradeAvailable)}
           />
-        )}
 
-        {!installLocation.blocked && navigation.showUnsavedModal && (
-          <UnsavedChangesModal
-            busy={navigation.unsavedBusy}
-            onSave={() => void navigation.saveUnsaved()}
-            onDiscard={navigation.discardUnsaved}
-            onCancel={navigation.cancelUnsaved}
+          <MainContent
+            activeTab={navigation.activeTab}
+            updates={updatesGroup}
+            appearance={appearanceGroup}
+            settings={settingsGroup}
+            dll={dllGroup}
           />
-        )}
 
-        {!installLocation.blocked && navigation.showSteamPathWarning && (
-          <SteamPathWarningModal onGoToSettings={navigation.goToSettings} />
-        )}
-
-        {!installLocation.blocked &&
-          !navigation.showSteamPathWarning &&
-          hubcap.usage.hasKey &&
-          hubcapKey.inactive &&
-          !hubcapKey.dismissed && (
-            <HubcapKeyExpiredModal
-              reason={hubcapKey.reason}
-              onGoToSettings={() => {
-                hubcapKey.dismiss();
-                navigation.goToSettings();
-              }}
-              onClose={hubcapKey.dismiss}
+          {installLocation.blocked && installLocation.status && (
+            <InstallLocationWarningModal
+              installRoot={installLocation.status.installRoot}
+              protectedFolder={installLocation.status.protectedFolder ?? 'a protected folder'}
+              onOpenFolder={() => void installLocation.openFolder()}
+              onCloseApp={() => void installLocation.closeApp()}
             />
           )}
 
-        <ToastViewport />
-      </div>
+          {!installLocation.blocked && navigation.showUnsavedModal && (
+            <UnsavedChangesModal
+              busy={navigation.unsavedBusy}
+              onSave={() => void navigation.saveUnsaved()}
+              onDiscard={navigation.discardUnsaved}
+              onCancel={navigation.cancelUnsaved}
+            />
+          )}
+
+          {!installLocation.blocked && navigation.showSteamPathWarning && (
+            <SteamPathWarningModal onGoToSettings={navigation.goToSettings} />
+          )}
+
+          {!installLocation.blocked &&
+            !navigation.showSteamPathWarning &&
+            hubcap.usage.hasKey &&
+            hubcapKey.inactive &&
+            !hubcapKey.dismissed && (
+              <HubcapKeyExpiredModal
+                reason={hubcapKey.reason}
+                onGoToSettings={() => {
+                  hubcapKey.dismiss();
+                  navigation.goToSettings();
+                }}
+                onClose={hubcapKey.dismiss}
+              />
+            )}
+
+          <ToastViewport />
+        </div>
+      </CloudSavesProvider>
     </LibraryGamesProvider>
   );
 }

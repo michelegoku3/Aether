@@ -130,7 +130,7 @@ export const WorkshopReportModal = ({ report, error, onClose }: WorkshopReportMo
 
   return (
     <ModalShell
-      title="Workshop report"
+      title="Workshop Report"
       onClose={onClose}
       containerClassName="workshop-report-modal"
       bodyClassName="workshop-report-body"

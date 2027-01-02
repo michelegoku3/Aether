@@ -18,6 +18,7 @@
 #include "diagnostics/HookTelemetry.h"
 #include "hooks/ipc/PipeWatch.h"
 #include "hooks/license/LicenseDispatchPolicy.h"
+#include "hooks/steamclient/CloudGatePolicy.h"
 #include "hooks/steamui/AppOverviewPolicy.h"
 #include "hooks/steamui/AppRecheckPolicy.h"
 #include "hooks/wire/AchievementUi.h"
@@ -107,6 +108,13 @@ struct AetherCoreState {
         // Package 0 makes Steam report owned afterwards; this flag keeps the
         // spoof from being reclassified as a genuine license.
         std::unordered_set<steam::AppId> spoofedAppIds;
+        // Library roots currently stripped from Package 0 to reveal whether a
+        // package0Masked answer hid a real Valve license.
+        std::unordered_set<steam::AppId> unmaskPendingAppIds;
+        // Library roots that were stripped from Package 0, rebuilt, and still
+        // answered unowned (re-classified as Spoof). Guards against repeating
+        // speculative unmasking in a ping-pong loop.
+        std::unordered_set<steam::AppId> unmaskProbedAppIds;
         // Real family lender per app, captured before package 0 makes the app
         // look owned. Kept in package 0 for play, attributed to this account
         // for the banner.
@@ -306,16 +314,16 @@ struct AetherCoreState {
     };
     IpcSpecState ipcSpec;
 
-    // ---- Cloud gate (LicenseHooks) ------------------------------------------
-    // Per-process log dedup sets for the cloud-sync gating hooks, plus the
-    // total-blocks counter shown in the blocked log lines. Written by hook
-    // threads at runtime; logMutex guards every access.
+    // ---- Cloud gate (LicenseHooks + SteamUICloudHooks) ----------------------
+    // Bounded per-(app, stage) transition tracker and atomic block counters
+    // shared by the steamclient and SteamUI cloud-gating hooks. logMutex guards
+    // tracker access only and is never held across original function calls.
     struct CloudGateState {
         mutable std::mutex logMutex;
-        std::unordered_set<steam::AppId> blockedLogged;
-        std::unordered_set<steam::AppId> familyLogged;
-        std::unordered_set<std::uint64_t> syncBlockedLogged;
-        std::uint64_t totalBlocks = 0; // guarded by logMutex
+        hooks::cloud::CloudGateLogTracker tracker;
+        std::atomic<std::uint64_t> totalBlocks{0};
+        std::atomic<std::uint64_t> syncStateBlocks{0};
+        std::atomic<std::uint64_t> uiBulkBlocks{0};
     };
     CloudGateState cloudGate;
 

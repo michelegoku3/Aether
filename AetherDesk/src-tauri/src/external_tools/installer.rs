@@ -8,13 +8,17 @@
 //! - Post-extraction validation distinguishes antivirus quarantine from network errors.
 
 use crate::external_tools::catalog::{
-    inspect_status_at, spec_for, ExternalToolId, ExternalToolSpec, ExternalToolState,
+    inspect_status_at, resolve_spec, ExternalToolId, ExternalToolSpec, ExternalToolState,
     ExternalToolStatus,
 };
-use crate::external_tools::manifest::{build_manifest_for_dir, write_manifest, TOOL_VERSION_FILE};
+use crate::external_tools::manifest::{
+    build_manifest_for_dir, read_manifest, sha256_file, write_manifest, TOOL_MANIFEST_FILE,
+    TOOL_VERSION_FILE,
+};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -80,11 +84,24 @@ pub async fn install_tool(
     tool_id: ExternalToolId,
 ) -> Result<ExternalToolStatus, String> {
     let _guard = tool_lock(tool_id).lock().await;
-    let spec = spec_for(tool_id);
+    let spec = resolve_spec(tool_id);
     let dest_dir = spec.install_dir();
 
     let current = inspect_status_at(spec, &dest_dir);
+    crate::desk_log_info!(
+        "external_tools",
+        "sm=ext_tool_install tool={} event=start state={:?} target={}",
+        tool_id.as_str(),
+        current.state,
+        spec.expected_version
+    );
     if current.state == ExternalToolState::Ready {
+        crate::desk_log_info!(
+            "external_tools",
+            "sm=ext_tool_install tool={} event=already_ready version={}",
+            tool_id.as_str(),
+            spec.expected_version
+        );
         return Ok(current);
     }
 
@@ -160,12 +177,221 @@ pub async fn install_tool(
 
     crate::desk_log_info!(
         "external_tools",
-        "Installed {} {} into {}",
-        spec.display_name,
+        "sm=ext_tool_install tool={} event=done version={} dir={}",
+        tool_id.as_str(),
         spec.expected_version,
         dest_dir.display()
     );
     Ok(status)
+}
+
+/// Removes an installed external tool using its per-tool lock and conservative
+/// manifest verification.
+pub async fn uninstall_tool(tool_id: ExternalToolId) -> Result<ExternalToolStatus, String> {
+    let _guard = tool_lock(tool_id).lock().await;
+    let spec = resolve_spec(tool_id);
+    let dest_dir = spec.install_dir();
+
+    tauri::async_runtime::spawn_blocking(move || uninstall_tool_at(spec, &dest_dir))
+        .await
+        .map_err(|e| format!("External tool uninstall task failed: {e}"))?
+}
+
+pub(crate) fn uninstall_tool_at(
+    spec: &ExternalToolSpec,
+    dest_dir: &Path,
+) -> Result<ExternalToolStatus, String> {
+    crate::desk_log_info!(
+        "external_tools",
+        "sm=ext_tool_uninstall tool={} event=start dir={}",
+        spec.id.as_str(),
+        dest_dir.display()
+    );
+
+    if let Some(parent_dir) = dest_dir.parent() {
+        cleanup_stale_staging(parent_dir, spec.id);
+        cleanup_old_backups(parent_dir, spec.id);
+    }
+
+    if !path_exists_no_follow(dest_dir)? {
+        crate::desk_log_info!(
+            "external_tools",
+            "sm=ext_tool_uninstall tool={} event=already_missing",
+            spec.id.as_str()
+        );
+        return Ok(inspect_status_at(spec, dest_dir));
+    }
+
+    check_no_links(dest_dir)?;
+
+    match read_manifest(dest_dir) {
+        Ok(Some(manifest)) => {
+            let mut removed_files = 0usize;
+            let mut preserved_files = 0usize;
+            let mut directories = BTreeSet::new();
+
+            for entry in &manifest.files {
+                let path = dest_dir.join(&entry.path);
+                for ancestor in path.ancestors().take_while(|p| *p != dest_dir) {
+                    check_no_links(ancestor)?;
+                }
+                if !path_exists_no_follow(&path)? {
+                    continue;
+                }
+                check_no_links(&path)?;
+                let actual = sha256_file(&path)?;
+                if actual.eq_ignore_ascii_case(&entry.sha256) {
+                    remove_file_for_tool(&path, spec.display_name, &entry.path)?;
+                    removed_files += 1;
+                    for parent in path.ancestors().skip(1).take_while(|p| *p != dest_dir) {
+                        directories.insert(parent.to_path_buf());
+                    }
+                } else {
+                    preserved_files += 1;
+                }
+            }
+
+            let manifest_path = dest_dir.join(TOOL_MANIFEST_FILE);
+            if path_exists_no_follow(&manifest_path)? {
+                check_no_links(&manifest_path)?;
+                remove_file_for_tool(&manifest_path, spec.display_name, TOOL_MANIFEST_FILE)?;
+            }
+
+            let mut sorted_dirs: Vec<PathBuf> = directories.into_iter().collect();
+            sorted_dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+            sorted_dirs.push(dest_dir.to_path_buf());
+            for dir in sorted_dirs {
+                check_no_links(&dir)?;
+                match fs::remove_dir(&dir) {
+                    Ok(()) => {}
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                        ) => {}
+                    Err(err) => {
+                        return Err(format_uninstall_io_error(
+                            spec.display_name,
+                            &dir.display().to_string(),
+                            &err,
+                        ));
+                    }
+                }
+            }
+
+            let status = inspect_status_at(spec, dest_dir);
+            crate::desk_log_info!(
+                "external_tools",
+                "sm=ext_tool_uninstall tool={} event=done mode=manifest removed={} preserved={} final_state={:?}",
+                spec.id.as_str(),
+                removed_files,
+                preserved_files,
+                status.state
+            );
+            Ok(status)
+        }
+        Ok(None) | Err(_) => {
+            validate_tree_no_links(dest_dir)?;
+            fs::remove_dir_all(dest_dir).map_err(|err| {
+                format_uninstall_io_error(spec.display_name, &dest_dir.display().to_string(), &err)
+            })?;
+            let status = inspect_status_at(spec, dest_dir);
+            crate::desk_log_info!(
+                "external_tools",
+                "sm=ext_tool_uninstall tool={} event=done mode=fallback_dir final_state={:?}",
+                spec.id.as_str(),
+                status.state
+            );
+            Ok(status)
+        }
+    }
+}
+
+fn path_exists_no_follow(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("Failed to inspect {}: {err}", path.display())),
+    }
+}
+
+fn check_no_links(path: &Path) -> Result<(), String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("Failed to inspect {}: {err}", path.display())),
+    };
+    if is_link_or_reparse(&meta) {
+        return Err(format!(
+            "Refusing to modify symbolic link or junction at {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_tree_no_links(root: &Path) -> Result<(), String> {
+    check_no_links(root)?;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries =
+            fs::read_dir(&dir).map_err(|err| format!("Failed to read {}: {err}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| format!("Failed to read {}: {err}", dir.display()))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|err| format!("Failed to inspect {}: {err}", path.display()))?;
+            if is_link_or_reparse(&meta) {
+                return Err(format!(
+                    "Refusing to modify symbolic link or junction at {}",
+                    path.display()
+                ));
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+fn remove_file_for_tool(path: &Path, display_name: &str, rel_label: &str) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format_uninstall_io_error(display_name, rel_label, &err)),
+    }
+}
+
+fn format_uninstall_io_error(display_name: &str, label: &str, err: &io::Error) -> String {
+    let is_in_use = err.kind() == io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(5 | 32 | 33));
+    if is_in_use {
+        crate::desk_log_warn!(
+            "external_tools",
+            "sm=ext_tool_uninstall tool={} event=file_in_use target={} err={}",
+            display_name,
+            label,
+            err
+        );
+        format!(
+            "Cannot uninstall {display_name}: '{label}' is currently in use. Close any running {display_name} process and try again."
+        )
+    } else {
+        format!("Failed to remove {display_name} file '{label}': {err}")
+    }
 }
 
 async fn download_and_hash(
@@ -282,7 +508,7 @@ async fn download_and_hash(
 }
 
 /// Extracts `archive_path` into `staging_dir`, validates contents, writes
-/// `VERSION` and `.aether-manifest.json`, and atomically swaps into `dest_dir`.
+/// `.aether-manifest.json`, and atomically swaps into `dest_dir`.
 pub(crate) fn extract_and_swap_from_zip(
     archive_path: &Path,
     staging_dir: &Path,
@@ -293,7 +519,7 @@ pub(crate) fn extract_and_swap_from_zip(
     extract_zip_safely(archive_path, &raw_dir)?;
 
     let payload_dir = unwrap_single_root_dir(&raw_dir);
-    ensure_version_marker(&payload_dir, spec)?;
+    verify_archive_version_marker(&payload_dir, spec)?;
 
     if !spec.is_valid_dir(&payload_dir) {
         return Err(antivirus_quarantine_message(spec.display_name));
@@ -390,11 +616,15 @@ fn unwrap_single_root_dir(dir: &Path) -> PathBuf {
     }
 }
 
-/// Ensures `VERSION` exists in `payload_dir` and matches `spec.expected_version`.
+/// Verifies an archive-shipped `VERSION` file against `spec.expected_version`,
+/// when the upstream tool includes one (e.g. UCOnline2).
 ///
-/// Tools that do not ship a `VERSION` file (Steamless) receive one here; tools
-/// that already ship one (UCOnline2) are verified against `expected_version`.
-fn ensure_version_marker(payload_dir: &Path, spec: &ExternalToolSpec) -> Result<(), String> {
+/// Does not synthesize a separate `VERSION` file: `.aether-manifest.json` is
+/// the single source of truth for installed tool metadata and file hashes.
+fn verify_archive_version_marker(
+    payload_dir: &Path,
+    spec: &ExternalToolSpec,
+) -> Result<(), String> {
     let version_path = payload_dir.join(TOOL_VERSION_FILE);
     if version_path.is_file() {
         let actual = fs::read_to_string(&version_path)
@@ -406,9 +636,6 @@ fn ensure_version_marker(payload_dir: &Path, spec: &ExternalToolSpec) -> Result<
                 spec.display_name, spec.expected_version, trimmed
             ));
         }
-    } else {
-        fs::write(&version_path, format!("{}\n", spec.expected_version))
-            .map_err(|e| format!("Failed to write {}: {e}", version_path.display()))?;
     }
     Ok(())
 }
@@ -715,5 +942,96 @@ mod tests {
             preserved_bak.exists(),
             "orphaned .bak-* must NOT be deleted before a new Ready tool exists"
         );
+    }
+
+    #[test]
+    fn uninstall_tool_at_removes_manifest_verified_install_and_stale_dirs() {
+        let tmp = TempDir::new().unwrap();
+        let zip_path = tmp.path().join("uco2.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("VERSION", b"v1.19.8"),
+                ("x64/steam_api64.dll", b"x64"),
+                ("x86/steam_api.dll", b"x86"),
+                ("plugins/test.dll", b"plug"),
+            ],
+        );
+
+        let staging = tmp.path().join(".tmp-uco2-install");
+        fs::create_dir_all(&staging).unwrap();
+        let dest = tmp.path().join("UCOnline2");
+        let spec = fake_spec("v1.19.8", valid_uco2);
+        extract_and_swap_from_zip(&zip_path, &staging, &spec, &dest).unwrap();
+
+        let stale_tmp = tmp.path().join(".tmp-uco2-old");
+        let stale_bak = tmp.path().join(".bak-uco2-old");
+        fs::create_dir_all(&stale_tmp).unwrap();
+        fs::create_dir_all(&stale_bak).unwrap();
+
+        let status = uninstall_tool_at(&spec, &dest).unwrap();
+        assert_eq!(status.state, ExternalToolState::Missing);
+        assert!(!dest.exists(), "empty tool directory should be removed");
+        assert!(!stale_tmp.exists(), "stale .tmp-* should be cleaned");
+        assert!(!stale_bak.exists(), "stale .bak-* should be cleaned");
+    }
+
+    #[test]
+    fn uninstall_tool_at_preserves_user_modified_and_extra_files() {
+        let tmp = TempDir::new().unwrap();
+        let zip_path = tmp.path().join("uco2.zip");
+        write_zip(
+            &zip_path,
+            &[
+                ("VERSION", b"v1.19.8"),
+                ("x64/steam_api64.dll", b"x64"),
+                ("x86/steam_api.dll", b"x86"),
+                ("plugins/test.dll", b"plug"),
+            ],
+        );
+
+        let staging = tmp.path().join(".tmp-uco2-install");
+        fs::create_dir_all(&staging).unwrap();
+        let dest = tmp.path().join("UCOnline2");
+        let spec = fake_spec("v1.19.8", valid_uco2);
+        extract_and_swap_from_zip(&zip_path, &staging, &spec, &dest).unwrap();
+
+        // User modifies a tracked file and adds an extra custom file.
+        fs::write(dest.join("plugins/test.dll"), b"user-modified").unwrap();
+        fs::write(dest.join("user-notes.txt"), b"keep-me").unwrap();
+
+        let status = uninstall_tool_at(&spec, &dest).unwrap();
+        assert_ne!(status.state, ExternalToolState::Ready);
+        assert!(!dest.join("x64/steam_api64.dll").exists());
+        assert!(!dest.join("x86/steam_api.dll").exists());
+        assert!(!dest.join(".aether-manifest.json").exists());
+        assert_eq!(
+            fs::read(dest.join("plugins/test.dll")).unwrap(),
+            b"user-modified"
+        );
+        assert_eq!(fs::read(dest.join("user-notes.txt")).unwrap(), b"keep-me");
+    }
+
+    #[test]
+    fn uninstall_tool_at_falls_back_cleanly_when_manifest_is_missing() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("UCOnline2");
+        fs::create_dir_all(dest.join("x64")).unwrap();
+        fs::write(dest.join("x64/steam_api64.dll"), b"partial").unwrap();
+        let spec = fake_spec("v1.19.8", valid_uco2);
+
+        let status = uninstall_tool_at(&spec, &dest).unwrap();
+        assert_eq!(status.state, ExternalToolState::Missing);
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn uninstall_tool_at_is_noop_when_already_missing() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("UCOnline2");
+        let spec = fake_spec("v1.19.8", valid_uco2);
+
+        let status = uninstall_tool_at(&spec, &dest).unwrap();
+        assert_eq!(status.state, ExternalToolState::Missing);
     }
 }

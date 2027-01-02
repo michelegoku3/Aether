@@ -213,10 +213,27 @@ void StoreSchema(std::uint32_t appId, CapturedSchema schema) {
     if (!s.schemas.contains(appId))
         s.schemaOrder.push_back(appId);
     s.schemas[appId] = std::move(schema);
+    s.schemaFetch.MarkResolved(appId);
+    ++s.dataVersion;
     while (s.schemaOrder.size() > kMaxSchemas) {
         s.schemas.erase(s.schemaOrder.front());
         s.schemaOrder.pop_front();
     }
+}
+
+bool HasSchema(std::uint32_t appId) {
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.schemas.contains(appId);
+}
+
+bool HasClientFullSchemaInFlightLocked(const State& s, std::uint32_t appId) {
+    for (const auto& [jobId, pending] : s.pending) {
+        (void)jobId;
+        if (!pending.userCall && !pending.prefetch && !pending.hashOnly && pending.appId == appId)
+            return true;
+    }
+    return false;
 }
 
 bool CopySchema(std::uint32_t appId, CapturedSchema& out) {
@@ -262,7 +279,7 @@ void StoreStatsSchema(std::uint32_t appId, CachedStatsSchema schema) {
 }
 
 // Builds a complete 147 frame and queues it for delivery by TryDeliver.
-bool QueueFrame(const std::string& header, const std::string& body) {
+bool QueueFrame(const std::string& header, const std::string& body, bool immediate = false) {
     const std::uint32_t headerLen = static_cast<std::uint32_t>(header.size());
     const std::uint32_t bodyLen = static_cast<std::uint32_t>(body.size());
     if (headerLen > constants::kWireMaxHeaderBytes || bodyLen > constants::kWireMaxBodyBytes)
@@ -280,7 +297,7 @@ bool QueueFrame(const std::string& header, const std::string& body) {
     std::lock_guard<std::mutex> lock(S().mutex);
     if (S().outbox.size() >= kMaxOutbox)
         return false;
-    S().outbox.push_back(std::move(packet));
+    S().outbox.push_back(OutboxFrame{std::move(packet), immediate});
     return true;
 }
 
@@ -364,13 +381,56 @@ void HoldReply(std::uint32_t appId, std::uint32_t accountId, const std::string& 
         QueueFrame(oldest.header, oldest.body);
 }
 
+// Fallback rebuild when the CM catalog never arrived: uses the achievement keys
+// parsed from appcache\stats\UserGameStatsSchema_<appid>.bin with default group 0.
+bool BuildFallbackBody(std::uint32_t appId, std::uint32_t accountId, const std::string& valveBody, std::string& out,
+                       std::size_t& keyCount) {
+    keyCount = 0;
+    CachedStatsSchema statsSchema;
+    if (!CopyStatsSchema(appId, statsSchema) || statsSchema.schema.achievementKeys.empty())
+        return false;
+    CachedState state;
+    const bool haveState = accountId == 0 || (CopyState(StateKey(appId, accountId), state) && state.loaded);
+    if (!haveState)
+        return false;
+
+    Input in;
+    in.managed = true;
+    FallbackSchemaFromKeys(statsSchema.schema.achievementKeys, in.entries, in.groups);
+    in.schemaKnown = !in.entries.empty();
+    in.stateLoaded = true;
+    if (accountId != 0) {
+        in.unlocked = state.unlocked;
+        in.progress = state.progress;
+    }
+
+    const Decision decision = Decide(in);
+    if (decision.verdict != Verdict::Rebuild)
+        return false;
+
+    CPlayer_GetUserAchievements_Response reply;
+    if (!reply.ParseFromArray(valveBody.data(), static_cast<int>(valveBody.size())))
+        return false;
+    FillReply(reply, decision);
+    out.resize(reply.ByteSizeLong());
+    if (!out.empty() && !reply.SerializeToArray(out.data(), static_cast<int>(out.size()))) {
+        out.clear();
+        return false;
+    }
+    keyCount = decision.reply.entries.size();
+    return true;
+}
+
 // Rebuilds every held reply for one app whose data has since arrived. Runs on
 // the schema/worker thread, never on a Steam network thread in the held case.
-void FlushHeld(std::uint32_t appId) {
+void FlushHeld(std::uint32_t appId, bool immediate = false) {
+    constexpr int kMaxAttempts = 3;
     std::vector<HeldReply> waiting;
+    std::uint64_t versionBefore = 0;
     {
         State& s = S();
         std::lock_guard<std::mutex> lock(s.mutex);
+        versionBefore = s.dataVersion;
         for (auto it = s.held.begin(); it != s.held.end();) {
             if (it->appId == appId) {
                 waiting.push_back(std::move(*it));
@@ -380,29 +440,77 @@ void FlushHeld(std::uint32_t appId) {
             }
         }
     }
-    for (HeldReply& held : waiting) {
-        std::string body;
-        const char* reason = "";
-        bool hold = false;
-        if (BuildBody(held.appId, held.accountId, held.body, body, reason, hold)) {
-            if (QueueFrame(held.header, body)) {
-                AC_LOG_DEBUG(kModule, "App %u: held reply rebuilt from local state.", held.appId);
+
+    for (int attempt = 0; attempt < kMaxAttempts && !waiting.empty(); ++attempt) {
+        std::vector<HeldReply> stillHeld;
+        for (HeldReply& held : waiting) {
+            std::string body;
+            const char* reason = "";
+            bool hold = false;
+            if (BuildBody(held.appId, held.accountId, held.body, body, reason, hold)) {
+                if (QueueFrame(held.header, body, immediate)) {
+                    S().rebuilt.fetch_add(1, std::memory_order_relaxed);
+                    SetReason("rebuilt");
+                    AC_LOG_INFO(kModule, "App %u: held reply rebuilt from local state (%zu byte, immediate=%d).",
+                                held.appId, body.size(), immediate ? 1 : 0);
+                    continue;
+                }
+            }
+            if (hold) {
+                stillHeld.push_back(std::move(held));
                 continue;
             }
+            // The data will not get any better: answer with Valve's own reply.
+            QueueFrame(held.header, held.body, immediate);
+            AC_LOG_DEBUG(kModule, "App %u: held reply released as Valve sent (%s).", held.appId, reason);
         }
-        if (hold) {
-            State& s = S();
-            std::lock_guard<std::mutex> lock(s.mutex);
-            if (s.held.size() < kMaxHeld)
-                s.held.push_back(std::move(held));
+        waiting.clear();
+        if (stillHeld.empty())
+            break;
+
+        State& s = S();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        // If schema or state landed while we were unlocked, retry immediately
+        // instead of parking the reply back until the 8 s timeout.
+        if (s.dataVersion != versionBefore && attempt + 1 < kMaxAttempts) {
+            versionBefore = s.dataVersion;
+            waiting = std::move(stillHeld);
             continue;
         }
-        // The data will not get any better: answer with Valve's own reply.
-        QueueFrame(held.header, held.body);
+        for (HeldReply& held : stillHeld) {
+            if (s.held.size() < kMaxHeld)
+                s.held.push_back(std::move(held));
+        }
     }
 }
 
-// Releases held replies whose schema or state never arrived.
+// Releases every held reply for an app as Valve sent it (e.g. CM confirmed
+// the app has no achievements, so waiting for kHoldTimeout adds only delay).
+void ReleaseHeld(std::uint32_t appId, const char* why, bool immediate = false) {
+    std::vector<HeldReply> released;
+    {
+        State& s = S();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        for (auto it = s.held.begin(); it != s.held.end();) {
+            if (it->appId == appId) {
+                released.push_back(std::move(*it));
+                it = s.held.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (released.empty())
+        return;
+    for (const HeldReply& held : released)
+        QueueFrame(held.header, held.body, immediate);
+    AC_LOG_DEBUG(kModule, "App %u: released %zu held reply(s) (%s, immediate=%d).", appId, released.size(), why,
+                 immediate ? 1 : 0);
+}
+
+// Releases held replies whose schema or state never arrived. When the CM
+// catalog timed out but the disk stats schema has achievement keys, rebuilds
+// from disk instead of leaving the page blank.
 void ExpireHeld() {
     const auto now = std::chrono::steady_clock::now();
     std::vector<HeldReply> expired;
@@ -419,7 +527,17 @@ void ExpireHeld() {
         }
     }
     for (const HeldReply& held : expired) {
-        QueueFrame(held.header, held.body);
+        std::string fallbackBody;
+        std::size_t keyCount = 0;
+        if (BuildFallbackBody(held.appId, held.accountId, held.body, fallbackBody, keyCount) &&
+            QueueFrame(held.header, fallbackBody, true)) {
+            S().rebuilt.fetch_add(1, std::memory_order_relaxed);
+            SetReason("rebuilt-disk");
+            AC_LOG_INFO(kModule, "App %u: CM schema timed out; rebuilt held reply from disk stats schema (%zu key(s)).",
+                        held.appId, keyCount);
+            continue;
+        }
+        QueueFrame(held.header, held.body, true);
         AC_LOG_DEBUG(kModule, "App %u: data never arrived, released Valve's reply.", held.appId);
     }
 }
@@ -516,8 +634,8 @@ void ReadStateNow(std::uint64_t key, std::uint32_t accountId, std::uint32_t appI
             parsed.size = schemaFile.size;
             parsed.writeTime = schemaFile.writeTime;
             ParseStatsSchema(bytes.data(), bytes.size(), parsed.schema);
-            AC_LOG_DEBUG(kModule, "App %u: game schema read, %zu achievement(s) with a counter.", appId,
-                         parsed.schema.progressStat.size());
+            AC_LOG_DEBUG(kModule, "App %u: game schema read, %zu key(s), %zu achievement(s) with a counter.", appId,
+                         parsed.schema.achievementKeys.size(), parsed.schema.progressStat.size());
             statsSchema = parsed;
             StoreStatsSchema(appId, std::move(parsed));
         } else {
@@ -548,6 +666,7 @@ void ReadStateNow(std::uint64_t key, std::uint32_t accountId, std::uint32_t appI
             }
         }
         s.refreshing.erase(key);
+        ++s.dataVersion;
     }
     // A reply parked waiting for this read can now be answered.
     FlushHeld(appId);
@@ -695,6 +814,69 @@ bool SendPrefetch(std::uint32_t appId, const std::string& language) {
         return false;
     }
     return true;
+}
+
+// Requests Player.GetGameAchievements#1 off-thread for a managed app whose
+// catalog is missing from memory (e.g. Steam cached the catalog locally and
+// only sent Player.GetUserAchievements#1). Deduplicated via SchemaFetchGate.
+void RequestOnDemandSchema(std::uint32_t appId, const char* trigger) {
+    if (!Enabled() || appId == 0 || !ac::luadata::HasDepot(appId))
+        return;
+
+    const char* skipReason = nullptr;
+    {
+        State& s = S();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.schemas.contains(appId))
+            return;
+        if (HasClientFullSchemaInFlightLocked(s, appId)) {
+            skipReason = "client-in-flight";
+        } else if (s.schemaFetch.IsKnownEmpty(appId)) {
+            skipReason = "known-empty";
+        } else if (!s.schemaFetch.TryBegin(appId, MonotonicNowMs())) {
+            skipReason = "in-flight";
+        }
+    }
+    if (skipReason) {
+        AC_LOG_DEBUG(kModule, "App %u: on-demand schema fetch skipped (%s, %s).", appId, trigger, skipReason);
+        return;
+    }
+
+    const bool queued = workers::Submit([appId, trigger]() {
+        if (HasSchema(appId)) {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            S().schemaFetch.MarkResolved(appId);
+            return;
+        }
+        if (!ac::hooks::CanSendServiceCall()) {
+            {
+                std::lock_guard<std::mutex> lock(S().mutex);
+                S().schemaFetch.MarkFailed(appId);
+            }
+            AC_LOG_DEBUG(kModule, "App %u: on-demand schema fetch skipped (%s, send-path-not-ready).", appId, trigger);
+            return;
+        }
+        const std::string language = SteamLanguage();
+        if (SendPrefetch(appId, language)) {
+            S().prefetchRequests.fetch_add(1, std::memory_order_relaxed);
+            ac::status::Write();
+            AC_LOG_INFO(kModule, "App %u: requested achievement catalog on demand (%s, lang=%s).", appId, trigger,
+                        language.c_str());
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(S().mutex);
+                S().schemaFetch.MarkFailed(appId);
+            }
+            AC_LOG_WARN(kModule, "App %u: on-demand achievement catalog send failed (%s).", appId, trigger);
+        }
+    });
+    if (!queued) {
+        {
+            std::lock_guard<std::mutex> lock(S().mutex);
+            S().schemaFetch.MarkFailed(appId);
+        }
+        AC_LOG_DEBUG(kModule, "App %u: on-demand schema fetch not queued (%s, workers-stopped).", appId, trigger);
+    }
 }
 
 void PrefetchOnWorker(std::atomic<bool>& stop) {
@@ -931,9 +1113,12 @@ bool OnSendSchema(std::uint64_t jobId, const std::uint8_t* body, std::uint32_t l
     ac::status::Write();
     Pending pending;
     pending.userCall = false;
+    pending.hashOnly = request.has_hash_only() && request.hash_only();
     pending.appId = request.appid();
     pending.language = request.language();
     RememberPending(jobId, pending);
+    if (pending.hashOnly)
+        AC_LOG_DEBUG(kModule, "App %u: client requested GetGameAchievements with hash_only=1.", pending.appId);
     return true;
 }
 
@@ -954,9 +1139,13 @@ bool OnSendUser(std::uint64_t jobId, const std::uint8_t* body, std::uint32_t len
 
     // The read starts now so it is usually done by the time the reply lands.
     // The account must come from the request: resolving it from the registry or
-    // loginusers.vdf would be disk I/O on a Steam network thread.
-    if (ac::luadata::HasDepot(pending.appId))
+    // loginusers.vdf would be disk I/O on a Steam network thread. When Steam
+    // already cached the game catalog locally it sends only GetUserAchievements,
+    // so fetch the catalog on demand in parallel.
+    if (ac::luadata::HasDepot(pending.appId)) {
         RequestStateRead(pending.appId, AccountIdFromSteamId(pending.steamId));
+        RequestOnDemandSchema(pending.appId, "send-user");
+    }
     return true;
 }
 
@@ -974,12 +1163,22 @@ std::int32_t OnRecvSchema(std::uint64_t jobId, const std::uint8_t* body, std::ui
     // asks with hash_only=1 when it only wants to invalidate, and the next real
     // reply carries the entries again.
     if (reply.achievements_size() == 0) {
-        // For a prefetch request, an empty list is an answer worth remembering:
-        // the app has no achievement, and asking again at every start would be
-        // noise. The marker expires in a week (an update can add some).
+        // For a prefetch or on-demand request, an empty list is an answer worth
+        // remembering: the app has no achievement, and holding a user reply for
+        // 8 s adds only delay. The marker expires in a week.
         if (pending.prefetch) {
+            {
+                std::lock_guard<std::mutex> lock(S().mutex);
+                S().schemaFetch.MarkEmpty(pending.appId);
+            }
             NoteEmptyAnswer(pending.appId);
+            ReleaseHeld(pending.appId, "cm-empty", true);
             AC_LOG_INFO(kModule, "Prefetch: app %u has no achievements on CM (cached for 7 days).", pending.appId);
+        } else if (ac::luadata::HasDepot(pending.appId) && !HasSchema(pending.appId)) {
+            AC_LOG_DEBUG(kModule,
+                         "App %u: client GetGameAchievements reply was empty (hash_only=%d); requesting full catalog.",
+                         pending.appId, pending.hashOnly ? 1 : 0);
+            RequestOnDemandSchema(pending.appId, "empty-client-schema");
         }
         SetReason("schema-empty");
         return kNoChange;
@@ -1041,8 +1240,10 @@ std::int32_t OnRecvSchema(std::uint64_t jobId, const std::uint8_t* body, std::ui
         AC_LOG_DEBUG(kModule, "App %u: captured %zu achievement(s), schema v%d hash %08X.", pending.appId, count,
                      version, hash);
     }
-    // Replies waiting on this schema can now be answered.
-    FlushHeld(pending.appId);
+    // Replies waiting on this schema can now be answered. When this reply came
+    // from our own on-demand/prefetch call, Steam never asked for it and ignores
+    // it, so deliver any rebuilt user reply immediately on this carrier.
+    FlushHeld(pending.appId, pending.prefetch);
     // The schema reply is never rewritten: the client renders names, icons and
     // descriptions from it and Aether has nothing better to offer.
     return kNoChange;
@@ -1083,6 +1284,18 @@ std::int32_t OnRecvUser(std::uint64_t jobId, const std::uint8_t* header, std::ui
     }
 
     const std::uint32_t accountId = AccountIdFromSteamId(pending.steamId);
+    bool knownEmpty = false;
+    {
+        State& s = S();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        knownEmpty = !s.schemas.contains(pending.appId) && s.schemaFetch.IsKnownEmpty(pending.appId);
+    }
+    if (knownEmpty) {
+        S().passthrough.fetch_add(1, std::memory_order_relaxed);
+        SetReason("schema-empty");
+        AC_LOG_DEBUG(kModule, "App %u: page left to Steam (cm-empty).", pending.appId);
+        return kNoChange;
+    }
     RequestStateRead(pending.appId, accountId);
 
     std::string rebuilt;
@@ -1138,31 +1351,48 @@ std::int32_t OnRecvUser(std::uint64_t jobId, const std::uint8_t* header, std::ui
     S().heldCount.fetch_add(1, std::memory_order_relaxed);
     SetReason(reason);
     AC_LOG_DEBUG(kModule, "App %u: reply held (%s).", pending.appId, reason);
+    if (std::strcmp(reason, "no-schema") == 0)
+        RequestOnDemandSchema(pending.appId, "hold-no-schema");
     return static_cast<std::int32_t>(len);
 }
 
-void TryDeliver(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*)) {
+namespace {
+
+void DeliverFromOutbox(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*),
+                       bool immediateOnly) {
     if (!carrier || !oRecvPkt || !abi::netpkt::IsResolved())
         return;
 
-    // Release anything whose data never arrived before choosing a frame.
-    ExpireHeld();
+    if (!immediateOnly) {
+        // Release anything whose data never arrived before choosing a frame.
+        ExpireHeld();
+    }
 
-    std::vector<std::uint8_t> packet;
+    OutboxFrame frame;
+    std::size_t remaining = 0;
     {
         State& s = S();
         std::lock_guard<std::mutex> lock(s.mutex);
         if (s.outbox.empty())
             return;
-        packet = std::move(s.outbox.front());
-        s.outbox.pop_front();
+        if (immediateOnly) {
+            auto it = std::find_if(s.outbox.begin(), s.outbox.end(), [](const OutboxFrame& f) { return f.immediate; });
+            if (it == s.outbox.end())
+                return;
+            frame = std::move(*it);
+            s.outbox.erase(it);
+        } else {
+            frame = std::move(s.outbox.front());
+            s.outbox.pop_front();
+        }
+        remaining = s.outbox.size();
     }
 
     // Same barrier as PacketRouter: repointing the carrier is the most
     // destructive write Aether makes. Keep the frame queued when it refuses.
     if (!abi::netpkt::BeginWrite(carrier)) {
         std::lock_guard<std::mutex> lock(S().mutex);
-        S().outbox.push_front(std::move(packet));
+        S().outbox.push_front(std::move(frame));
         return;
     }
 
@@ -1170,14 +1400,26 @@ void TryDeliver(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(vo
     std::uint32_t& carrierLen = abi::netpkt::Size(carrier);
     std::uint8_t* const origData = carrierData;
     const std::uint32_t origLen = carrierLen;
-    carrierData = packet.data();
-    carrierLen = static_cast<std::uint32_t>(packet.size());
+    carrierData = frame.packet.data();
+    carrierLen = static_cast<std::uint32_t>(frame.packet.size());
     oRecvPkt(recvThis, carrier);
     carrierData = origData;
     carrierLen = origLen;
 
     S().delivered.fetch_add(1, std::memory_order_relaxed);
     ac::status::Write();
+    AC_LOG_DEBUG(kModule, "Delivered %s achievement reply (%zu byte, outbox remaining=%zu).",
+                 immediateOnly ? "immediate" : "queued", frame.packet.size(), remaining);
+}
+
+} // namespace
+
+void TryDeliver(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*)) {
+    DeliverFromOutbox(recvThis, carrier, oRecvPkt, false);
+}
+
+void TryDeliverImmediate(void* recvThis, steam::CNetPacket* carrier, void* (*oRecvPkt)(void*, steam::CNetPacket*)) {
+    DeliverFromOutbox(recvThis, carrier, oRecvPkt, true);
 }
 
 } // namespace ac::achieve

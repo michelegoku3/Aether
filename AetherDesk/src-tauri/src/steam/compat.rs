@@ -2,8 +2,157 @@ use crate::manifest::package::ManifestPackageFile;
 use crate::manifest::resolver::depotcache_commit_gate;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Third-party scripts in `Steam/config/stplug-in` that conflict with AetherDLL
+/// by overriding global Lua bindings (e.g. `setManifestid`) ahead of `<appid>.lua`.
+/// Kept in sync with `AetherDLL/AetherCore/scripting/ConflictingScripts.h`.
+pub const CONFLICTING_PLUGIN_SCRIPTS: &[&str] = &["00_letupdate_override.lua"];
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConflictingScriptCleanupReport {
+    pub removed: usize,
+    pub failed: usize,
+    pub removed_files: Vec<String>,
+}
+
+/// Returns true when `file_name` matches a known conflicting third-party plugin
+/// script (ASCII case-insensitive).
+pub fn is_conflicting_plugin_script(file_name: &str) -> bool {
+    if file_name.is_empty() {
+        return false;
+    }
+    CONFLICTING_PLUGIN_SCRIPTS
+        .iter()
+        .any(|candidate| file_name.eq_ignore_ascii_case(candidate))
+}
+
+/// Best-effort removal of known conflicting third-party scripts from
+/// `<steam_path>/config/stplug-in`. Safe against concurrent deletion races with
+/// AetherDLL (`NotFound` is ignored), read-only attributes (cleared once before
+/// retrying), and directories sharing a matching name.
+pub fn cleanup_conflicting_plugin_scripts(
+    steam_path: &Path,
+    trigger: &str,
+) -> ConflictingScriptCleanupReport {
+    let mut report = ConflictingScriptCleanupReport::default();
+    if steam_path.as_os_str().is_empty() {
+        return report;
+    }
+    let plugin_dir = steam_path.join("config").join("stplug-in");
+    let entries = match fs::read_dir(&plugin_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return report,
+        Err(error) => {
+            crate::desk_log_debug!(
+                "steam",
+                "Could not scan stplug-in for conflicting scripts ({}): {} ({})",
+                trigger,
+                plugin_dir.display(),
+                error
+            );
+            return report;
+        }
+    };
+
+    let targets: Vec<(PathBuf, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_conflicting_plugin_script(&name) {
+                Some((entry.path(), name))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for (path, name) in targets {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                crate::desk_log_warn!(
+                    "steam",
+                    "Skipped directory matching conflicting plugin script name ({}): {}",
+                    trigger,
+                    path.display()
+                );
+                continue;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                crate::desk_log_debug!(
+                    "steam",
+                    "Conflicting plugin script already removed concurrently ({}): {}",
+                    trigger,
+                    path.display()
+                );
+                continue;
+            }
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "steam",
+                    "Failed to inspect conflicting plugin script ({}): {} ({})",
+                    trigger,
+                    path.display(),
+                    error
+                );
+                report.failed += 1;
+                continue;
+            }
+            Ok(_) => {}
+        }
+
+        let remove_result = match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                if let Ok(meta) = fs::metadata(&path) {
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perms.set_readonly(false);
+                        let _ = fs::set_permissions(&path, perms);
+                    }
+                }
+                fs::remove_file(&path)
+            }
+            Err(error) => Err(error),
+        };
+
+        match remove_result {
+            Ok(()) => {
+                crate::desk_log_warn!(
+                    "steam",
+                    "Removed conflicting third-party plugin script ({}): {}",
+                    trigger,
+                    path.display()
+                );
+                report.removed += 1;
+                report.removed_files.push(name);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                crate::desk_log_debug!(
+                    "steam",
+                    "Conflicting plugin script already removed concurrently ({}): {}",
+                    trigger,
+                    path.display()
+                );
+            }
+            Err(error) => {
+                crate::desk_log_warn!(
+                    "steam",
+                    "Failed to remove conflicting third-party plugin script ({}): {} ({})",
+                    trigger,
+                    path.display(),
+                    error
+                );
+                report.failed += 1;
+            }
+        }
+    }
+
+    report
+}
 
 #[derive(Clone)]
 pub struct SteamCompat {

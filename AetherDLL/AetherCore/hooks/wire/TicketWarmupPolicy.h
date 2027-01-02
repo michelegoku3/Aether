@@ -37,9 +37,18 @@ struct WarmupMachine {
     std::size_t candidateIndex = 0;
     std::uint32_t attempts = 0;
     steam::AppId inFlightAppId = 0;
+    steam::AppId persistedAppId = 0;
     std::chrono::steady_clock::time_point lastAttemptAt{};
     bool hasLastAttempt = false;
 };
+
+inline bool IsWarmupCandidate(steam::AppId appId) {
+    for (steam::AppId candidate : kWarmupCandidates) {
+        if (candidate == appId)
+            return true;
+    }
+    return false;
+}
 
 struct OwnershipTicketWireReply {
     std::uint32_t eresult = 2; // k_EResultFail default per Steam proto
@@ -87,6 +96,27 @@ inline void OnSendFinished(WarmupMachine& m, bool sentOk) {
 inline void OnTicketObserved(WarmupMachine& m) {
     m.phase = WarmupPhase::Ready;
     m.inFlightAppId = 0;
+}
+
+// Marks warmup Ready when a validated wire ticket arrives and returns true when
+// this session should persist the ticket to the registry for offline restarts:
+//   - Always persists the first validated wire ticket of the session.
+//   - Upgrades once to a universal warmup candidate (480/7) if an arbitrary
+//     owned app was persisted first.
+//   - Never spams repeated registry writes once persisted.
+inline bool OnValidTicketObserved(WarmupMachine& m, steam::AppId appId) {
+    OnTicketObserved(m);
+    if (appId == 0)
+        return false;
+    if (m.persistedAppId == 0) {
+        m.persistedAppId = appId;
+        return true;
+    }
+    if (IsWarmupCandidate(appId) && !IsWarmupCandidate(m.persistedAppId)) {
+        m.persistedAppId = appId;
+        return true;
+    }
+    return false;
 }
 
 inline void OnReplyFailed(WarmupMachine& m, steam::AppId appId) {

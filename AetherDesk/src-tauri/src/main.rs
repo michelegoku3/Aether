@@ -71,20 +71,12 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 // Log only: the frontend `onCloseRequested` guard owns `preventDefault()`
                 // and displays the user-facing warning toast.
-                let active = if crate::steam::downgrade::is_in_progress() {
-                    Some("a Steam client update/downgrade")
-                } else if crate::updater::desk::is_update_in_flight() {
-                    Some("an AetherDesk update")
-                } else if crate::commands::aether_dll::is_dll_op_in_flight() {
-                    Some("an AetherDLL operation")
-                } else {
-                    None
-                };
-                if let Some(label) = active {
+                if let Some(active) = crate::core::op_gate::active() {
                     crate::desk_log_warn!(
                         "lifecycle",
-                        "Window close requested while {} is in progress; frontend close guard active",
-                        label
+                        "sm=op_gate event=close_requested_while_active active={} label=\"{}\"",
+                        active.as_str(),
+                        active.display_label()
                     );
                 }
             }
@@ -303,7 +295,9 @@ fn main() {
             commands::achievements::save_game_achievements,
             commands::achievements::dismiss_achievements_save_warning,
             commands::external_tools::get_external_tool_status,
+            commands::external_tools::get_all_external_tools_status,
             commands::external_tools::install_external_tool,
+            commands::external_tools::uninstall_external_tool,
             commands::steamless::pick_and_run_steamless,
             commands::online::get_online_status,
             commands::online::get_online_preferences,
@@ -368,6 +362,7 @@ fn main() {
             commands::logs::export_logs_bundle,
             commands::logs::export_log_source,
             commands::logs::set_session_log_level,
+            commands::logs::log_frontend_event,
             commands::cloud::cloud_get_status,
             commands::cloud::cloud_configure_provider,
             commands::cloud::cloud_cancel_auth,

@@ -493,8 +493,304 @@ fn sanitize_toml_table(table: &mut toml_edit::Table) {
     }
 }
 
+/// Grace window (seconds) before flagging `aethercore/main.log` as stale
+/// relative to Steam's own logs, avoiding false positives mid-startup.
+const MAIN_LOG_STALE_GRACE_SECS: u64 = 15;
+
+/// Upper bound when scanning the header of `aethercore/main.log` for the
+/// `Steam folder:` line so a multi-megabyte log is never read in full.
+const MAIN_LOG_HEADER_READ_BYTES: usize = 8 * 1024;
+
+/// Maximum bytes included in `loaderErrorPreview`.
+const LOADER_ERROR_PREVIEW_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VcRedistReport {
+    pub status: String,
+    pub registry_installed: bool,
+    pub registry_version: Option<String>,
+    pub present_dlls: Vec<String>,
+    pub missing_dlls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DllHealthReport {
+    pub xinput_present: bool,
+    pub core_present: bool,
+    pub payload_present: bool,
+    pub loader_error_present: bool,
+    pub loader_error_preview: Option<String>,
+    pub main_log_present: bool,
+    pub main_log_mtime_secs: Option<u64>,
+    pub main_log_steam_folder: Option<String>,
+    pub steam_path_matches: Option<bool>,
+    pub steam_bootstrap_mtime_secs: Option<u64>,
+    pub stale_relative_to_steam_logs: Option<bool>,
+}
+
+/// Classifies the VC++ 2015-2022 x64 redistributable state from probed facts.
+pub fn classify_vc_redist(
+    registry_installed: bool,
+    registry_version: Option<String>,
+    present_dlls: Vec<String>,
+    missing_dlls: Vec<String>,
+) -> VcRedistReport {
+    let status = if missing_dlls.is_empty() && registry_installed {
+        "ok"
+    } else if present_dlls.is_empty() && !registry_installed {
+        "missing"
+    } else {
+        "partial"
+    };
+    VcRedistReport {
+        status: status.to_string(),
+        registry_installed,
+        registry_version,
+        present_dlls,
+        missing_dlls,
+    }
+}
+
+/// Probes the host Windows installation for VC++ 2015-2022 x64 runtime DLLs
+/// and the official registry marker.
+pub fn probe_vc_redist_x64() -> VcRedistReport {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let (registry_installed, registry_version) = hklm
+            .open_subkey(r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64")
+            .ok()
+            .map(|key| {
+                let installed: u32 = key.get_value("Installed").unwrap_or(0);
+                let version: Option<String> = key.get_value("Version").ok();
+                (installed == 1, version)
+            })
+            .unwrap_or((false, None));
+
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let sys32 = system_root.join("System32");
+
+        let mut present_dlls = Vec::new();
+        let mut missing_dlls = Vec::new();
+        for dll in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"] {
+            if sys32.join(dll).is_file() {
+                present_dlls.push(dll.to_string());
+            } else {
+                missing_dlls.push(dll.to_string());
+            }
+        }
+        classify_vc_redist(
+            registry_installed,
+            registry_version,
+            present_dlls,
+            missing_dlls,
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        VcRedistReport {
+            status: "non_windows".to_string(),
+            registry_installed: false,
+            registry_version: None,
+            present_dlls: Vec::new(),
+            missing_dlls: Vec::new(),
+        }
+    }
+}
+
+fn file_mtime_secs(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; max_bytes];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn normalize_comparable_path(raw: &str) -> String {
+    raw.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn parse_main_log_steam_folder(main_log: &Path) -> Option<String> {
+    let head = read_bounded_utf8(main_log, MAIN_LOG_HEADER_READ_BYTES)?;
+    for line in head.lines().take(40) {
+        if let Some((_, rest)) = line.split_once("Steam folder:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Returns true when Steam's own logs are strictly newer than `aethercore/main.log`
+/// beyond the startup grace window, indicating the DLL did not load on the latest launch.
+pub fn is_main_log_stale(main_log_mtime: Option<u64>, steam_log_mtime: Option<u64>) -> bool {
+    match (main_log_mtime, steam_log_mtime) {
+        (Some(main_ts), Some(steam_ts)) => {
+            steam_ts > main_ts.saturating_add(MAIN_LOG_STALE_GRACE_SECS)
+        }
+        _ => false,
+    }
+}
+
+/// Collects on-disk health signals for AetherDLL inside `steam_root`.
+pub fn collect_dll_health(steam_root: &Path) -> DllHealthReport {
+    let xinput_present = steam_root.join("xinput1_4.dll").is_file();
+    let core_present = steam_root.join("AetherCore.dll").is_file();
+    let payload_present = steam_root.join("AetherPayload.dll").is_file();
+
+    let aethercore_dir = steam_root.join("aethercore");
+    let loader_error_path = aethercore_dir.join("loader_error.log");
+    let loader_error_present = loader_error_path.is_file();
+    let loader_error_preview = if loader_error_present {
+        read_bounded_utf8(&loader_error_path, LOADER_ERROR_PREVIEW_BYTES)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    let main_log_path = aethercore_dir.join("main.log");
+    let main_log_present = main_log_path.is_file();
+    let main_log_mtime_secs = if main_log_present {
+        file_mtime_secs(&main_log_path)
+    } else {
+        None
+    };
+    let main_log_steam_folder = if main_log_present {
+        parse_main_log_steam_folder(&main_log_path)
+    } else {
+        None
+    };
+
+    let expected_norm = normalize_comparable_path(&steam_root.to_string_lossy());
+    let steam_path_matches = main_log_steam_folder
+        .as_deref()
+        .map(|logged| normalize_comparable_path(logged) == expected_norm);
+
+    let steam_logs_dir = steam_root.join("logs");
+    let bootstrap_ts = file_mtime_secs(&steam_logs_dir.join("bootstrap_log.txt"));
+    let console_ts = file_mtime_secs(&steam_logs_dir.join("console_log.txt"));
+    let steam_bootstrap_mtime_secs = match (bootstrap_ts, console_ts) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+
+    let stale_relative_to_steam_logs = match (main_log_mtime_secs, steam_bootstrap_mtime_secs) {
+        (Some(m), Some(s)) => Some(is_main_log_stale(Some(m), Some(s))),
+        _ => None,
+    };
+
+    DllHealthReport {
+        xinput_present,
+        core_present,
+        payload_present,
+        loader_error_present,
+        loader_error_preview,
+        main_log_present,
+        main_log_mtime_secs,
+        main_log_steam_folder,
+        steam_path_matches,
+        steam_bootstrap_mtime_secs,
+        stale_relative_to_steam_logs,
+    }
+}
+
+/// Emits a structured diagnostic summary to `desk.log` so runtime dependency
+/// gaps and DLL injection failures are visible immediately without raw log diffing.
+pub fn log_runtime_and_dll_health(
+    vc: &VcRedistReport,
+    dll: Option<&DllHealthReport>,
+    context: &str,
+) {
+    if vc.status == "ok" || vc.status == "non_windows" {
+        crate::desk_log_info!(
+            "diagnostics",
+            "[{}] VC++ x64 runtime: {} (registry={}, dlls={}/3)",
+            context,
+            vc.status,
+            vc.registry_version.as_deref().unwrap_or("none"),
+            vc.present_dlls.len()
+        );
+    } else {
+        crate::desk_log_warn!(
+            "diagnostics",
+            "[{}] VC++ x64 runtime: {} (registry_installed={}, missing_dlls={:?}) — install https://aka.ms/vs/17/release/vc_redist.x64.exe",
+            context,
+            vc.status,
+            vc.registry_installed,
+            vc.missing_dlls
+        );
+    }
+
+    if let Some(d) = dll {
+        let mut issues: Vec<String> = Vec::new();
+        if !d.xinput_present || !d.core_present || !d.payload_present {
+            issues.push(format!(
+                "missing_dlls(xinput={}, core={}, payload={})",
+                d.xinput_present, d.core_present, d.payload_present
+            ));
+        }
+        if d.loader_error_present {
+            let preview = d
+                .loader_error_preview
+                .as_deref()
+                .unwrap_or("<empty>")
+                .replace(['\r', '\n'], " | ");
+            issues.push(format!("loader_error.log present: {preview}"));
+        }
+        if d.steam_path_matches == Some(false) {
+            issues.push(format!(
+                "main.log Steam folder mismatch (logged={})",
+                d.main_log_steam_folder.as_deref().unwrap_or("<unknown>")
+            ));
+        }
+        if d.stale_relative_to_steam_logs == Some(true) {
+            issues.push("aethercore/main.log is older than Steam logs (DLL may not have loaded on latest Steam launch)".to_string());
+        }
+
+        if issues.is_empty() {
+            crate::desk_log_info!(
+                "diagnostics",
+                "[{}] AetherDLL health: ok (dlls=3/3, main_log={}, steam_path_matches={:?})",
+                context,
+                d.main_log_present,
+                d.steam_path_matches
+            );
+        } else {
+            crate::desk_log_warn!(
+                "diagnostics",
+                "[{}] AetherDLL health anomalies: {}",
+                context,
+                issues.join("; ")
+            );
+        }
+    }
+}
+
 /// Builds `env_and_config.json`: AetherDesk version, OS info, Steam library
-/// folders, sanitized `settings.json`, and sanitized `aethercore.toml`.
+/// folders, sanitized `settings.json`, sanitized `aethercore.toml`, VC++ x64
+/// runtime probe, and AetherDLL on-disk health.
 pub fn build_env_and_config_snapshot(
     steam_root: &Path,
     config_dir: &Path,
@@ -529,6 +825,9 @@ pub fn build_env_and_config_snapshot(
         })
         .unwrap_or((None, None));
 
+    let vc_redist = probe_vc_redist_x64();
+    let dll_health = collect_dll_health(steam_root);
+
     json!({
         "aetherDeskVersion": aether_desk_version,
         "os": std::env::consts::OS,
@@ -536,6 +835,8 @@ pub fn build_env_and_config_snapshot(
         "osLongVersion": sysinfo::System::long_os_version(),
         "steamPath": steam_root.display().to_string(),
         "steamLibraries": libraries,
+        "vcRedist": vc_redist,
+        "dllHealth": dll_health,
         "settings": settings_value,
         "aethercoreTomlSource": aethercore_toml_source,
         "aethercoreToml": aethercore_toml,
@@ -666,5 +967,99 @@ enabled = true
         let bk_index = build_backup_index(&dir.path().join("AetherData").join("backup")).unwrap();
         assert!(bk_index.contains("220/stats.bin\t5"));
         assert!(bk_index.contains("220/crack/SinglePlayer/Binaries/Win32/steam_api.dll\t6"));
+    }
+
+    #[test]
+    fn vc_redist_classification_handles_ok_partial_and_missing() {
+        let ok = classify_vc_redist(
+            true,
+            Some("v14.42.34433.00".into()),
+            vec![
+                "vcruntime140.dll".into(),
+                "vcruntime140_1.dll".into(),
+                "msvcp140.dll".into(),
+            ],
+            vec![],
+        );
+        assert_eq!(ok.status, "ok");
+
+        let partial = classify_vc_redist(
+            true,
+            Some("v14.40.0.0".into()),
+            vec!["vcruntime140.dll".into()],
+            vec!["vcruntime140_1.dll".into(), "msvcp140.dll".into()],
+        );
+        assert_eq!(partial.status, "partial");
+
+        let missing = classify_vc_redist(
+            false,
+            None,
+            vec![],
+            vec![
+                "vcruntime140.dll".into(),
+                "vcruntime140_1.dll".into(),
+                "msvcp140.dll".into(),
+            ],
+        );
+        assert_eq!(missing.status, "missing");
+    }
+
+    #[test]
+    fn dll_health_detects_path_mismatch_staleness_and_loader_error() {
+        let dir = TempDir::new().unwrap();
+        let steam = dir.path().join("Steam");
+        let aethercore = steam.join("aethercore");
+        let steam_logs = steam.join("logs");
+        std::fs::create_dir_all(&aethercore).unwrap();
+        std::fs::create_dir_all(&steam_logs).unwrap();
+
+        std::fs::write(steam.join("xinput1_4.dll"), b"dll").unwrap();
+        std::fs::write(steam.join("AetherCore.dll"), b"dll").unwrap();
+        std::fs::write(steam.join("AetherPayload.dll"), b"dll").unwrap();
+        std::fs::write(
+            aethercore.join("loader_error.log"),
+            "[2026-12-28 17:00:00.000] [ERROR] win32_error=4551 hint=blocked_by_smart_app_control_or_wdac\n",
+        )
+        .unwrap();
+        std::fs::write(
+            aethercore.join("main.log"),
+            "[2026-12-27 17:02:48.116] [INFO ] [Main] Steam folder: C:\\Program Files (x86)\\Steam\n",
+        )
+        .unwrap();
+
+        let report = collect_dll_health(&steam);
+        assert!(report.xinput_present);
+        assert!(report.core_present);
+        assert!(report.payload_present);
+        assert!(report.loader_error_present);
+        assert!(report
+            .loader_error_preview
+            .as_deref()
+            .unwrap_or("")
+            .contains("win32_error=4551"));
+        assert!(report.main_log_present);
+        assert_eq!(
+            report.main_log_steam_folder.as_deref(),
+            Some("C:\\Program Files (x86)\\Steam")
+        );
+        assert_eq!(report.steam_path_matches, Some(false));
+
+        // Matching Steam folder (case-insensitive, trailing slash normalized)
+        std::fs::write(
+            aethercore.join("main.log"),
+            format!(
+                "[2026-12-28 17:05:00.000] [INFO ] [Main] Steam folder: {}\\\n",
+                steam.display()
+            ),
+        )
+        .unwrap();
+        let matched = collect_dll_health(&steam);
+        assert_eq!(matched.steam_path_matches, Some(true));
+
+        // Staleness check honours the 15s startup grace window
+        assert!(!is_main_log_stale(Some(1000), Some(1010)));
+        assert!(!is_main_log_stale(Some(1000), Some(1015)));
+        assert!(is_main_log_stale(Some(1000), Some(1016)));
+        assert!(!is_main_log_stale(None, Some(1016)));
     }
 }

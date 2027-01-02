@@ -25,8 +25,11 @@ bool WriteAppOwnershipTicket(steam::AppId appId, const std::vector<std::uint8_t>
 bool WriteEncryptedTicket(steam::AppId appId, const std::vector<std::uint8_t>& data);
 
 // ReadAppOwnershipTicket checks the config-store cache first, then falls back
-// to the registry.  ReadEncryptedTicket goes straight to the registry.
+// to the registry. ReadRegistryAppOwnershipTicket reads only the registry
+// value so callers can distinguish live-session tickets from persisted ones.
+// ReadEncryptedTicket goes straight to the registry.
 std::vector<std::uint8_t> ReadAppOwnershipTicket(steam::AppId appId);
+std::vector<std::uint8_t> ReadRegistryAppOwnershipTicket(steam::AppId appId);
 std::vector<std::uint8_t> ReadEncryptedTicket(steam::AppId appId);
 
 // ---- Config-store passive cache --------------------------------------------

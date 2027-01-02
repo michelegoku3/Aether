@@ -85,7 +85,17 @@ export const CloudConflictModal = ({
 
   return (
     <ModalShell
-      title={`Sync Conflict: ${gameName ?? `App ${conflict.appId}`}`}
+      title={
+        gameName ? (
+          <>
+            Sync Conflict: <strong style={{ color: '#ffffff' }}>{gameName}</strong> ({conflict.appId})
+          </>
+        ) : (
+          <>
+            Sync Conflict: <strong style={{ color: '#ffffff' }}>App {conflict.appId}</strong>
+          </>
+        )
+      }
       onClose={() => {
         if (!busy) onClose();
       }}

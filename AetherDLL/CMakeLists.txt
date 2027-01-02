@@ -21,9 +21,16 @@ cmake_minimum_required(VERSION 3.20)
 # Policy for older FetchContent dependencies
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Floor for old dependency CMakeLists")
 
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
+
+# Link the static MSVC runtime (/MT) across every DLL and third-party static
+# library so AetherDLL loads on clean Windows installs without VC++ Redist.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 # ============================================================================
 # VERSION — SINGLE SOURCE OF TRUTH
@@ -74,6 +81,9 @@ function(attach_version_resource TARGET_NAME INTERNAL_NAME ORIGINAL_FILENAME DES
                 "${CMAKE_SOURCE_DIR}/../Tools/verify_version.ps1"
                 -TargetFile "$<TARGET_FILE:${TARGET_NAME}>"
                 -ExpectedVersion "${AETHER_PRODUCT_VERSION}"
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+                "${CMAKE_SOURCE_DIR}/../Tools/verify_static_crt.ps1"
+                -TargetFile "$<TARGET_FILE:${TARGET_NAME}>"
         VERBATIM)
 endfunction()
 
@@ -180,7 +190,7 @@ set(protobuf_BUILD_CONFORMANCE OFF CACHE BOOL "" FORCE)
 set(protobuf_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(protobuf_BUILD_LIBUPB OFF CACHE BOOL "" FORCE)
 set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
-set(protobuf_MSVC_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
+set(protobuf_MSVC_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
 set(ABSL_ENABLE_INSTALL ON CACHE BOOL "" FORCE)
 

@@ -747,7 +747,12 @@ on `BMainLoop`, **no** worker or SteamUI thread may call them directly:
 requests under `g_state.licenseQueueMutex` (`LicenseDispatchQueue`), and
 `LicenseManager::TryDrainOnSteamThread()` drains them exclusively on `BMainLoop`
 after the outermost license/package hook returns (`t_steamLicenseDepth == 0 &&
-!t_draining`).
+!t_draining`). Only batches that mutate package 0 or carry an explicit refresh
+call `MarkLicenseAsChanged(0, true)`; when `ProcessPendingLicenseUpdates`
+returns `0` (`rebuildPending`), bounded `pending-retry` polls call
+`ProcessPendingLicenseUpdates` alone so Steam's in-flight PICS round-trip can
+settle, and no-op queue requests preserve `refreshRetryCount` rather than
+resetting the retry budget.
 
 If `CUser` or the license helpers are unavailable when package 0 is seeded
 (`package0Seeded`), `RefreshLicenses` marks `licenseRefreshPending` without
@@ -784,14 +789,20 @@ client is asked to look again. Mid-session reloads and settled deferred
 refreshes therefore queue the configured roots for a SteamUI app recheck (see
 [App recheck after a pin change](#app-recheck-after-a-pin-change)).
 
-A genuinely owned app or real Steam Family licence is skipped when seeding
-package 0 (`SeedableIds`, `luadata::IsOwned`, `familyclass::IsValveFamilyLicense`)
+A genuinely owned app, real Steam Family licence, or unmask-pending root is
+skipped when seeding package 0 (`SeedableIds`, `ShouldExcludeFromPackage0Seed`)
 and refused on on-demand package-0 additions: any `CheckAppOwnership` answer
-backed by a valid non-zero Steam package (`IsDirectNonZeroPackageLicense`,
-excluding `0` and `kPackageIdInvalid` / requiring `existInPackageNums >= 1`), or a
-real license masked by package 0 (`package0Masked`, which triggers root
-unmasking), passes through untouched and clears any earlier SteamUI overview
-tracking (`UntrackApp`). Genuine Steam ownership and real Steam Family shares
+backed by a valid non-zero Steam package (`IsDirectNonZeroPackageLicense` for
+direct ownership or `IsDirectNonZeroFamilyLicense` for real Steam Family /
+borrowed shares, both excluding `0` and `kPackageIdInvalid` / requiring
+`existInPackageNums >= 1`), or a real license masked by package 0
+(`package0Masked` on a numeric `.lua` library root that has not already
+completed an unmask probe, which clears any premature spoof flag and strips the
+root from package 0 once per unmask cycle), passes through untouched and clears
+any earlier SteamUI overview tracking (`UntrackApp`). Non-root DLC/depot ids
+never trigger speculative `package0Masked` pruning, and a library root that
+answers unowned after unmasking records `unmaskProbed` so re-adding it to
+package 0 never ping-pongs. Genuine Steam ownership and real Steam Family shares
 belong to the account, so `LuaData` preserves `ownedAppIds` and real shares
 across reloads and file unloads (while filtering `status.json` membership counts
 by configured depots). Only per-`.lua` spoofs and cosmetic banners depend on

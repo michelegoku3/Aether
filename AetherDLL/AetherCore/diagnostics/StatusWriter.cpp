@@ -84,7 +84,9 @@ static void WriteSnapshot(std::uint64_t requests) {
                 ++wireTransportCandidateEvents;
             }
         }
-        if (event.category == "cloud_state_blocked" || event.category == "cloud_close_blocked") {
+        if (event.category == "cloud_state_blocked" || event.category == "cloud_close_blocked" ||
+            event.category == "cloud_last_sync_blocked" || event.category == "cloud_ui_blocked" ||
+            event.category == "cloud_ui_sync_blocked") {
             ++cloudBlockedEvents;
         }
     }

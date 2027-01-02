@@ -133,4 +133,29 @@ void TicketWarmupPolicyTest() {
         t += kWarmupCooldown;
         CHECK(!BeginSchedule(m, t, target));
     }
+
+    // 6. OnValidTicketObserved: persists once per session, upgrades once to warmup candidate.
+    {
+        CHECK(IsWarmupCandidate(480u));
+        CHECK(IsWarmupCandidate(7u));
+        CHECK(!IsWarmupCandidate(730u));
+
+        WarmupMachine m{};
+        // First valid ticket (even non-warmup owned app) persists and marks Ready.
+        CHECK(OnValidTicketObserved(m, 730u));
+        CHECK(m.phase == WarmupPhase::Ready);
+        CHECK_EQ(m.persistedAppId, 730u);
+
+        // Second non-warmup ticket does not spam persistence.
+        CHECK(!OnValidTicketObserved(m, 570u));
+        CHECK_EQ(m.persistedAppId, 730u);
+
+        // Universal warmup candidate (480) upgrades persistence once.
+        CHECK(OnValidTicketObserved(m, 480u));
+        CHECK_EQ(m.persistedAppId, 480u);
+
+        // Subsequent warmup candidate does not re-persist.
+        CHECK(!OnValidTicketObserved(m, 480u));
+        CHECK(!OnValidTicketObserved(m, 7u));
+    }
 }

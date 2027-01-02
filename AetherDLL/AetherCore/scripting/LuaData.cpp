@@ -74,6 +74,8 @@ template <typename IdSet> std::size_t CountConfigured(const IdSet& ids) {
 void ClearPerLuaFlags(steam::AppId id) {
     auto& lua = g_state.lua;
     lua.spoofedAppIds.erase(id);
+    lua.unmaskPendingAppIds.erase(id);
+    lua.unmaskProbedAppIds.erase(id);
     if (lua.bannerFamilyAppIds.erase(id) > 0) {
         lua.familySharedAppIds.erase(id);
         lua.mapDerivedFamilyAppIds.erase(id);
@@ -113,6 +115,11 @@ bool IsConfigured(steam::AppId appId) {
     return g_state.lua.depotKeys.count(appId) > 0;
 }
 
+bool IsLibraryApp(steam::AppId appId) {
+    std::shared_lock lock(g_state.lua.mutex);
+    return g_state.lua.libraryAppIds.count(appId) > 0;
+}
+
 bool IsOwned(steam::AppId appId) {
     std::shared_lock lock(g_state.lua.mutex);
     return g_state.lua.ownedAppIds.count(appId) > 0;
@@ -133,6 +140,16 @@ bool IsRealFamilyShare(steam::AppId appId) {
 bool IsSpoofed(steam::AppId appId) {
     std::shared_lock lock(g_state.lua.mutex);
     return g_state.lua.spoofedAppIds.count(appId) > 0;
+}
+
+bool IsUnmaskPending(steam::AppId appId) {
+    std::shared_lock lock(g_state.lua.mutex);
+    return g_state.lua.unmaskPendingAppIds.count(appId) > 0;
+}
+
+bool IsUnmaskProbed(steam::AppId appId) {
+    std::shared_lock lock(g_state.lua.mutex);
+    return g_state.lua.unmaskProbedAppIds.count(appId) > 0;
 }
 
 std::uint32_t FamilyLender(steam::AppId appId) {
@@ -334,6 +351,8 @@ void MarkOwned(steam::AppId appId) {
     lua.bannerFamilyAppIds.erase(appId);
     lua.mapDerivedFamilyAppIds.erase(appId);
     lua.spoofedAppIds.erase(appId);
+    lua.unmaskPendingAppIds.erase(appId);
+    lua.unmaskProbedAppIds.erase(appId);
     lua.familyLenderAppIds.erase(appId);
     lua.ownedAppIds.insert(appId);
 }
@@ -348,6 +367,8 @@ void MarkFamilyShared(steam::AppId appId, std::uint32_t lenderAccountId, bool ow
                                !lua.bannerFamilyAppIds.contains(appId) && !lua.mapDerivedFamilyAppIds.contains(appId);
     lua.ownedAppIds.erase(appId);
     lua.spoofedAppIds.erase(appId);
+    lua.unmaskPendingAppIds.erase(appId);
+    lua.unmaskProbedAppIds.erase(appId);
     lua.familySharedAppIds.insert(appId);
     if (ownBanner)
         lua.bannerFamilyAppIds.insert(appId);
@@ -382,7 +403,16 @@ void MarkSpoofed(steam::AppId appId) {
     lua.bannerFamilyAppIds.erase(appId);
     lua.mapDerivedFamilyAppIds.erase(appId);
     lua.familyLenderAppIds.erase(appId);
+    if (lua.unmaskPendingAppIds.erase(appId) > 0)
+        lua.unmaskProbedAppIds.insert(appId);
     lua.spoofedAppIds.insert(appId);
+}
+
+bool MarkUnmaskPending(steam::AppId appId) {
+    std::unique_lock lock(g_state.lua.mutex);
+    auto& lua = g_state.lua;
+    lua.spoofedAppIds.erase(appId);
+    return lua.unmaskPendingAppIds.insert(appId).second;
 }
 
 void BeginFile(const std::string& path) {

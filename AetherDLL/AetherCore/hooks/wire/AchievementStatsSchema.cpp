@@ -101,9 +101,14 @@ struct Walker final : kv1::Visitor {
             return;
         }
         if (depth == base + 3) {
-            // The bit closed: keep it only when the counter is a stat value.
-            if (inBits && haveBit && operation == "statvalue" && !operand1.empty())
-                pending.push_back(Pending{bucket * 256u + bit, operand1});
+            // The bit closed: record its key in schema order and keep its
+            // counter only when it is driven by a stat value.
+            if (haveBucket && inBits && haveBit) {
+                const std::uint32_t key = bucket * 256u + bit;
+                out.achievementKeys.push_back(key);
+                if (operation == "statvalue" && !operand1.empty())
+                    pending.push_back(Pending{key, operand1});
+            }
             haveBit = false;
             return;
         }

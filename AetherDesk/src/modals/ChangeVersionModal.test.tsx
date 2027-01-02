@@ -113,17 +113,17 @@ describe('ChangeVersionModal non-host depot guard', () => {
     const nonHostInput = document.querySelectorAll('.version-manifest-input')[1] as HTMLInputElement;
     await user.click(nonHostInput);
 
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     expect(screen.getByText('Depot 294101 is not used on this PC.')).toBeInTheDocument();
 
     // Escape closes only the stacked confirm modal, not ChangeVersionModal.
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByText('Non-applicable depot (32-bit)')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Non-Applicable Depot (32-bit)')).not.toBeInTheDocument());
     expect(onClose).not.toHaveBeenCalled();
 
     // Typing also triggers the modal without mutating the input; Cancel keeps it locked.
     fireEvent.keyDown(nonHostInput, { key: '9' });
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(nonHostInput.value).toBe('');
     expect(nonHostInput).toHaveAttribute('readonly');
@@ -140,11 +140,11 @@ describe('ChangeVersionModal non-host depot guard', () => {
     expect(nonHostToggle).toBeDisabled();
     await user.click(nonHostSwitch);
 
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     expect(nonHostToggle.checked).toBe(true);
 
     await user.click(screen.getByRole('button', { name: 'Edit anyway' }));
-    await waitFor(() => expect(screen.queryByText('Non-applicable depot (32-bit)')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Non-Applicable Depot (32-bit)')).not.toBeInTheDocument());
 
     const nonHostInput = document.querySelectorAll('.version-manifest-input')[1] as HTMLInputElement;
     expect(nonHostInput).not.toHaveAttribute('readonly');
@@ -187,5 +187,32 @@ describe('ChangeVersionModal status banner and error toast', () => {
         'Failed to apply specific version: the selected version could not be resolved locally: check the build/version, or configure a Hubcap API key to generate the missing manifests.'
       )
     ).toBeInTheDocument();
+  });
+
+  it('disables and ignores the close X button while Apply Edits is in flight', async () => {
+    let resolveApply!: (value: unknown) => void;
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === 'apply_specific_version_edits') {
+        return new Promise((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const onClose = vi.fn();
+    renderModal({ onClose, initialRows: [row] });
+    const user = userEvent.setup();
+
+    const input = (await waitFor(() => document.querySelector('.version-manifest-input'))) as HTMLInputElement;
+    await user.type(input, '222222');
+    await user.click(screen.getByRole('button', { name: 'Apply Edits' }));
+
+    const closeBtn = document.querySelector('.modal-close-btn') as HTMLButtonElement;
+    expect(closeBtn).toBeDisabled();
+    fireEvent.click(closeBtn);
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveApply({ updated: true });
+    await waitFor(() => expect(closeBtn).not.toBeDisabled());
   });
 });

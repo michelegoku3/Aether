@@ -121,6 +121,12 @@ pub fn ensure_value(path: &Path, section: &str, key: &str, value: Value) -> Resu
         Ok(())
     })
 }
+pub fn remove_section(path: &Path, section: &str) -> Result<bool, String> {
+    edit(path, section, |doc| {
+        doc.remove(section);
+        Ok(())
+    })
+}
 pub fn read(path: &Path) -> Option<DocumentMut> {
     match fs::read_to_string(path) {
         Ok(text) => match text.parse() {
@@ -237,5 +243,24 @@ mod tests {
         set_value(&p, "log", "level", Value::from("debug")).unwrap();
         initialize(&p, None, "[log]\nlevel = \"error\"\n").unwrap();
         assert_eq!(read(&p).unwrap()["log"]["level"].as_str(), Some("debug"));
+    }
+    #[test]
+    fn remove_section_drops_table_and_preserves_neighbors() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.toml");
+        fs::write(
+            &p,
+            "[network]\npattern_mirror = \"\"\n\n[manifest_fetch]\nurls = []\n\n[manifest_cache]\nrestore_on_startup = true\n",
+        )
+        .unwrap();
+        assert!(remove_section(&p, "manifest_fetch").unwrap());
+        assert!(!remove_section(&p, "manifest_fetch").unwrap());
+        let doc = read(&p).unwrap();
+        assert!(doc.get("manifest_fetch").is_none());
+        assert_eq!(doc["network"]["pattern_mirror"].as_str(), Some(""));
+        assert_eq!(
+            doc["manifest_cache"]["restore_on_startup"].as_bool(),
+            Some(true)
+        );
     }
 }

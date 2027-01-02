@@ -351,6 +351,17 @@ fn export_logs_bundle_for_paths(
     let mut copied = 0;
     let mut steam_copied = 0;
 
+    // Emit runtime & DLL health diagnostics before copying desk.log so the
+    // exported desk.log always carries the current snapshot.
+    let vc_report = crate::core::log_diagnostics::probe_vc_redist_x64();
+    let dll_report =
+        has_steam_path.then(|| crate::core::log_diagnostics::collect_dll_health(steam_path_buf));
+    crate::core::log_diagnostics::log_runtime_and_dll_health(
+        &vc_report,
+        dll_report.as_ref(),
+        "export",
+    );
+
     // 1. AetherDesk logs
     for (src, dest_name) in [
         (desk_log_dir.join("desk.log"), "desk.log.txt"),
@@ -376,6 +387,7 @@ fn export_logs_bundle_for_paths(
             ("main.log", "aetherdll_main.log.txt"),
             ("main.log.last", "aetherdll_main.log.last.txt"),
             ("status.json", "aetherdll_status.json.txt"),
+            ("loader_error.log", "aetherdll_loader_error.log.txt"),
         ] {
             let src = dir.join(file_name);
             let dest = aether_dir.join(timed(dest_name));
@@ -578,6 +590,50 @@ fn export_log_source_sync(app: &tauri::AppHandle, mode: &str) -> Result<String, 
     Ok(format!("Exported {} to {}", file_name, dest.display()))
 }
 
+const MAX_FRONTEND_MODULE_CHARS: usize = 24;
+const MAX_FRONTEND_MESSAGE_CHARS: usize = 1024;
+
+/// Sanitizes a frontend log field to enforce the single-line, no-control-char
+/// log contract (`docs/shared_contracts.md` §10) and cap IPC payload length.
+fn sanitize_frontend_log_field(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    trimmed.chars().take(max_chars).collect()
+}
+
+fn parse_frontend_log_level(raw: &str) -> crate::core::logger::LogLevel {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "trace" => crate::core::logger::LogLevel::Trace,
+        "debug" => crate::core::logger::LogLevel::Debug,
+        "warn" | "warning" => crate::core::logger::LogLevel::Warn,
+        "error" => crate::core::logger::LogLevel::Error,
+        _ => crate::core::logger::LogLevel::Info,
+    }
+}
+
+/// Appends a structured frontend event (such as `sm=*` state-machine
+/// transitions) to `desk.log` so runtime diagnostics and exported AetherLogs
+/// bundles capture both backend and UI timelines together.
+#[tauri::command]
+pub fn log_frontend_event(level: String, module: String, message: String) {
+    let parsed_level = parse_frontend_log_level(&level);
+    let safe_module = sanitize_frontend_log_field(&module, MAX_FRONTEND_MODULE_CHARS, "ui");
+    let safe_message = sanitize_frontend_log_field(&message, MAX_FRONTEND_MESSAGE_CHARS, "(empty)");
+    crate::core::logger::write(parsed_level, &safe_module, &safe_message);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,6 +685,7 @@ mod tests {
         std::fs::create_dir_all(steam.join("steamapps")).unwrap();
         std::fs::create_dir_all(steam.join("depotcache")).unwrap();
         std::fs::create_dir_all(steam.join("logs")).unwrap();
+        std::fs::create_dir_all(steam.join("aethercore")).unwrap();
         std::fs::create_dir_all(data_root.join("config")).unwrap();
         std::fs::create_dir_all(data_root.join("logs")).unwrap();
         std::fs::create_dir_all(data_root.join("backup").join("220")).unwrap();
@@ -658,6 +715,11 @@ mod tests {
         std::fs::write(
             steam.join("logs").join("cloud_log.txt"),
             "[2099-01-01 00:00:00] Cloud sync test\n",
+        )
+        .unwrap();
+        std::fs::write(
+            steam.join("aethercore").join("loader_error.log"),
+            "[2099-01-01 00:00:00] win32_error=126\n",
         )
         .unwrap();
         std::fs::write(
@@ -695,6 +757,9 @@ mod tests {
 
         assert!(names.iter().any(|n| n == "AetherLog/lua_summary.json"));
         assert!(names.iter().any(|n| n == "AetherLog/env_and_config.json"));
+        assert!(names
+            .iter()
+            .any(|n| n.starts_with("AetherLog/aetherdll_loader_error.log")));
         assert!(names.iter().any(|n| n == "AetherLog/depotcache_index.txt"));
         assert!(names.iter().any(|n| n == "AetherLog/backup_index.txt"));
         assert!(names.iter().any(|n| n == "SteamLog/cloud_log.txt"));
@@ -725,5 +790,33 @@ mod tests {
         assert!(!env_json.contains("hc_live_secret"));
         assert!(!env_json.contains("toml_secret"));
         assert!(env_json.contains("[REDACTED]"));
+        assert!(env_json.contains("\"vcRedist\""));
+        assert!(env_json.contains("\"dllHealth\""));
+    }
+
+    #[test]
+    fn frontend_log_sanitizes_single_line_and_bounds_length() {
+        assert_eq!(
+            sanitize_frontend_log_field("sm=cloud_saves\nevent=OP_START\r\tfrom=idle", 64, "empty"),
+            "sm=cloud_saves event=OP_START  from=idle"
+        );
+        assert_eq!(sanitize_frontend_log_field("   \n\r ", 24, "ui"), "ui");
+        assert_eq!(sanitize_frontend_log_field("abcdef", 4, "ui"), "abcd");
+        assert_eq!(
+            parse_frontend_log_level("DEBUG"),
+            crate::core::logger::LogLevel::Debug
+        );
+        assert_eq!(
+            parse_frontend_log_level("warn"),
+            crate::core::logger::LogLevel::Warn
+        );
+        assert_eq!(
+            parse_frontend_log_level("error"),
+            crate::core::logger::LogLevel::Error
+        );
+        assert_eq!(
+            parse_frontend_log_level("unknown"),
+            crate::core::logger::LogLevel::Info
+        );
     }
 }

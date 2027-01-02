@@ -86,6 +86,7 @@ add_library(AetherCore SHARED
     hooks/steamui/StoreUiBridge.cpp
     hooks/steamui/AppOverviewHooks.cpp
     hooks/steamui/AppRecheckPolicy.cpp
+    hooks/steamui/SteamUICloudHooks.cpp
     hooks/steamclient/AetherOnlineHooks.cpp
     hooks/steamclient/OwnershipHooks.cpp
     hooks/steamclient/CallbackCopy.cpp

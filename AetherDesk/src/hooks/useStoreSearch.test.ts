@@ -166,4 +166,33 @@ describe('useStoreSearch', () => {
     act(() => result.current.clear());
     expect(result.current.error).toBeNull();
   });
+
+  it('resets isLoading when clear() is called while a search is in flight', async () => {
+    let resolveSearch: ((value: unknown) => void) | null = null;
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        })
+    );
+    const { result } = renderHook(useStoreSearch);
+
+    let pending: Promise<void>;
+    act(() => {
+      pending = result.current.search('cyberpunk');
+    });
+    expect(result.current.isLoading).toBe(true);
+
+    act(() => result.current.clear());
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.hasSearched).toBe(false);
+
+    await act(async () => {
+      resolveSearch?.({ cacheState: 'fresh', results: [game(7)] });
+      await pending!;
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.results).toEqual([]);
+  });
 });

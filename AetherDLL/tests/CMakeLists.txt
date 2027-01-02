@@ -66,7 +66,12 @@ add_executable(core_unit_tests
     core_unit/store_ui_policy.cpp
     core_unit/ticket_reply_policy.cpp
     core_unit/ticket_warmup_policy.cpp
+    core_unit/ticket_forge_policy.cpp
     core_unit/workshop_acf.cpp
+    core_unit/stats_bin_policy.cpp
+    core_unit/cloud_gate.cpp
+    core_unit/loader_diagnostics.cpp
+    core_unit/conflicting_scripts.cpp
     stubs/Services.cpp
     stubs/AbiReporting.cpp
     ../AetherCore/core/Settings.cpp ../AetherCore/core/HookManager.cpp
@@ -96,7 +101,7 @@ add_executable(core_unit_tests
 # without linking the Windows glue (VirtualQuery, the PE walk, the logger).
 # stubs/AbiReporting.cpp supplies the three reporting hooks those headers
 # call; everything else they need is inline.
-target_include_directories(core_unit_tests PRIVATE stubs ../AetherCore ../AetherPayload)
+target_include_directories(core_unit_tests PRIVATE stubs ../AetherCore ../AetherPayload ../AetherXInput)
 # Shared binary fixtures with the AetherDesk Rust tests (D4).
 target_compile_definitions(core_unit_tests PRIVATE
     CONTRACT_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../Tools/contract_fixtures/manifest")
@@ -106,7 +111,7 @@ if(MSVC)
 else()
     target_compile_options(core_unit_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
-foreach(case strings paths policy worker budget settings registry workers netpacket sentinel structguard gamesplayed_format donorpool donorpool_learning donorpool_snapshot schema_cache schema_transcription schema_cache_restore donor_probe keyvalues vdftext jsonutil_escapes manifest_identity ipcreply snapshot_merge ttlcache hexcodec signature ipcspec jsonwriter manifest_contract schema_buckets workers_reap_slow workers_race workers_process_exit acfowner installeddepots ownership loginusers steamuicss steamuipatch callbackcopy memory payloadattest productinfo_queue hubcap_key steam_beta startup_notice_policy overview depot_plan package_seed license_dispatch recheck achievement_state achievement_bitfield achievement_prefetch achievement_schema achievement_export achievement_policy family_banner family_lender pattern_state pattern_sidecar signature_scan send_origin retired_depot_keys retired_depot_keys_codec uninstall_cleanup presence_session launch_policy invite_rewriter hook_telemetry cloud_sync_trigger store_cdp store_ui_policy ticket_reply_policy ticket_warmup_policy workshop_acf)
+foreach(case strings paths policy worker budget settings registry workers netpacket sentinel structguard gamesplayed_format donorpool donorpool_learning donorpool_snapshot schema_cache schema_transcription schema_cache_restore donor_probe keyvalues vdftext jsonutil_escapes manifest_identity ipcreply snapshot_merge ttlcache hexcodec signature ipcspec jsonwriter manifest_contract schema_buckets workers_reap_slow workers_race workers_process_exit acfowner installeddepots ownership loginusers steamuicss steamuipatch callbackcopy memory payloadattest productinfo_queue hubcap_key steam_beta startup_notice_policy overview depot_plan package_seed license_dispatch recheck achievement_state achievement_bitfield achievement_prefetch achievement_schema achievement_export achievement_policy family_banner family_lender pattern_state pattern_sidecar signature_scan send_origin retired_depot_keys retired_depot_keys_codec uninstall_cleanup presence_session launch_policy invite_rewriter hook_telemetry cloud_sync_trigger store_cdp store_ui_policy ticket_reply_policy ticket_warmup_policy ticket_forge_policy workshop_acf stats_bin_policy cloud_gate loader_diagnostics conflicting_scripts)
     add_test(NAME ${case} COMMAND core_unit_tests ${case})
 endforeach()
 # The wire-contract golden blobs assert the field numbers of the generated
@@ -128,6 +133,13 @@ if(TARGET aether_proto)
     endif()
     add_test(NAME achievement_service COMMAND core_unit_tests achievement_service)
     add_test(NAME gamesplayed_order COMMAND core_unit_tests gamesplayed_order)
+endif()
+if(TARGET lua_static)
+    target_sources(core_unit_tests PRIVATE
+        core_unit/lua_bindings_protection.cpp)
+    target_link_libraries(core_unit_tests PRIVATE lua_static)
+    target_compile_definitions(core_unit_tests PRIVATE AETHER_HAVE_LUA=1)
+    add_test(NAME lua_bindings_protection COMMAND core_unit_tests lua_bindings_protection)
 endif()
 add_test(NAME cmake_source_inventory COMMAND ${CMAKE_COMMAND}
     -DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/inventory-test

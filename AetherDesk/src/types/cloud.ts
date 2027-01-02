@@ -31,19 +31,7 @@ export interface CloudSyncScopeOverride {
   includeLuaManifests: boolean;
 }
 
-export type AppSyncPhase =
-  | 'idle'
-  | 'checkingGuards'
-  | 'blockedGameRunning'
-  | 'blockedSteamRunning'
-  | 'safetySnapshot'
-  | 'preparingLocal'
-  | 'checkingConflict'
-  | 'conflict'
-  | 'transferring'
-  | 'applyingLocal'
-  | 'synced'
-  | 'failed';
+export type AppSyncPhase = 'blockedGameRunning' | 'blockedSteamRunning' | 'conflict' | 'synced' | 'failed';
 
 export type CloudProviderId = 'drive' | 'oneDrive' | 'dropbox' | 's3' | 'webdav' | 'local';
 

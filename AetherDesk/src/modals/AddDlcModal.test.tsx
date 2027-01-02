@@ -168,4 +168,48 @@ describe('AddDlcModal', () => {
     expect(installUnlockerSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Uninstall' })).toBeDisabled();
   });
+
+  it('renders unreleased DLCs as unselectable No Release rows and excludes them from Select All and summary total', async () => {
+    mockInvokeCommands({
+      get_settings: { show_depotbox_source: false },
+      get_game_dlcs: {
+        ...catalogFixture,
+        dlcs: [
+          ...catalogFixture.dlcs,
+          {
+            appId: 1340390,
+            name: 'project_caligula - test DLC',
+            imageUrl: '',
+            kind: 'depot',
+            status: 'unreleased',
+            sizeBytes: 1024,
+            depots: [],
+            inLuaActive: false,
+            inLuaDisabled: false,
+            disabledInSteamAcf: false,
+          },
+        ],
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<AddDlcModal appId={1245620} gameName="ELDEN RING" onClose={vi.fn()} />);
+
+    expect(await screen.findByText('project_caligula - test DLC')).toBeInTheDocument();
+    expect(screen.getByText('No Release')).toBeInTheDocument();
+    // Summary total counts only releasable DLCs (2, not 3).
+    expect(screen.getByText('OWNED GAME, 0/2 ACTIVE DLCs')).toBeInTheDocument();
+
+    const unreleasedCheckbox = screen.getByLabelText('Select project_caligula - test DLC');
+    expect(unreleasedCheckbox).toBeDisabled();
+    expect(unreleasedCheckbox).not.toBeChecked();
+
+    await user.click(screen.getByText('project_caligula - test DLC'));
+    expect(unreleasedCheckbox).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Select All' }));
+    expect(screen.getByLabelText('Select Shadow of the Erdtree')).toBeChecked();
+    expect(screen.getByLabelText('Select Bonus Gesture')).toBeChecked();
+    expect(unreleasedCheckbox).not.toBeChecked();
+  });
 });

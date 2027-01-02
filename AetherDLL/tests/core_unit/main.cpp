@@ -84,10 +84,18 @@ int main(int argc, char** argv) {
         {"store_ui_policy", StoreUiPolicyTest},
         {"ticket_reply_policy", TicketReplyPolicyTest},
         {"ticket_warmup_policy", TicketWarmupPolicyTest},
+        {"ticket_forge_policy", TicketForgePolicyTest},
         {"workshop_acf", WorkshopAcfTest},
+        {"stats_bin_policy", StatsBinPolicyTest},
+        {"cloud_gate", CloudGateTest},
+        {"loader_diagnostics", LoaderDiagnosticsTest},
+        {"conflicting_scripts", ConflictingScriptsTest},
 #ifdef AETHER_HAVE_PROTO
         {"achievement_service", AchievementServiceWire},
         {"gamesplayed_order", GamesPlayedOrderTest},
+#endif
+#ifdef AETHER_HAVE_LUA
+        {"lua_bindings_protection", LuaBindingsProtectionTest},
 #endif
     };
     try {

@@ -149,23 +149,35 @@ pub async fn apply_entitlement_dlcs(
     if entries.is_empty() {
         return Err("Select at least one DLC to add.".into());
     }
-    commit_dlc_entries(steam_root, base_app_id, entries, Vec::new(), false).await
+    commit_dlc_entries(
+        steam_root,
+        base_app_id,
+        entries,
+        Vec::new(),
+        &HashMap::new(),
+        false,
+    )
+    .await
 }
 
 /// Stages verified manifests for `entries` (optionally attempting public mirror
-/// completion *before* taking the mutation lock), strips unverified pins, and
-/// merges `entries` atomically into `<base_app_id>.lua`.
+/// completion *before* taking the mutation lock), skips any depot DLC that lacks
+/// a decryption key (neither provided nor already present on disk) so Steam
+/// never enters a "Content still encrypted" loop, strips unverified pins, and
+/// merges the committable entries atomically into `<base_app_id>.lua`.
 pub async fn commit_dlc_entries(
     steam_root: &Path,
     base_app_id: u32,
-    mut entries: Vec<DlcLuaEntry>,
+    entries: Vec<DlcLuaEntry>,
     package_manifests: Vec<ManifestPackageFile>,
+    expected_depot_dlcs: &HashMap<u32, Vec<u32>>,
     try_public_mirror: bool,
 ) -> Result<DlcApplyOutcome, String> {
     let allowed_depots: HashSet<u32> = entries
         .iter()
-        .flat_map(|e| e.depots.iter().map(|d| d.depot_id))
-        .filter(|&d| d > 0 && d != base_app_id)
+        .flat_map(|e| e.depots.iter())
+        .filter(|d| d.decryption_key.is_some() && d.depot_id > 0 && d.depot_id != base_app_id)
+        .map(|d| d.depot_id)
         .collect();
 
     // Index manifests shipped in the provider package.
@@ -178,11 +190,14 @@ pub async fn commit_dlc_entries(
         }
     }
 
-    // Attempt public-mirror completion outside the mutation lock for any depot
-    // pin that is neither on disk nor inside the bundle.
+    // Attempt public-mirror completion outside the mutation lock for any keyed
+    // depot pin that is neither on disk nor inside the bundle.
     if try_public_mirror {
         for entry in &entries {
             for depot in &entry.depots {
+                if depot.decryption_key.is_none() {
+                    continue;
+                }
                 let Some(ref gid) = depot.manifest_gid else {
                     continue;
                 };
@@ -203,8 +218,80 @@ pub async fn commit_dlc_entries(
     let _guard = game_mutations::acquire(steam_root, base_app_id, "dlc_apply").await?;
     let backup = GameBackup::for_app(base_app_id).ok();
 
+    let compat = SteamCompat::new(&steam_root.to_string_lossy());
+    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
+    let existing = fs::read_to_string(&lua_path).unwrap_or_default();
+    let prior_state = inspect_dlc_lua(&existing, base_app_id);
+    let is_dlc_only = prior_state.is_dlc_only;
+
+    // Never commit a depot DLC that lacks a decryption key both in the incoming
+    // package and in the existing Lua: writing a bare `addappid(<dlc_id>)` for
+    // an encrypted depot DLC causes Steam to fail with "Missing decryption key"
+    // ("Content still encrypted").
+    let mut committable_entries: Vec<DlcLuaEntry> = Vec::with_capacity(entries.len());
+    let mut missing_keys_dlcs: Vec<u32> = Vec::new();
+    for mut entry in entries {
+        let expected = expected_depot_dlcs.get(&entry.dlc_id);
+        let expects_depots = expected.is_some_and(|ds| !ds.is_empty()) || !entry.depots.is_empty();
+        let has_incoming_key = entry.depots.iter().any(|d| d.decryption_key.is_some());
+        let has_existing_key = expected
+            .is_some_and(|ds| ds.iter().any(|d| prior_state.keyed_depots.contains_key(d)))
+            || entry
+                .depots
+                .iter()
+                .any(|d| prior_state.keyed_depots.contains_key(&d.depot_id));
+
+        if expects_depots && !has_incoming_key && !has_existing_key {
+            missing_keys_dlcs.push(entry.dlc_id);
+            continue;
+        }
+
+        entry.depots.retain(|d| {
+            d.decryption_key.is_some() || prior_state.keyed_depots.contains_key(&d.depot_id)
+        });
+        committable_entries.push(entry);
+    }
+
+    let format_id_list = |ids: &[u32]| -> String {
+        ids.iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    if committable_entries.is_empty() {
+        let skipped_ids = format_id_list(&missing_keys_dlcs);
+        crate::desk_log_warn!(
+            "dlc",
+            "Commit DLCs: app={} skipped all {} depot DLC(s) without decryption keys (Lua untouched): {:?}",
+            base_app_id,
+            missing_keys_dlcs.len(),
+            missing_keys_dlcs
+        );
+        let message = format!(
+            "Skipped {} depot DLC(s) because the selected source had no decryption key(s) for them (App IDs: {}). Try another source.",
+            missing_keys_dlcs.len(),
+            skipped_ids
+        );
+        return Ok(DlcApplyOutcome {
+            added_dlcs: 0,
+            added_depots: 0,
+            staged_manifests: 0,
+            missing_keys_dlcs,
+            is_dlc_only_lua: is_dlc_only,
+            message,
+        });
+    }
+
+    let committable_depots: HashSet<u32> = committable_entries
+        .iter()
+        .flat_map(|e| e.depots.iter().map(|d| d.depot_id))
+        .collect();
     let mut staged_manifests = 0usize;
     for ((depot_id, gid), bytes) in &bundled_bytes {
+        if !committable_depots.contains(depot_id) {
+            continue;
+        }
         if let Ok(written) =
             stage_manifest_bytes(steam_root, backup.as_ref(), *depot_id, gid, bytes)
         {
@@ -217,13 +304,9 @@ pub async fn commit_dlc_entries(
     // Enforce invariant: never write `setManifestid` unless the manifest file
     // actually exists in `depotcache/`.
     let mut added_depots = 0usize;
-    let mut missing_keys_dlcs = Vec::new();
-    for entry in &mut entries {
-        let had_depots = !entry.depots.is_empty();
-        let mut any_key = false;
+    for entry in &mut committable_entries {
         for depot in &mut entry.depots {
             if depot.decryption_key.is_some() {
-                any_key = true;
                 added_depots += 1;
             }
             if let Some(ref gid) = depot.manifest_gid {
@@ -232,31 +315,23 @@ pub async fn commit_dlc_entries(
                 }
             }
         }
-        if had_depots && !any_key {
-            missing_keys_dlcs.push(entry.dlc_id);
-        }
     }
 
-    let compat = SteamCompat::new(&steam_root.to_string_lossy());
-    let lua_path = compat.get_plugin_dir().join(format!("{base_app_id}.lua"));
-    let existing = fs::read_to_string(&lua_path).unwrap_or_default();
     if !existing.is_empty() {
         if let Some(ref bk) = backup {
             let _ = bk.store_history_version(base_app_id, existing.as_bytes());
         }
     }
 
-    let prior_state = inspect_dlc_lua(&existing, base_app_id);
-    let is_dlc_only = prior_state.is_dlc_only;
-    let merged = merge_dlc_entries(&existing, base_app_id, is_dlc_only, &entries);
+    let merged = merge_dlc_entries(&existing, base_app_id, is_dlc_only, &committable_entries);
 
     write_file_atomic(&lua_path, &merged)?;
     if let Some(ref bk) = backup {
         let _ = bk.store_history_version(base_app_id, merged.as_bytes());
     }
 
-    let added_dlcs = entries.len();
-    let message = if staged_manifests > 0 {
+    let added_dlcs = committable_entries.len();
+    let mut message = if staged_manifests > 0 {
         format!(
             "Added {added_dlcs} DLC(s) ({added_depots} depot key(s), {staged_manifests} manifest(s) staged)."
         )
@@ -267,18 +342,25 @@ pub async fn commit_dlc_entries(
     };
 
     if !missing_keys_dlcs.is_empty() {
+        let skipped_ids = format_id_list(&missing_keys_dlcs);
+        message.push_str(&format!(
+            " Skipped {} DLC(s) missing decryption keys (App IDs: {skipped_ids}).",
+            missing_keys_dlcs.len()
+        ));
         crate::desk_log_warn!(
             "dlc",
-            "Commit DLCs: app={} missing decryption keys for depot DLC(s) {:?}",
+            "Commit DLCs: app={} skipped {} depot DLC(s) without decryption keys: {:?}",
             base_app_id,
+            missing_keys_dlcs.len(),
             missing_keys_dlcs
         );
     }
     crate::desk_log_info!(
         "dlc",
-        "Commit DLCs: app={} added_dlcs={} added_depots={} staged_manifests={} dlc_only={}",
+        "Commit DLCs: app={} added_dlcs={} skipped_missing_keys={} added_depots={} staged_manifests={} dlc_only={}",
         base_app_id,
         added_dlcs,
+        missing_keys_dlcs.len(),
         added_depots,
         staged_manifests,
         is_dlc_only
@@ -414,7 +496,15 @@ pub async fn acquire_dlcs_via_luatools_single(
         all_manifests.extend(package.manifest_files);
     }
 
-    commit_dlc_entries(steam_root, base_app_id, all_entries, all_manifests, true).await
+    commit_dlc_entries(
+        steam_root,
+        base_app_id,
+        all_entries,
+        all_manifests,
+        dlc_depot_map,
+        true,
+    )
+    .await
 }
 
 async fn download_bundle_package(
@@ -613,7 +703,15 @@ pub async fn acquire_dlcs_via_bundle(
         }
     }
 
-    commit_dlc_entries(steam_root, base_app_id, entries, manifest_files, true).await
+    commit_dlc_entries(
+        steam_root,
+        base_app_id,
+        entries,
+        manifest_files,
+        dlc_depot_map,
+        true,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -673,9 +771,16 @@ mod tests {
             }],
         };
 
-        let outcome = commit_dlc_entries(steam_root, 1000, vec![entry], Vec::new(), false)
-            .await
-            .expect("commit");
+        let outcome = commit_dlc_entries(
+            steam_root,
+            1000,
+            vec![entry],
+            Vec::new(),
+            &HashMap::new(),
+            false,
+        )
+        .await
+        .expect("commit");
         assert_eq!(outcome.added_depots, 1);
         assert_eq!(outcome.staged_manifests, 0);
 
@@ -728,5 +833,150 @@ mod tests {
         assert_eq!(ost.depots.len(), 1);
         assert_eq!(ost.depots[0].depot_id, 1403071);
         assert_eq!(ost.depots[0].decryption_key.as_deref(), Some(KEY_A));
+    }
+
+    #[tokio::test]
+    async fn commit_skips_keyless_depot_dlcs_instead_of_writing_bare_addappid() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        fs::create_dir_all(steam_root.join("config").join("stplug-in")).unwrap();
+
+        let mut expected_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+        expected_depots.insert(2071471, vec![2071471]);
+        expected_depots.insert(1340390, vec![1340390]);
+        expected_depots.insert(4318640, vec![4318640]);
+
+        let entries = vec![
+            DlcLuaEntry {
+                dlc_id: 2071471,
+                name: Some("Real DLC".into()),
+                depots: vec![DlcDepotLuaEntry {
+                    depot_id: 2071471,
+                    decryption_key: Some(KEY_A.into()),
+                    manifest_gid: None,
+                    manifest_size: None,
+                }],
+            },
+            DlcLuaEntry {
+                dlc_id: 1340390,
+                name: Some("project_caligula - test DLC".into()),
+                depots: Vec::new(), // Bundle + fallback had no key
+            },
+            DlcLuaEntry {
+                dlc_id: 4318640,
+                name: Some("Internal DLC".into()),
+                depots: vec![DlcDepotLuaEntry {
+                    depot_id: 4318640,
+                    decryption_key: None,
+                    manifest_gid: Some("123456789".into()),
+                    manifest_size: None,
+                }],
+            },
+        ];
+
+        let outcome = commit_dlc_entries(
+            steam_root,
+            529340,
+            entries,
+            Vec::new(),
+            &expected_depots,
+            false,
+        )
+        .await
+        .expect("commit");
+
+        assert_eq!(outcome.added_dlcs, 1);
+        assert_eq!(outcome.added_depots, 1);
+        assert_eq!(outcome.missing_keys_dlcs, vec![1340390, 4318640]);
+
+        let lua_path = steam_root
+            .join("config")
+            .join("stplug-in")
+            .join("529340.lua");
+        let content = fs::read_to_string(&lua_path).unwrap();
+        assert!(content.contains(&format!("addappid(2071471, 1, \"{KEY_A}\")")));
+        assert!(
+            !content.contains("1340390"),
+            "keyless depot DLC 1340390 must not be written to Lua"
+        );
+        assert!(
+            !content.contains("4318640"),
+            "keyless depot DLC 4318640 must not be written to Lua"
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_all_keyless_depot_dlcs_leaves_disk_untouched() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        fs::create_dir_all(steam_root.join("config").join("stplug-in")).unwrap();
+
+        let mut expected_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+        expected_depots.insert(1340390, vec![1340390]);
+
+        let entries = vec![DlcLuaEntry {
+            dlc_id: 1340390,
+            name: Some("project_caligula - test DLC".into()),
+            depots: Vec::new(),
+        }];
+
+        let outcome = commit_dlc_entries(
+            steam_root,
+            529340,
+            entries,
+            Vec::new(),
+            &expected_depots,
+            false,
+        )
+        .await
+        .expect("commit");
+
+        assert_eq!(outcome.added_dlcs, 0);
+        assert_eq!(outcome.added_depots, 0);
+        assert_eq!(outcome.missing_keys_dlcs, vec![1340390]);
+
+        let lua_path = steam_root
+            .join("config")
+            .join("stplug-in")
+            .join("529340.lua");
+        assert!(
+            !lua_path.exists(),
+            "Lua file must not be created when every selected depot DLC lacks a key"
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_allows_keyless_depot_dlc_when_existing_lua_already_has_key() {
+        let dir = tempdir().expect("tempdir");
+        let steam_root = dir.path();
+        let plugin_dir = steam_root.join("config").join("stplug-in");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let lua_path = plugin_dir.join("529340.lua");
+        fs::write(&lua_path, format!("addappid(2071471, 1, \"{KEY_A}\")\n")).unwrap();
+
+        let mut expected_depots: HashMap<u32, Vec<u32>> = HashMap::new();
+        expected_depots.insert(2071471, vec![2071471]);
+
+        let entries = vec![DlcLuaEntry {
+            dlc_id: 2071471,
+            name: Some("Existing Keyed DLC".into()),
+            depots: Vec::new(),
+        }];
+
+        let outcome = commit_dlc_entries(
+            steam_root,
+            529340,
+            entries,
+            Vec::new(),
+            &expected_depots,
+            false,
+        )
+        .await
+        .expect("commit");
+
+        assert_eq!(outcome.added_dlcs, 1);
+        assert!(outcome.missing_keys_dlcs.is_empty());
+        let content = fs::read_to_string(&lua_path).unwrap();
+        assert!(content.contains(&format!("addappid(2071471, 1, \"{KEY_A}\")")));
     }
 }

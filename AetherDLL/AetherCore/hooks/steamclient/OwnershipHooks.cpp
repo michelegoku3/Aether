@@ -340,9 +340,8 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
     std::uint32_t familyLender = luadata::FamilyLender(app);
     const std::uint32_t mapLender = ac::family::LenderFor(app);
     const std::uint32_t activeAccountId = credential::ReadActiveUserId();
-    const bool steamReportedFamily = result && out->existInPackageNums > 1 &&
-                                     out->releaseState == AppReleaseState::Released &&
-                                     (out->borrowed || out->familyShared);
+    const bool steamReportedFamily = ownership::IsSteamReportedFamily(
+        result, out->existInPackageNums, out->releaseState, out->packageId, out->borrowed, out->familyShared);
     if (!steamReportedFamily &&
         familyclass::ShouldClearMapFamilyShare(luadata::IsMapDerivedFamilyShare(app),
                                                luadata::IsFamilyShared(app) && !luadata::IsRealFamilyShare(app),
@@ -394,6 +393,8 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
             RecordOwnershipOutcome(app, ownBanner ? OwnershipOutcome::Unlocked : OwnershipOutcome::FamilyShared);
         }
     }
+    const bool isLibraryRoot = luadata::IsLibraryApp(app);
+    const bool unmaskProbed = luadata::IsUnmaskProbed(app);
     ownership::OwnershipFacts facts{
         result,
         out->existInPackageNums,
@@ -409,6 +410,10 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
         out->packageId == 0 && !out->freeLicense,
         ownership::IsDirectNonZeroPackageLicense(result, out->existInPackageNums, out->releaseState, out->packageId,
                                                  out->borrowed, out->familyShared),
+        ownership::IsDirectNonZeroFamilyLicense(result, out->existInPackageNums, out->releaseState, out->packageId,
+                                                out->borrowed, out->familyShared),
+        isLibraryRoot,
+        unmaskProbed,
     };
     // Resolving the account reads the registry; a family lender already names
     // the banner owner, and a pass-through needs no owner at all.
@@ -435,10 +440,10 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
                 luadata::MarkFamilyShared(app, lender, ownBanner, stickyFromSteam);
                 AC_LOG_INFO(kModule,
                             "CheckAppOwnership: app %u %s family share (lender=%u, prev_lender=%u, from_steam=%d, "
-                            "own_banner=%d, pkg=%u, exist=%u, raw_steamId32=%u).",
+                            "own_banner=%d, direct_family=%d, pkg=%u, exist=%u, raw_steamId32=%u).",
                             app, newlyFamilyShared ? "recorded" : "updated", lender, familyLender,
-                            stickyFromSteam ? 1 : 0, ownBanner ? 1 : 0, out->packageId, out->existInPackageNums,
-                            out->steamId32);
+                            stickyFromSteam ? 1 : 0, ownBanner ? 1 : 0, facts.directSteamFamilyLicense ? 1 : 0,
+                            out->packageId, out->existInPackageNums, out->steamId32);
             }
             if (newlyFamilyShared) {
                 ac::appmanifest::RequestOwnerApply();
@@ -451,12 +456,21 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
             }
             RecordOwnershipOutcome(app, ownBanner ? OwnershipOutcome::Unlocked : OwnershipOutcome::FamilyShared);
         } else if (decision.needsPackage0Unmask) {
-            AC_LOG_INFO(kModule,
-                        "CheckAppOwnership: app %u answer masked by package 0 (pkg=%u, exist=%u, free=%d, "
-                        "raw_steamId32=%u, reclaimed_spoof=%d); deferring classification until root is pruned.",
-                        app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
-                        spoofed ? 1 : 0);
-            LicenseManager::RequestRemoveAppFromPackage0(app);
+            const bool newlyUnmasking = luadata::MarkUnmaskPending(app);
+            if (newlyUnmasking) {
+                AC_LOG_INFO(kModule,
+                            "CheckAppOwnership: app %u answer masked by package 0 (pkg=%u, exist=%u, free=%d, "
+                            "raw_steamId32=%u, cleared_spoof=%d); deferring classification until root is pruned.",
+                            app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->steamId32,
+                            spoofed ? 1 : 0);
+                LicenseManager::RequestRemoveAppFromPackage0(app);
+            } else {
+                AC_LOG_DEBUG_ONCE(kModule,
+                                  "CheckAppOwnership: app %u still masked by package 0 while unmask pending (pkg=%u, "
+                                  "exist=%u, free=%d, rebuild_pending=%d).",
+                                  app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0,
+                                  g_state.licenseRebuildPending.load(std::memory_order_acquire) ? 1 : 0);
+            }
         } else {
             AC_LOG_INFO(kModule,
                         "CheckAppOwnership: app %u classified as owned (pkg=%u, exist=%u, free=%d, raw_steamId32=%u, "
@@ -483,11 +497,13 @@ bool CheckAppOwnershipImpl(void* self, AppId app, AppOwnership* out) {
     // spoof through the sticky flag. A recorded family lender is Valve's and
     // never reaches this point (its decision is PassThrough).
     if (!spoofed && familyLender == 0) {
+        const bool completedUnmaskProbe = luadata::IsUnmaskPending(app);
         AC_LOG_INFO(kModule,
                     "CheckAppOwnership: app %u classified as spoofed -> queued package 0 (pkg=%u, exist=%u, free=%d, "
-                    "borrowed=%d, familyShared=%d).",
+                    "borrowed=%d, familyShared=%d, is_root=%d, pkg0_masked=%d, unmask_probed=%d).",
                     app, out->packageId, out->existInPackageNums, out->freeLicense ? 1 : 0, out->borrowed ? 1 : 0,
-                    out->familyShared ? 1 : 0);
+                    out->familyShared ? 1 : 0, isLibraryRoot ? 1 : 0, facts.package0Masked ? 1 : 0,
+                    completedUnmaskProbe ? 1 : 0);
         luadata::MarkSpoofed(app);
         LicenseManager::RequestAppInPackage0(app);
     }

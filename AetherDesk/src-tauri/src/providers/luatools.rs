@@ -44,6 +44,51 @@ const DEPOT_MANIFEST_CONCURRENCY: usize = 3;
 
 type InFlightMap = HashMap<u32, tokio::sync::watch::Receiver<Option<Option<bool>>>>;
 
+/// Explicit circuit-breaker state for LuaTools `check_apis` probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CircuitState {
+    Closed,
+    Open { until: Instant },
+}
+
+impl CircuitState {
+    fn remaining(&mut self, now: Instant) -> Option<Duration> {
+        match *self {
+            Self::Closed => None,
+            Self::Open { until } if until > now => Some(until.duration_since(now)),
+            Self::Open { .. } => {
+                *self = Self::Closed;
+                crate::desk_log_info!(
+                    "luatools",
+                    "sm=luatools_circuit event=closed from=open to=closed"
+                );
+                None
+            }
+        }
+    }
+
+    fn trip(&mut self, now: Instant, duration: Duration) {
+        let target = now + duration;
+        let (event, next_until) = match *self {
+            Self::Open { until } if until >= target => ("kept", until),
+            Self::Open { .. } => ("extended", target),
+            Self::Closed => ("opened", target),
+        };
+        let prev = match *self {
+            Self::Closed => "closed",
+            Self::Open { .. } => "open",
+        };
+        *self = Self::Open { until: next_until };
+        crate::desk_log_warn!(
+            "luatools",
+            "sm=luatools_circuit event={} from={} to=open cooldown_secs={}",
+            event,
+            prev,
+            next_until.saturating_duration_since(now).as_secs()
+        );
+    }
+}
+
 /// Coordinates LuaTools `check_apis` probes with a TTL cache, in-flight
 /// request deduplication, bounded concurrency + pacing, and a 429/403
 /// circuit breaker so Store enrichment and the Download modal share results
@@ -51,7 +96,7 @@ type InFlightMap = HashMap<u32, tokio::sync::watch::Receiver<Option<Option<bool>
 pub(crate) struct AvailabilityProber {
     cache: Mutex<HashMap<u32, (bool, Instant)>>,
     in_flight: Arc<Mutex<InFlightMap>>,
-    cooldown_until: Arc<Mutex<Option<Instant>>>,
+    circuit: Arc<Mutex<CircuitState>>,
     cache_ttl: Duration,
     concurrency: usize,
     batch_pacing: Duration,
@@ -112,7 +157,7 @@ impl AvailabilityProber {
         Self {
             cache: Mutex::new(HashMap::new()),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
-            cooldown_until: Arc::new(Mutex::new(None)),
+            circuit: Arc::new(Mutex::new(CircuitState::Closed)),
             cache_ttl,
             concurrency: concurrency.max(1),
             batch_pacing,
@@ -120,21 +165,14 @@ impl AvailabilityProber {
         }
     }
 
-    fn cooldown_remaining(cooldown_until: &Mutex<Option<Instant>>) -> Option<Duration> {
-        let now = Instant::now();
-        let guard = cooldown_until.lock().ok()?;
-        let until = (*guard)?;
-        (until > now).then(|| until.duration_since(now))
+    fn cooldown_remaining(circuit: &Mutex<CircuitState>) -> Option<Duration> {
+        let mut guard = circuit.lock().ok()?;
+        guard.remaining(Instant::now())
     }
 
-    fn trip_cooldown(cooldown_until: &Mutex<Option<Instant>>, duration: Duration) {
-        let target = Instant::now() + duration;
-        if let Ok(mut guard) = cooldown_until.lock() {
-            let next = match *guard {
-                Some(existing) if existing > target => existing,
-                _ => target,
-            };
-            *guard = Some(next);
+    fn trip_cooldown(circuit: &Mutex<CircuitState>, duration: Duration) {
+        if let Ok(mut guard) = circuit.lock() {
+            guard.trip(Instant::now(), duration);
         }
     }
 
@@ -196,7 +234,7 @@ impl AvailabilityProber {
                     continue;
                 }
             }
-            if Self::cooldown_remaining(&self.cooldown_until).is_some() {
+            if Self::cooldown_remaining(&self.circuit).is_some() {
                 cooldown_skipped += 1;
                 continue;
             }
@@ -239,7 +277,7 @@ impl AvailabilityProber {
                 let client = client.clone();
                 let semaphore = Arc::clone(&semaphore);
                 let endpoint = Arc::clone(&endpoint);
-                let cooldown_until = Arc::clone(&self.cooldown_until);
+                let circuit = Arc::clone(&self.circuit);
                 let pacing = if leader_count > 1 && idx > 0 {
                     self.batch_pacing
                 } else {
@@ -252,13 +290,13 @@ impl AvailabilityProber {
                         guard.finish(None);
                         return (app_id, None, false);
                     };
-                    if Self::cooldown_remaining(&cooldown_until).is_some() {
+                    if Self::cooldown_remaining(&circuit).is_some() {
                         guard.finish(None);
                         return (app_id, None, true);
                     }
                     if !pacing.is_zero() {
                         tokio::time::sleep(pacing).await;
-                        if Self::cooldown_remaining(&cooldown_until).is_some() {
+                        if Self::cooldown_remaining(&circuit).is_some() {
                             guard.finish(None);
                             return (app_id, None, true);
                         }
@@ -291,7 +329,7 @@ impl AvailabilityProber {
                     {
                         let cooldown =
                             parse_retry_after_cooldown(response.headers(), default_cooldown);
-                        Self::trip_cooldown(&cooldown_until, cooldown);
+                        Self::trip_cooldown(&circuit, cooldown);
                         crate::desk_log_warn!(
                             "luatools",
                             "check_apis circuit breaker tripped: HTTP {} app_id={} cooldown_secs={}",
@@ -1754,5 +1792,33 @@ mod usage_tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn circuit_state_transitions_closed_open_extended_and_back_to_closed() {
+        let t0 = Instant::now();
+        let mut circuit = CircuitState::Closed;
+        assert!(circuit.remaining(t0).is_none());
+
+        circuit.trip(t0, Duration::from_secs(10));
+        assert_eq!(circuit.remaining(t0), Some(Duration::from_secs(10)));
+
+        // Shorter trip must not shorten an active cooldown.
+        circuit.trip(t0 + Duration::from_secs(2), Duration::from_secs(3));
+        assert_eq!(
+            circuit.remaining(t0 + Duration::from_secs(2)),
+            Some(Duration::from_secs(8))
+        );
+
+        // Longer trip extends the cooldown.
+        circuit.trip(t0 + Duration::from_secs(2), Duration::from_secs(20));
+        assert_eq!(
+            circuit.remaining(t0 + Duration::from_secs(2)),
+            Some(Duration::from_secs(20))
+        );
+
+        // Once expired, remaining transitions back to Closed.
+        assert!(circuit.remaining(t0 + Duration::from_secs(25)).is_none());
+        assert_eq!(circuit, CircuitState::Closed);
     }
 }

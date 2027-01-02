@@ -38,6 +38,7 @@ pub enum DlcLocalStatus {
     Disabled,
     NeedsManifest,
     Missing,
+    Unreleased,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +121,41 @@ impl SteamCmdAppInfo {
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("music"))
     }
+}
+
+/// Selects `listofdlc` / `dlc_depots` entries absent from the Steam Store list
+/// (and not already present in local Lua) that should be probed via SteamCMD
+/// to distinguish legitimately delisted/pre-order DLCs from unreleased or
+/// internal test placeholders.
+pub fn collect_extra_listofdlc_probe_ids(
+    sc: &SteamCmdAppInfo,
+    store_set: &HashSet<u32>,
+    lua_state: &DlcLuaState,
+) -> Vec<u32> {
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut result = Vec::new();
+    let mut push_if_candidate = |id: u32| {
+        if id == 0
+            || store_set.contains(&id)
+            || lua_state.active_app_ids.contains(&id)
+            || lua_state.disabled_app_ids.contains(&id)
+            || !seen.insert(id)
+        {
+            return;
+        }
+        if result.len() < HAS_DEPOTS_IN_DLC_MAX_PROBES {
+            result.push(id);
+        }
+    };
+    for &id in &sc.list_of_dlc {
+        push_if_candidate(id);
+    }
+    let mut depot_dlc_ids: Vec<u32> = sc.dlc_depots.keys().copied().collect();
+    depot_dlc_ids.sort_unstable();
+    for id in depot_dlc_ids {
+        push_if_candidate(id);
+    }
+    result
 }
 
 /// Selects candidate DLC/soundtrack IDs whose own SteamCMD appinfo should be
@@ -498,6 +534,7 @@ pub fn build_dlc_entries(
     steamcmd: Option<&SteamCmdAppInfo>,
     store_dlc_ids: &[u32],
     verified_extra_dlcs: &HashSet<u32>,
+    rejected_extra_dlcs: &HashSet<u32>,
     forced_depot_dlcs: &HashSet<u32>,
     names: &HashMap<u32, String>,
     images: &HashMap<u32, String>,
@@ -562,9 +599,16 @@ pub fn build_dlc_entries(
         let in_lua_disabled = lua_state.disabled_app_ids.contains(&dlc_id);
         let disabled_in_steam_acf = acf_disabled_dlcs.contains(&dlc_id);
 
-        // Filter out unreleased/phantom entries in `listofdlc` when the Store
-        // list is available, unless verified as released/delisted via SteamCMD,
-        // backed by a real depot, or already in Lua.
+        let is_unreleased_extra = !store_set.is_empty()
+            && !store_set.contains(&dlc_id)
+            && !in_lua_active
+            && !in_lua_disabled
+            && rejected_extra_dlcs.contains(&dlc_id);
+
+        // Filter out unverified/phantom entries absent from the Store list when
+        // they have no real depot and are not already in Lua. Rejected entries
+        // backed by a real depot stay visible as `Unreleased` ("No Release") so
+        // the list has no silent omissions while keeping them unselectable.
         if !store_set.is_empty()
             && !store_set.contains(&dlc_id)
             && !verified_extra_dlcs.contains(&dlc_id)
@@ -609,7 +653,9 @@ pub fn build_dlc_entries(
 
         let size_bytes = compute_windows_size(&depots);
 
-        let status = if in_lua_disabled || disabled_in_steam_acf {
+        let status = if is_unreleased_extra {
+            DlcLocalStatus::Unreleased
+        } else if in_lua_disabled || disabled_in_steam_acf {
             DlcLocalStatus::Disabled
         } else if kind == DlcKind::Entitlement {
             if in_lua_active {
@@ -794,28 +840,14 @@ pub async fn discover_game_dlcs(
     // hidden pre-order DLCs) via SteamCMD so we keep released/retired DLCs and
     // filter out only genuinely unreleased or empty phantom entries.
     let mut verified_extra_dlcs: HashSet<u32> = HashSet::new();
+    let mut rejected_extra_dlcs: HashSet<u32> = HashSet::new();
     let mut forced_depot_dlcs: HashSet<u32> = HashSet::new();
     let mut extra_names: HashMap<u32, String> = HashMap::new();
     if !store_dlc_ids.is_empty() {
         let store_set: HashSet<u32> = store_dlc_ids.iter().copied().collect();
         let extra_candidates: Vec<u32> = steamcmd
             .as_ref()
-            .map(|sc| {
-                sc.list_of_dlc
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        !store_set.contains(id)
-                            && !sc
-                                .dlc_depots
-                                .get(id)
-                                .is_some_and(|ds| ds.iter().any(|d| d.public_gid.is_some()))
-                            && !lua_state.active_app_ids.contains(id)
-                            && !lua_state.disabled_app_ids.contains(id)
-                    })
-                    .take(HAS_DEPOTS_IN_DLC_MAX_PROBES)
-                    .collect()
-            })
+            .map(|sc| collect_extra_listofdlc_probe_ids(sc, &store_set, &lua_state))
             .unwrap_or_default();
 
         if !extra_candidates.is_empty() {
@@ -860,24 +892,37 @@ pub async fn discover_game_dlcs(
                     );
                 } else {
                     filtered_count += 1;
-                    crate::desk_log_debug!(
+                    rejected_extra_dlcs.insert(id);
+                    if let Some(n) = dlc_info.name.as_ref().filter(|s| !s.trim().is_empty()) {
+                        extra_names.insert(id, n.clone());
+                    }
+                    let has_real_depot = steamcmd.as_ref().is_some_and(|sc| {
+                        sc.dlc_depots
+                            .get(&id)
+                            .is_some_and(|ds| ds.iter().any(|d| d.public_gid.is_some()))
+                    });
+                    crate::desk_log_info!(
                         "dlc",
-                        "Extra listofdlc filtered: app={} dlc={} name={:?} release_state={:?}",
+                        "Extra listofdlc unreleased: app={} dlc={} name={:?} release_state={:?} has_real_depot={}",
                         base_app_id,
                         id,
                         dlc_info.name,
-                        dlc_info.release_state
+                        dlc_info.release_state,
+                        has_real_depot
                     );
                 }
             }
+            let mut rejected_sorted: Vec<u32> = rejected_extra_dlcs.iter().copied().collect();
+            rejected_sorted.sort_unstable();
             crate::desk_log_info!(
                 "dlc",
-                "Extra listofdlc probe: app={} candidates={} kept={} filtered={} unreachable={}",
+                "Extra listofdlc probe: app={} candidates={} kept={} filtered={} unreachable={} rejected_ids={:?}",
                 base_app_id,
                 candidate_count,
                 kept_count,
                 filtered_count,
-                candidate_count.saturating_sub(kept_count + filtered_count)
+                candidate_count.saturating_sub(kept_count + filtered_count),
+                rejected_sorted
             );
         }
     }
@@ -889,6 +934,7 @@ pub async fn discover_game_dlcs(
         steamcmd.as_ref(),
         &store_dlc_ids,
         &verified_extra_dlcs,
+        &rejected_extra_dlcs,
         &forced_depot_dlcs,
         &HashMap::new(),
         &HashMap::new(),
@@ -1006,6 +1052,7 @@ pub async fn discover_game_dlcs(
         steamcmd.as_ref(),
         &store_dlc_ids,
         &verified_extra_dlcs,
+        &rejected_extra_dlcs,
         &forced_depot_dlcs,
         &names,
         &images,
@@ -1173,6 +1220,7 @@ mod tests {
             &[2001, 2002, 2003],
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &lua_state,
@@ -1299,6 +1347,7 @@ mod tests {
             &[2005],
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             &HashMap::new(),
             &HashMap::new(),
             &DlcLuaState::default(),
@@ -1417,6 +1466,7 @@ mod tests {
             &[3015760],
             &verified_extra,
             &HashSet::new(),
+            &HashSet::new(),
             &names,
             &HashMap::new(),
             &DlcLuaState::default(),
@@ -1471,6 +1521,7 @@ mod tests {
             1052990,
             Some(&base),
             &[1403070, 1476780],
+            &HashSet::new(),
             &HashSet::new(),
             &forced_depot,
             &HashMap::new(),
@@ -1548,5 +1599,130 @@ mod tests {
         if let Ok(mut guard) = steamcmd_cache().lock() {
             guard.remove(&base_id);
         }
+    }
+
+    #[test]
+    fn collect_extra_listofdlc_probe_ids_includes_non_store_depot_dlcs() {
+        let mut dlc_depots = HashMap::new();
+        dlc_depots.insert(
+            1340390,
+            vec![RawDepotInfo {
+                depot_id: 1340390,
+                public_gid: Some("5897262907736816768".into()),
+                public_size: Some(1024),
+                os_list: None,
+            }],
+        );
+        dlc_depots.insert(
+            4318640,
+            vec![RawDepotInfo {
+                depot_id: 4318640,
+                public_gid: Some("9999999999".into()),
+                public_size: Some(2048),
+                os_list: None,
+            }],
+        );
+        let sc = SteamCmdAppInfo {
+            name: Some("Victoria 3".into()),
+            list_of_dlc: vec![2071471, 1340390, 3596990],
+            dlc_depots,
+            ..Default::default()
+        };
+        let store_set: HashSet<u32> = [2071471].into_iter().collect();
+        let probes = collect_extra_listofdlc_probe_ids(&sc, &store_set, &DlcLuaState::default());
+        assert!(
+            probes.contains(&1340390),
+            "non-store depot DLC must be probed"
+        );
+        assert!(
+            probes.contains(&4318640),
+            "depot-only non-store DLC must be probed"
+        );
+        assert!(
+            probes.contains(&3596990),
+            "non-store entitlement DLC must be probed"
+        );
+        assert!(
+            !probes.contains(&2071471),
+            "store DLC should not be re-probed"
+        );
+    }
+
+    #[test]
+    fn build_entries_marks_rejected_unreleased_depot_dlc_as_unreleased_unless_in_lua() {
+        let mut dlc_depots = HashMap::new();
+        dlc_depots.insert(
+            1340390,
+            vec![RawDepotInfo {
+                depot_id: 1340390,
+                public_gid: Some("5897262907736816768".into()),
+                public_size: Some(1024),
+                os_list: None,
+            }],
+        );
+        dlc_depots.insert(
+            2071471,
+            vec![RawDepotInfo {
+                depot_id: 2071471,
+                public_gid: Some("9120305042692556702".into()),
+                public_size: Some(4096),
+                os_list: None,
+            }],
+        );
+        let sc = SteamCmdAppInfo {
+            name: Some("Victoria 3".into()),
+            list_of_dlc: vec![1340390, 2071471],
+            dlc_depots,
+            ..Default::default()
+        };
+        let rejected: HashSet<u32> = [1340390].into_iter().collect();
+
+        // Not in Lua -> rejected unreleased depot DLC stays visible as Unreleased.
+        let entries = build_dlc_entries(
+            529340,
+            Some(&sc),
+            &[2071471],
+            &HashSet::new(),
+            &rejected,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &DlcLuaState::default(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+        let e1340390 = entries
+            .iter()
+            .find(|e| e.app_id == 1340390)
+            .expect("unreleased depot DLC should remain visible");
+        assert_eq!(e1340390.status, DlcLocalStatus::Unreleased);
+        let e2071471 = entries
+            .iter()
+            .find(|e| e.app_id == 2071471)
+            .expect("store DLC should remain visible");
+        assert_eq!(e2071471.status, DlcLocalStatus::Missing);
+
+        // Already in local Lua -> keeps its actionable Lua status so the user can remove it.
+        let lua_state = inspect_dlc_lua("addappid(1340390)\n", 529340);
+        let entries_with_lua = build_dlc_entries(
+            529340,
+            Some(&sc),
+            &[2071471],
+            &HashSet::new(),
+            &rejected,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &lua_state,
+            &HashSet::new(),
+            &HashSet::new(),
+            &BTreeSet::new(),
+        );
+        let e1340390_lua = entries_with_lua
+            .iter()
+            .find(|e| e.app_id == 1340390)
+            .expect("existing Lua DLC must remain visible");
+        assert_eq!(e1340390_lua.status, DlcLocalStatus::NeedsManifest);
     }
 }
