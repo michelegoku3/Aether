@@ -508,7 +508,7 @@ async fn download_and_hash(
 }
 
 /// Extracts `archive_path` into `staging_dir`, validates contents, writes
-/// `VERSION` and `.aether-manifest.json`, and atomically swaps into `dest_dir`.
+/// `.aether-manifest.json`, and atomically swaps into `dest_dir`.
 pub(crate) fn extract_and_swap_from_zip(
     archive_path: &Path,
     staging_dir: &Path,
@@ -519,7 +519,7 @@ pub(crate) fn extract_and_swap_from_zip(
     extract_zip_safely(archive_path, &raw_dir)?;
 
     let payload_dir = unwrap_single_root_dir(&raw_dir);
-    ensure_version_marker(&payload_dir, spec)?;
+    verify_archive_version_marker(&payload_dir, spec)?;
 
     if !spec.is_valid_dir(&payload_dir) {
         return Err(antivirus_quarantine_message(spec.display_name));
@@ -616,11 +616,15 @@ fn unwrap_single_root_dir(dir: &Path) -> PathBuf {
     }
 }
 
-/// Ensures `VERSION` exists in `payload_dir` and matches `spec.expected_version`.
+/// Verifies an archive-shipped `VERSION` file against `spec.expected_version`,
+/// when the upstream tool includes one (e.g. UCOnline2).
 ///
-/// Tools that do not ship a `VERSION` file (Steamless) receive one here; tools
-/// that already ship one (UCOnline2) are verified against `expected_version`.
-fn ensure_version_marker(payload_dir: &Path, spec: &ExternalToolSpec) -> Result<(), String> {
+/// Does not synthesize a separate `VERSION` file: `.aether-manifest.json` is
+/// the single source of truth for installed tool metadata and file hashes.
+fn verify_archive_version_marker(
+    payload_dir: &Path,
+    spec: &ExternalToolSpec,
+) -> Result<(), String> {
     let version_path = payload_dir.join(TOOL_VERSION_FILE);
     if version_path.is_file() {
         let actual = fs::read_to_string(&version_path)
@@ -632,9 +636,6 @@ fn ensure_version_marker(payload_dir: &Path, spec: &ExternalToolSpec) -> Result<
                 spec.display_name, spec.expected_version, trimmed
             ));
         }
-    } else {
-        fs::write(&version_path, format!("{}\n", spec.expected_version))
-            .map_err(|e| format!("Failed to write {}: {e}", version_path.display()))?;
     }
     Ok(())
 }

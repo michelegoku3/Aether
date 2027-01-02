@@ -48,9 +48,7 @@ pub(crate) fn locate_spec_at(spec: &ExternalToolSpec, dir: PathBuf) -> Result<To
 mod tests {
     use super::*;
     use crate::external_tools::catalog::{spec_for, ExternalToolId};
-    use crate::external_tools::manifest::{
-        build_manifest_for_dir, write_manifest, TOOL_VERSION_FILE,
-    };
+    use crate::external_tools::manifest::{build_manifest_for_dir, write_manifest};
     use std::fs;
     use tempfile::TempDir;
 
@@ -59,7 +57,6 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let spec = spec_for(ExternalToolId::Rclone);
         fs::write(tmp.path().join("rclone.exe"), b"original-exe").unwrap();
-        fs::write(tmp.path().join(TOOL_VERSION_FILE), spec.expected_version).unwrap();
         let manifest =
             build_manifest_for_dir(spec.id.as_str(), spec.expected_version, tmp.path()).unwrap();
         write_manifest(tmp.path(), &manifest).unwrap();
