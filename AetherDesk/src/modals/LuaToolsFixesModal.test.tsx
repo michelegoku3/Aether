@@ -39,7 +39,7 @@ describe('LuaToolsFixesModal', () => {
     });
   });
 
-  it('renders build/version info with Apply Crack and Install Manifest buttons', () => {
+  it('renders fix title with Apply Crack and Install Manifest buttons without date or markdown instructions', () => {
     render(
       <LuaToolsFixesModal
         appId={2358720}
@@ -53,7 +53,8 @@ describe('LuaToolsFixesModal', () => {
     );
 
     expect(screen.getByText('Denuvo Bypass v1.2 (Build 15423901)')).toBeInTheDocument();
-    expect(screen.getByText(/Requires build 15423901/)).toBeInTheDocument();
+    expect(screen.queryByText(/Requires build 15423901/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/2026/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Install Manifest' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Apply Crack' })).toBeEnabled();
   });

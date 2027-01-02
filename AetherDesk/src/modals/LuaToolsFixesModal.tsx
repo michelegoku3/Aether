@@ -31,7 +31,7 @@ export interface LuaToolsFixesResponse {
   fixes: LuaToolsFix[];
 }
 
-interface LuaToolsAuthStatus {
+export interface LuaToolsAuthStatus {
   signedIn: boolean;
 }
 
@@ -46,18 +46,6 @@ export interface LuaToolsFixesModalProps {
 }
 
 type BusyAction = { fixId: string; slot: 'fix' | 'manifest' } | null;
-
-function formatFixDate(iso: string | null): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-}
 
 export function LuaToolsFixesModal({
   appId,
@@ -169,7 +157,6 @@ export function LuaToolsFixesModal({
       bodyClassName="uninstall-modal-body"
     >
       {fixes.map((fix, index) => {
-        const dateLabel = formatFixDate(fix.createdAt);
         const applyingThis = busyAction?.fixId === fix.id && busyAction.slot === 'fix';
         const installingManifestThis = busyAction?.fixId === fix.id && busyAction.slot === 'manifest';
 
@@ -177,14 +164,8 @@ export function LuaToolsFixesModal({
           <div key={fix.id} className="luatools-fix-entry">
             {index > 0 && <div className="modal-separator" />}
             <p className="uninstall-modal-lead">
-              <strong style={{ color: '#ffffff' }}>{fix.title}</strong>
-              {dateLabel && <span className="luatools-fix-date"> ({dateLabel})</span>}
+              <strong style={{ color: '#ffffff' }}>{fix.title || 'LuaTools Crack'}</strong>
             </p>
-            {fix.description && (
-              <p className="uninstall-modal-copy" style={{ whiteSpace: 'pre-wrap' }}>
-                {fix.description}
-              </p>
-            )}
             <div className="uninstall-modal-actions">
               {fix.hasManifest && (
                 <button

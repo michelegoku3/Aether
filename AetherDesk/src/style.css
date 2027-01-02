@@ -2387,12 +2387,6 @@ body {
   gap: 8px;
 }
 
-.luatools-fix-date {
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
 /* Dashed drop zone: click to browse, or drag & drop a file onto it. */
 .crack-drop-zone {
   width: 100%;

@@ -4,7 +4,12 @@ import { InstalledGame, useLibraryGames } from '../hooks/useLibraryGames';
 import { AddDlcModal } from '../modals/AddDlcModal';
 import { CrackModal, CrackTargetGame } from '../modals/CrackModal';
 import { FindCrackModal } from '../modals/FindCrackModal';
-import { LuaToolsFixesModal, type LuaToolsFix, type LuaToolsFixesResponse } from '../modals/LuaToolsFixesModal';
+import {
+  LuaToolsFixesModal,
+  type LuaToolsAuthStatus,
+  type LuaToolsFix,
+  type LuaToolsFixesResponse,
+} from '../modals/LuaToolsFixesModal';
 import { ManageCrackModal } from '../modals/ManageCrackModal';
 import { CleanupModal } from '../modals/CleanupModal';
 import { AntivirusExclusionModal } from '../modals/AntivirusExclusionModal';
@@ -136,6 +141,13 @@ export const HomeView = memo(function HomeView() {
   const openLuaToolsCrack = useCallback(async (target: InstalledGame) => {
     const seq = ++luaToolsFetchSeqRef.current;
     try {
+      const auth = await invoke<LuaToolsAuthStatus>('get_luatools_auth_status');
+      if (seq !== luaToolsFetchSeqRef.current) return;
+      if (!auth?.signedIn) {
+        toast.error('You must be signed in to LuaTools first.');
+        return;
+      }
+
       const response = await invoke<LuaToolsFixesResponse | null>('fetch_luatools_fixes', {
         appId: target.id,
       });

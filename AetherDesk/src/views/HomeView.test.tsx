@@ -413,6 +413,7 @@ describe('HomeView game actions', () => {
       get_antivirus_exclusion_done: true,
       list_dlc_target_games: [],
       get_crack_status: { hasAppliedCrack: false },
+      get_luatools_auth_status: { signedIn: true },
       fetch_luatools_fixes: null,
     });
     useLibraryGamesMock.mockReturnValue({
@@ -432,6 +433,36 @@ describe('HomeView game actions', () => {
     await user.click(screen.getByRole('button', { name: 'LuaTools' }));
 
     expect(await screen.findByText('LuaTools does not have a crack for this game.')).toBeInTheDocument();
+    expect(screen.queryByText(/LuaTools Crack:/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks clicking LuaTools in Find Crack with an error toast when not signed in', async () => {
+    const fetchFixesMock = vi.fn();
+    mockInvokeCommands({
+      get_antivirus_exclusion_done: true,
+      list_dlc_target_games: [],
+      get_crack_status: { hasAppliedCrack: false },
+      get_luatools_auth_status: { signedIn: false },
+      fetch_luatools_fixes: fetchFixesMock,
+    });
+    useLibraryGamesMock.mockReturnValue({
+      games: [game(100, { name: 'Alpha', installed: true, gamePath: 'C:/Steam/steamapps/common/Alpha' })],
+      isLoading: false,
+    });
+
+    render(
+      <>
+        <HomeView />
+        <ToastViewport />
+      </>
+    );
+
+    const user = await selectGame('Alpha');
+    await user.click(screen.getByRole('button', { name: 'Find Crack' }));
+    await user.click(screen.getByRole('button', { name: 'LuaTools' }));
+
+    expect(await screen.findByText('You must be signed in to LuaTools first.')).toBeInTheDocument();
+    expect(fetchFixesMock).not.toHaveBeenCalled();
     expect(screen.queryByText(/LuaTools Crack:/i)).not.toBeInTheDocument();
   });
 });
