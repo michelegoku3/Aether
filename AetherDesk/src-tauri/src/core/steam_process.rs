@@ -646,19 +646,41 @@ fn find_running_game_process(game_root: &Path) -> Option<(String, u32, PathBuf)>
     )
 }
 
+/// Combines Steam's registry signal with the on-disk process scan.
+///
+/// Steam's `HKCU\Software\Valve\Steam\Apps\<id>\Running` and `RunningAppID`
+/// keys can remain stuck at `1` / `<id>` after Steam crashes or is force-closed,
+/// so the registry signal is only trusted while `steam.exe` is actually running.
+/// Direct `.exe` launches under the game's install directory are always caught.
+fn resolve_running_game_signal(
+    steam_running: bool,
+    registry_signal: Option<&'static str>,
+    dir_process: Option<(String, u32, PathBuf)>,
+) -> Option<String> {
+    if steam_running {
+        if let Some(signal) = registry_signal {
+            return Some(signal.to_string());
+        }
+    }
+    dir_process.map(|(name, pid, exe)| format!("{name} ({pid}) [{}]", exe.display()))
+}
+
 fn detect_running_game(steam_root: &Path, app_id: u32) -> Option<String> {
     if app_id == 0 {
         return None;
     }
-    if let Some(signal) = is_game_running_in_steam_registry(app_id) {
-        return Some(signal.to_string());
+    let steam_running = is_steam_running_fresh();
+    let registry_signal = if steam_running {
+        is_game_running_in_steam_registry(app_id)
+    } else {
+        None
+    };
+    if let Some(signal) = resolve_running_game_signal(steam_running, registry_signal, None) {
+        return Some(signal);
     }
-    if let Some(game_dir) = find_game_install_dir(steam_root, app_id) {
-        if let Some((name, pid, exe)) = find_running_game_process(&game_dir) {
-            return Some(format!("{name} ({pid}) [{}]", exe.display()));
-        }
-    }
-    None
+    let dir_process =
+        find_game_install_dir(steam_root, app_id).and_then(|dir| find_running_game_process(&dir));
+    resolve_running_game_signal(steam_running, None, dir_process)
 }
 
 fn format_game_running_error(app_id: u32, game_name: Option<&str>) -> String {
@@ -1182,6 +1204,30 @@ mod tests {
 
         assert_eq!(find_game_install_dir(&steam, 12345), Some(game_dir));
         assert_eq!(find_game_install_dir(&steam, 99999), None);
+    }
+
+    #[test]
+    fn resolve_running_game_signal_ignores_stale_registry_when_steam_closed() {
+        assert_eq!(
+            resolve_running_game_signal(false, Some("steam_registry:Apps/Running"), None),
+            None
+        );
+        assert_eq!(
+            resolve_running_game_signal(true, Some("steam_registry:Apps/Running"), None),
+            Some("steam_registry:Apps/Running".to_string())
+        );
+        assert_eq!(
+            resolve_running_game_signal(
+                false,
+                Some("steam_registry:Apps/Running"),
+                Some((
+                    "Game.exe".to_string(),
+                    42,
+                    PathBuf::from(r"C:\Games\Game\Game.exe"),
+                )),
+            ),
+            Some(r"Game.exe (42) [C:\Games\Game\Game.exe]".to_string())
+        );
     }
 
     #[test]
