@@ -5,7 +5,7 @@
 //! AetherDesk never runs an incompatible or corrupted bundle.
 
 use crate::core::paths::LocalAppPaths;
-use crate::external_tools::manifest::TOOL_VERSION_FILE;
+use crate::external_tools::manifest::read_manifest;
 use crate::online::bundle::Uco2Bundle;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -36,13 +36,13 @@ impl ExternalToolId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExternalToolState {
-    /// Required files are present and local `VERSION` matches the pinned version.
+    /// Required files are present and `.aether-manifest.json` matches the pinned tool and version.
     Ready,
     /// Tool directory does not exist or is empty.
     Missing,
     /// Tool directory exists with files, but required binaries/plugins are missing.
     Corrupted,
-    /// Required files exist, but `VERSION` is missing or differs from the pinned version.
+    /// Required files exist, but `.aether-manifest.json` is missing, unreadable, or differs from the pinned version.
     Outdated,
 }
 
@@ -129,6 +129,14 @@ const RCLONE_SPEC: ExternalToolSpec = ExternalToolSpec {
     validator: is_valid_rclone_dir,
 };
 
+/// Ordered list of every external tool managed by AetherDesk.
+pub const ALL_EXTERNAL_TOOLS: [ExternalToolId; 4] = [
+    ExternalToolId::Steamless,
+    ExternalToolId::Uco2,
+    ExternalToolId::Ludusavi,
+    ExternalToolId::Rclone,
+];
+
 /// Returns the static specification for a given tool.
 pub fn spec_for(id: ExternalToolId) -> &'static ExternalToolSpec {
     match id {
@@ -137,6 +145,15 @@ pub fn spec_for(id: ExternalToolId) -> &'static ExternalToolSpec {
         ExternalToolId::Ludusavi => &LUDUSAVI_SPEC,
         ExternalToolId::Rclone => &RCLONE_SPEC,
     }
+}
+
+/// Resolves the active specification for a given tool.
+///
+/// Decouples callers from the static compile-time catalog so a curated remote
+/// policy layer can later override versions/URLs per AetherDesk release without
+/// changing installer, uninstaller, or UI call sites.
+pub fn resolve_spec(id: ExternalToolId) -> &'static ExternalToolSpec {
+    spec_for(id)
 }
 
 /// Validates a Steamless installation directory.
@@ -154,10 +171,14 @@ pub fn is_valid_rclone_dir(dir: &Path) -> bool {
     dir.join("rclone.exe").is_file()
 }
 
-/// Reads the trimmed `VERSION` marker inside `dir`, if present and non-empty.
-pub fn read_installed_version(dir: &Path) -> Option<String> {
-    let raw = fs::read_to_string(dir.join(TOOL_VERSION_FILE)).ok()?;
-    let trimmed = raw.trim();
+/// Reads the installed version from `.aether-manifest.json` inside `dir` when
+/// it belongs to `expected_tool_id` and carries a non-empty version string.
+pub fn read_installed_version(dir: &Path, expected_tool_id: ExternalToolId) -> Option<String> {
+    let manifest = read_manifest(dir).ok()??;
+    if manifest.tool_id != expected_tool_id.as_str() {
+        return None;
+    }
+    let trimmed = manifest.version.trim();
     if trimmed.is_empty() {
         None
     } else {
@@ -167,7 +188,7 @@ pub fn read_installed_version(dir: &Path) -> Option<String> {
 
 /// Evaluates the strict readiness state of `spec` at `dir`.
 pub fn inspect_status_at(spec: &ExternalToolSpec, dir: &Path) -> ExternalToolStatus {
-    let installed_version = read_installed_version(dir);
+    let installed_version = read_installed_version(dir, spec.id);
 
     let state = if !dir.is_dir() {
         ExternalToolState::Missing
@@ -195,8 +216,17 @@ pub fn inspect_status_at(spec: &ExternalToolSpec, dir: &Path) -> ExternalToolSta
 
 /// Evaluates the strict readiness state of `id` in its configured install path.
 pub fn inspect_status(id: ExternalToolId) -> ExternalToolStatus {
-    let spec = spec_for(id);
+    let spec = resolve_spec(id);
     inspect_status_at(spec, &spec.install_dir())
+}
+
+/// Evaluates the strict readiness state of every managed external tool.
+pub fn inspect_all_statuses() -> Vec<ExternalToolStatus> {
+    ALL_EXTERNAL_TOOLS
+        .iter()
+        .copied()
+        .map(inspect_status)
+        .collect()
 }
 
 fn dir_is_empty(dir: &Path) -> bool {
@@ -225,21 +255,30 @@ mod tests {
         let status = inspect_status_at(spec, &dir);
         assert_eq!(status.state, ExternalToolState::Corrupted);
 
-        // Outdated: required executable exists, VERSION missing or stale.
+        // Outdated: required executable exists, `.aether-manifest.json` missing or stale.
         fs::write(dir.join(exe_name), b"mz").unwrap();
         let status = inspect_status_at(spec, &dir);
         assert_eq!(status.state, ExternalToolState::Outdated);
 
-        fs::write(dir.join(TOOL_VERSION_FILE), "v0.0.1\n").unwrap();
-        let status = inspect_status_at(spec, &dir);
-        assert_eq!(status.state, ExternalToolState::Outdated);
-
-        // Ready: required executable + matching VERSION.
-        fs::write(
-            dir.join(TOOL_VERSION_FILE),
-            format!("{}\n", spec.expected_version),
+        let stale_manifest = crate::external_tools::manifest::build_manifest_for_dir(
+            spec.id.as_str(),
+            "v0.0.1",
+            &dir,
         )
         .unwrap();
+        crate::external_tools::manifest::write_manifest(&dir, &stale_manifest).unwrap();
+        let status = inspect_status_at(spec, &dir);
+        assert_eq!(status.state, ExternalToolState::Outdated);
+        assert_eq!(status.installed_version.as_deref(), Some("v0.0.1"));
+
+        // Ready: required executable + `.aether-manifest.json` matching toolId and version.
+        let current_manifest = crate::external_tools::manifest::build_manifest_for_dir(
+            spec.id.as_str(),
+            spec.expected_version,
+            &dir,
+        )
+        .unwrap();
+        crate::external_tools::manifest::write_manifest(&dir, &current_manifest).unwrap();
         let status = inspect_status_at(spec, &dir);
         assert_eq!(status.state, ExternalToolState::Ready);
         assert_eq!(
@@ -268,5 +307,26 @@ mod tests {
         assert!(spec_for(ExternalToolId::Rclone)
             .download_url
             .starts_with("https://github.com/rclone/rclone/releases/download/"));
+    }
+
+    #[test]
+    fn resolve_spec_and_all_external_tools_cover_every_tool() {
+        assert_eq!(
+            ALL_EXTERNAL_TOOLS,
+            [
+                ExternalToolId::Steamless,
+                ExternalToolId::Uco2,
+                ExternalToolId::Ludusavi,
+                ExternalToolId::Rclone,
+            ]
+        );
+        for id in ALL_EXTERNAL_TOOLS {
+            let resolved = resolve_spec(id);
+            let pinned = spec_for(id);
+            assert_eq!(resolved.id, pinned.id);
+            assert_eq!(resolved.expected_version, pinned.expected_version);
+            assert_eq!(resolved.download_url, pinned.download_url);
+            assert_eq!(resolved.sha256, pinned.sha256);
+        }
     }
 }

@@ -113,17 +113,17 @@ describe('ChangeVersionModal non-host depot guard', () => {
     const nonHostInput = document.querySelectorAll('.version-manifest-input')[1] as HTMLInputElement;
     await user.click(nonHostInput);
 
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     expect(screen.getByText('Depot 294101 is not used on this PC.')).toBeInTheDocument();
 
     // Escape closes only the stacked confirm modal, not ChangeVersionModal.
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByText('Non-applicable depot (32-bit)')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Non-Applicable Depot (32-bit)')).not.toBeInTheDocument());
     expect(onClose).not.toHaveBeenCalled();
 
     // Typing also triggers the modal without mutating the input; Cancel keeps it locked.
     fireEvent.keyDown(nonHostInput, { key: '9' });
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(nonHostInput.value).toBe('');
     expect(nonHostInput).toHaveAttribute('readonly');
@@ -140,11 +140,11 @@ describe('ChangeVersionModal non-host depot guard', () => {
     expect(nonHostToggle).toBeDisabled();
     await user.click(nonHostSwitch);
 
-    expect(await screen.findByText('Non-applicable depot (32-bit)')).toBeInTheDocument();
+    expect(await screen.findByText('Non-Applicable Depot (32-bit)')).toBeInTheDocument();
     expect(nonHostToggle.checked).toBe(true);
 
     await user.click(screen.getByRole('button', { name: 'Edit anyway' }));
-    await waitFor(() => expect(screen.queryByText('Non-applicable depot (32-bit)')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Non-Applicable Depot (32-bit)')).not.toBeInTheDocument());
 
     const nonHostInput = document.querySelectorAll('.version-manifest-input')[1] as HTMLInputElement;
     expect(nonHostInput).not.toHaveAttribute('readonly');

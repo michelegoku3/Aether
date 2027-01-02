@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitTauriEvent, invokeMock, mockInvokeCommands } from '../test/tauriMocks';
 import { DESK_UPDATE_PROGRESS_EVENT } from '../constants/updates';
+import { EXTERNAL_TOOL_PROGRESS_EVENT, type ExternalToolStatus } from '../types/externalTools';
 import type { SteamUpdateAdvisory } from '../types/steam';
 import { AetherView } from './AetherView';
 import { ToastViewport } from '../ui/ToastViewport';
@@ -729,5 +730,265 @@ describe('AetherView full UI lock during updates', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'No' }));
     await waitFor(() => expect(onUiLockChange).toHaveBeenLastCalledWith(false));
+  });
+});
+
+const makeExternalTools = (
+  overrides: Partial<Record<ExternalToolStatus['toolId'], Partial<ExternalToolStatus>>> = {}
+): ExternalToolStatus[] => {
+  const base: ExternalToolStatus[] = [
+    {
+      toolId: 'steamless',
+      displayName: 'Steamless',
+      state: 'ready',
+      installedVersion: 'v3.1.0.5',
+      requiredVersion: 'v3.1.0.5',
+      downloadSizeBytes: 610_646,
+    },
+    {
+      toolId: 'uco2',
+      displayName: 'UCOnline2',
+      state: 'missing',
+      installedVersion: null,
+      requiredVersion: 'v1.19.8',
+      downloadSizeBytes: 1_107_149,
+    },
+    {
+      toolId: 'ludusavi',
+      displayName: 'Ludusavi',
+      state: 'ready',
+      installedVersion: 'v0.31.0',
+      requiredVersion: 'v0.31.0',
+      downloadSizeBytes: 13_802_820,
+    },
+    {
+      toolId: 'rclone',
+      displayName: 'rclone',
+      state: 'missing',
+      installedVersion: null,
+      requiredVersion: 'v1.76.1',
+      downloadSizeBytes: 31_728_496,
+    },
+  ];
+  return base.map((item) => ({ ...item, ...(overrides[item.toolId] ?? {}) }));
+};
+
+describe('AetherView carousel and external tools', () => {
+  it('starts centered on Core without section subtitles and navigates circularly across 3 pages', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools(),
+    });
+    const { container } = render(<AetherView {...baseProps()} />);
+    await act(async () => {});
+
+    // Starts on center page (index 1: Core) with fixed progress slot mounted and no subtitle.
+    expect(container.querySelector('.aether-subtitle')).toBeNull();
+    expect(container.querySelector('.aether-progress-slot')).not.toBeNull();
+    expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[1]).toHaveAttribute('aria-label', 'Core');
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
+
+    // Left arrow from Core (1) -> Game Tools (0)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(screen.getByText('Steamless', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByText('UCOnline2', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Game Tools' })).toHaveAttribute('aria-selected', 'true');
+
+    // Circular wrap: Left arrow from Game Tools (0) -> Backup & Cloud (2)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(screen.getByText('Ludusavi', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByText('rclone', { selector: '.panel-title' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Backup & Cloud' })).toHaveAttribute('aria-selected', 'true');
+
+    // Circular wrap: Right arrow from Backup & Cloud (2) -> Game Tools (0)
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(screen.getByText('Steamless', { selector: '.panel-title' })).toBeInTheDocument();
+
+    // Keyboard navigation right -> Core (1), right -> Backup & Cloud (2), direct dot jump -> Core (1)
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByText('Ludusavi', { selector: '.panel-title' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Core' }));
+    expect(screen.getByText('AetherDesk', { selector: '.panel-title' })).toBeInTheDocument();
+  });
+
+  it('shows cyan update dot on the arrow pointing to an outdated tool page and clears it upon navigating there', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools({
+        uco2: { state: 'outdated', installedVersion: 'v1.19.3' },
+        rclone: { state: 'outdated', installedVersion: 'v1.70.0' },
+      }),
+    });
+    render(<AetherView {...baseProps()} />);
+    await act(async () => {});
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous page' });
+    const nextBtn = screen.getByRole('button', { name: 'Next page' });
+
+    // On Core (center, page 1): Prev -> Game Tools (outdated UCOnline2), Next -> Backup & Cloud (outdated rclone).
+    expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
+    expect(nextBtn.querySelector('.btn-update-dot')).not.toBeNull();
+
+    // Move to Game Tools (page 0): Prev -> Backup & Cloud (outdated), Next -> Core (no update).
+    fireEvent.click(prevBtn);
+    expect(prevBtn.querySelector('.btn-update-dot')).not.toBeNull();
+    expect(nextBtn.querySelector('.btn-update-dot')).toBeNull();
+    // Outdated tool meta shows only the installed version (matching Core panels).
+    const ucoPanel = screen
+      .getByText('UCOnline2', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    expect(ucoPanel.querySelector('.panel-meta')?.textContent).toBe('v1.19.3');
+    expect(within(ucoPanel).getByRole('button', { name: 'Update' })).toHaveAttribute(
+      'title',
+      'Update UCOnline2 to v1.19.8'
+    );
+
+    // Move to Backup & Cloud (page 2): Prev -> Core (no update), Next -> Game Tools (outdated).
+    fireEvent.click(prevBtn);
+    expect(prevBtn.querySelector('.btn-update-dot')).toBeNull();
+    expect(nextBtn.querySelector('.btn-update-dot')).not.toBeNull();
+  });
+
+  it('renders inline progress bar while AetherDLL is installing', async () => {
+    let resolveInstall!: (value: string) => void;
+    const installPromise = new Promise<string>((resolve) => {
+      resolveInstall = resolve;
+    });
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools(),
+      probe_steam_running: false,
+      install_aether_dll: () => installPromise,
+    });
+    const { container } = render(
+      <>
+        <AetherView
+          {...baseProps()}
+          dllStatus={{ isInstalled: false, installedVersion: 'N/A', isSteamBlocked: false }}
+        />
+        <ToastViewport />
+      </>
+    );
+    await act(async () => {});
+
+    const dllPanel = screen
+      .getByText('AetherDLL', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(dllPanel).getByRole('button', { name: 'Install' }));
+    await act(async () => {});
+
+    expect(screen.getByText('Preparing AetherDLL install...')).toBeInTheDocument();
+
+    act(() => {
+      emitTauriEvent('dll-update://progress', {
+        phase: 'downloading',
+        downloadedBytes: 500_000,
+        totalBytes: 1_000_000,
+      });
+    });
+
+    expect(screen.getByText(/Downloading AetherDLL/i)).toBeInTheDocument();
+    expect(container.querySelector('.version-progress-fill')).toHaveStyle({ width: '42%' });
+
+    await act(async () => {
+      resolveInstall('AetherDLL dll-1.2.0 installed into Steam.');
+      await installPromise;
+    });
+
+    expect(container.querySelector('.version-progress')).toBeNull();
+  });
+
+  it('installs with inline progress bar and uninstalls an external tool', async () => {
+    let resolveInstall!: (status: ExternalToolStatus) => void;
+    const installPromise = new Promise<ExternalToolStatus>((resolve) => {
+      resolveInstall = resolve;
+    });
+    const updatedUco2: ExternalToolStatus = {
+      toolId: 'uco2',
+      displayName: 'UCOnline2',
+      state: 'ready',
+      installedVersion: 'v1.19.8',
+      requiredVersion: 'v1.19.8',
+      downloadSizeBytes: 1_107_149,
+    };
+    const removedUco2: ExternalToolStatus = {
+      ...updatedUco2,
+      state: 'missing',
+      installedVersion: null,
+    };
+
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools(),
+      install_external_tool: () => installPromise,
+      uninstall_external_tool: () => removedUco2,
+    });
+
+    const { container } = render(
+      <>
+        <AetherView {...baseProps()} />
+        <ToastViewport />
+      </>
+    );
+    await act(async () => {});
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Game Tools' }));
+
+    const ucoPanel = screen
+      .getByText('UCOnline2', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(ucoPanel).getByRole('button', { name: 'Install' }));
+    await act(async () => {});
+
+    act(() => {
+      emitTauriEvent(EXTERNAL_TOOL_PROGRESS_EVENT, {
+        toolId: 'uco2',
+        phase: 'downloading',
+        downloadedBytes: 553_574,
+        totalBytes: 1_107_149,
+      });
+    });
+
+    expect(screen.getByText(/UCOnline2: Downloading/i)).toBeInTheDocument();
+    expect(container.querySelector('.version-progress-fill')).toHaveStyle({ width: '47%' });
+
+    await act(async () => {
+      resolveInstall(updatedUco2);
+      await installPromise;
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith('install_external_tool', { toolId: 'uco2' });
+    expect(within(ucoPanel).getByRole('button', { name: 'Installed' })).toBeDisabled();
+    expect(within(ucoPanel).getByText('v1.19.8')).toBeInTheDocument();
+
+    // Now uninstall UCOnline2.
+    fireEvent.click(within(ucoPanel).getByRole('button', { name: 'Uninstall' }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('uninstall_external_tool', { toolId: 'uco2' }));
+    expect(within(ucoPanel).getByRole('button', { name: 'Install' })).toBeEnabled();
+    expect(within(ucoPanel).getByText('N/A')).toBeInTheDocument();
+  });
+
+  it('ignores keyboard page switching while a confirmation modal is open', async () => {
+    mockInvokeCommands({
+      get_settings: {},
+      get_all_external_tools_status: makeExternalTools(),
+    });
+    render(<AetherView {...baseProps()} />);
+    await act(async () => {});
+
+    const deskPanel = screen
+      .getByText('AetherDesk', { selector: '.panel-title' })
+      .closest('.aether-panel') as HTMLElement;
+    fireEvent.click(within(deskPanel).getByRole('button', { name: 'Uninstall' }));
+    expect(screen.getByText('Are you sure you want to uninstall AetherDesk?')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Core' })).toHaveAttribute('aria-selected', 'true');
   });
 });

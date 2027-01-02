@@ -19,7 +19,7 @@ export const UninstallDeskConfirmModal = ({ isProcessing, onConfirm, onCancel }:
 
   return (
     <ModalShell
-      title="Uninstall AetherDesk"
+      title="Uninstall AetherDesk?"
       onClose={onCancel}
       closeDisabled={isProcessing}
       containerClassName="uninstall-modal"

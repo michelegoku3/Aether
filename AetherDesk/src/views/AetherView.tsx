@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useRef, useState, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ResetSteamConfirmModal, UninstallDeskConfirmModal } from '../modals/UninstallDeskModal';
 import { SteamCloseConfirmModal } from '../modals/SteamCloseConfirmModal';
 import { getSettings } from '../hooks/useSettings';
 import { useDeskUpdateProgress } from '../hooks/useDeskUpdateProgress';
+import { useDllUpdateProgress } from '../hooks/useDllUpdateProgress';
 import { useSteamDowngradeProgress } from '../hooks/useSteamDowngradeProgress';
+import {
+  EXTERNAL_TOOL_PROGRESS_EVENT,
+  type ExternalToolId,
+  type ExternalToolInstallProgress,
+  type ExternalToolStatus,
+} from '../types/externalTools';
 import { ActiveUpdateKind, DllStatusInfo } from '../types/ui';
 import type { SteamKillConsentArgs, SteamUpdateAdvisory } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
+import { describeExternalToolProgress } from '../util/externalToolProgress';
+import { logSm } from '../util/smLogger';
 import { toast } from '../ui/toastStore';
 import {
   INITIAL_AETHER_VIEW_STATE,
@@ -41,6 +51,33 @@ interface AetherViewProps {
 
 type StatusTone = 'info' | 'success' | 'error';
 
+type AetherPageIndex = 0 | 1 | 2;
+
+const AETHER_PAGES: readonly { index: AetherPageIndex; id: string; label: string }[] = [
+  { index: 0, id: 'game-tools', label: 'Game Tools' },
+  { index: 1, id: 'core', label: 'Core' },
+  { index: 2, id: 'backup-cloud', label: 'Backup & Cloud' },
+];
+
+const EXTERNAL_TOOL_DISPLAY_NAMES: Record<ExternalToolId, string> = {
+  steamless: 'Steamless',
+  uco2: 'UCOnline2',
+  ludusavi: 'Ludusavi',
+  rclone: 'rclone',
+};
+
+const PAGE_TOOL_IDS: Record<0 | 2, readonly ExternalToolId[]> = {
+  0: ['steamless', 'uco2'],
+  2: ['ludusavi', 'rclone'],
+};
+
+const MODAL_PHASES = new Set<AetherViewState['phase']>([
+  'resetPathConfirm',
+  'uninstallConfirm',
+  'uninstallResetSteam',
+  'steamGate',
+]);
+
 /**
  * AETHER panel: AetherDesk and AetherDLL lifecycle (install/update/
  * uninstall), Steam update blocking and Steam path reset.
@@ -65,6 +102,10 @@ export const AetherView = memo(function AetherView({
 }: AetherViewProps) {
   const [state, setState] = useState<AetherViewState>(INITIAL_AETHER_VIEW_STATE);
   const [testUpdatesEnabled, setTestUpdatesEnabled] = useState(false);
+  const [pageIndex, setPageIndex] = useState<AetherPageIndex>(1);
+  const [externalTools, setExternalTools] = useState<Partial<Record<ExternalToolId, ExternalToolStatus>>>({});
+  const [toolProgress, setToolProgress] = useState<ExternalToolInstallProgress | null>(null);
+  const toolsEpochRef = useRef(0);
 
   // Mirrors the state synchronously so rapid clicks within the same React tick
   // see the updated phase and parent lock callbacks fire immediately.
@@ -99,9 +140,107 @@ export const AetherView = memo(function AetherView({
   const isProcessing = isAetherViewLocked(state);
   const activeUpdate = getActiveUpdate(state);
   const isDeskUpdating = state.phase === 'runningDeskUpdate' && state.showProgress;
+  const isDllUpdating = activeUpdate === 'dll-update';
   const steamSyncMode = state.phase === 'runningSteamSync' ? state.mode : null;
+  const runningTool = state.phase === 'runningExternalTool' ? state : null;
   const deskUpdateProgress = useDeskUpdateProgress(isDeskUpdating);
+  const dllUpdateProgress = useDllUpdateProgress(isDllUpdating);
   const steamDowngradeProgress = useSteamDowngradeProgress(steamSyncMode !== null);
+
+  const goToPage = useCallback((nextIndex: AetherPageIndex) => {
+    setPageIndex((prev) => {
+      if (prev === nextIndex) return prev;
+      logSm(
+        'info',
+        'aether_view',
+        `event=PAGE_CHANGE from=${AETHER_PAGES[prev].id} to=${AETHER_PAGES[nextIndex].id}`,
+        'ui-aether'
+      );
+      return nextIndex;
+    });
+  }, []);
+
+  const stepPage = useCallback((delta: -1 | 1) => {
+    setPageIndex((prev) => {
+      const next = ((prev + delta + AETHER_PAGES.length) % AETHER_PAGES.length) as AetherPageIndex;
+      logSm(
+        'info',
+        'aether_view',
+        `event=PAGE_CHANGE from=${AETHER_PAGES[prev].id} to=${AETHER_PAGES[next].id}`,
+        'ui-aether'
+      );
+      return next;
+    });
+  }, []);
+
+  // Load external tool statuses once on mount; epoch guard ensures a stale
+  // initial response never overwrites a newer install/uninstall result.
+  useEffect(() => {
+    let disposed = false;
+    const fetchEpoch = toolsEpochRef.current;
+    invoke<ExternalToolStatus[]>('get_all_external_tools_status')
+      .then((list) => {
+        if (disposed || !Array.isArray(list) || toolsEpochRef.current !== fetchEpoch) return;
+        const map: Partial<Record<ExternalToolId, ExternalToolStatus>> = {};
+        for (const item of list) {
+          map[item.toolId] = item;
+        }
+        setExternalTools(map);
+      })
+      .catch(() => {
+        // Non-fatal: cards remain usable with fallback labels if inspection fails.
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  // Listen to inline install/update progress only while an external tool install is active.
+  useEffect(() => {
+    if (!runningTool || runningTool.mode !== 'install') {
+      setToolProgress(null);
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const targetToolId = runningTool.toolId;
+
+    void listen<ExternalToolInstallProgress>(EXTERNAL_TOOL_PROGRESS_EVENT, (event) => {
+      if (!disposed && event.payload.toolId === targetToolId) {
+        setToolProgress(event.payload);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [runningTool?.toolId, runningTool?.mode]);
+
+  // Keyboard navigation across pages when no modal or text input is active.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (MODAL_PHASES.has(stateRef.current.phase)) return;
+      const target = event.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepPage(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepPage(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stepPage]);
 
   const notifyBusy = useCallback(() => {
     toast.info('Wait for the current operation to finish.');
@@ -189,6 +328,24 @@ export const AetherView = memo(function AetherView({
         return `Preparing the restart (${seconds})`;
       case 'restarting':
         return 'Restarting AetherDesk to apply the update...';
+    }
+  })();
+
+  const dllUpdateLine = (() => {
+    if (!isDllUpdating) return null;
+    if (!dllUpdateProgress) return 'Preparing AetherDLL install...';
+    const { phase, elapsedSeconds } = dllUpdateProgress;
+    const seconds = `${elapsedSeconds}s`;
+
+    switch (phase) {
+      case 'looking-up':
+        return `Looking for the latest AetherDLL build (${seconds})`;
+      case 'downloading':
+        return `Downloading AetherDLL (${seconds})`;
+      case 'verifying':
+        return `Verifying AetherDLL package (${seconds})`;
+      case 'installing':
+        return `Installing AetherDLL into Steam (${seconds})`;
     }
   })();
 
@@ -501,6 +658,82 @@ export const AetherView = memo(function AetherView({
     await requestSteamGatedAction({ kind: 'resetPath' });
   };
 
+  const handleInstallExternalTool = async (toolId: ExternalToolId) => {
+    if (isAetherViewLocked(stateRef.current)) {
+      notifyBusy();
+      return;
+    }
+    const current = externalTools[toolId];
+    const displayName = current?.displayName ?? EXTERNAL_TOOL_DISPLAY_NAMES[toolId];
+    const verb =
+      current?.state === 'outdated' ? 'updated' : current?.state === 'corrupted' ? 'reinstalled' : 'installed';
+
+    const next = transition({ type: 'START_EXTERNAL_TOOL', toolId, mode: 'install' });
+    if (next.phase !== 'runningExternalTool') return;
+    setToolProgress(null);
+
+    try {
+      const updated = await invoke<ExternalToolStatus>('install_external_tool', { toolId });
+      toolsEpochRef.current += 1;
+      setExternalTools((prev) => ({ ...prev, [toolId]: updated }));
+      logSm(
+        'info',
+        'aether_view',
+        `event=EXTERNAL_TOOL_INSTALL_OK tool=${toolId} state=${updated.state} version=${updated.installedVersion ?? 'none'}`,
+        'ui-aether'
+      );
+      showStatus(`${updated.displayName} (${updated.requiredVersion}) ${verb} successfully.`, 'success');
+      onUpdateComplete();
+    } catch (err: unknown) {
+      const message = toErrorMessage(err);
+      logSm('warn', 'aether_view', `event=EXTERNAL_TOOL_INSTALL_ERR tool=${toolId} err=${message}`, 'ui-aether');
+      showStatus(`${displayName} install failed: ${message}`, 'error');
+    } finally {
+      setToolProgress(null);
+      transition({ type: 'FINISH' });
+    }
+  };
+
+  const handleUninstallExternalTool = async (toolId: ExternalToolId) => {
+    if (isAetherViewLocked(stateRef.current)) {
+      notifyBusy();
+      return;
+    }
+    const current = externalTools[toolId];
+    const displayName = current?.displayName ?? EXTERNAL_TOOL_DISPLAY_NAMES[toolId];
+    if (!current || current.state === 'missing') {
+      toast.info(`${displayName} is not installed.`);
+      return;
+    }
+
+    const next = transition({ type: 'START_EXTERNAL_TOOL', toolId, mode: 'uninstall' });
+    if (next.phase !== 'runningExternalTool') return;
+
+    try {
+      const updated = await invoke<ExternalToolStatus>('uninstall_external_tool', { toolId });
+      toolsEpochRef.current += 1;
+      setExternalTools((prev) => ({ ...prev, [toolId]: updated }));
+      logSm(
+        'info',
+        'aether_view',
+        `event=EXTERNAL_TOOL_UNINSTALL_OK tool=${toolId} state=${updated.state}`,
+        'ui-aether'
+      );
+      if (updated.state === 'missing') {
+        showStatus(`${updated.displayName} uninstalled.`, 'success');
+      } else {
+        showStatus(`${updated.displayName} removed (custom user files were preserved).`, 'info');
+      }
+      onUpdateComplete();
+    } catch (err: unknown) {
+      const message = toErrorMessage(err);
+      logSm('warn', 'aether_view', `event=EXTERNAL_TOOL_UNINSTALL_ERR tool=${toolId} err=${message}`, 'ui-aether');
+      showStatus(`${displayName} uninstall failed: ${message}`, 'error');
+    } finally {
+      transition({ type: 'FINISH' });
+    }
+  };
+
   const formatSteamBuild = (advisory: SteamUpdateAdvisory | null) => {
     if (advisory === null) return '…';
     if (advisory.localBuild == null) return 'N/A';
@@ -518,164 +751,338 @@ export const AetherView = memo(function AetherView({
     ? `Downgrade Steam to the approved Stable build (s${steamUpdateAdvisory.downgradeTargetBuild}) and lock updates automatically.`
     : 'Downgrade Steam to the approved Stable build and lock updates automatically.';
 
-  return (
-    <div className="aether-view">
-      <h1 className="aether-title">AETHER</h1>
+  const pageHasUpdate: Record<AetherPageIndex, boolean> = {
+    0: PAGE_TOOL_IDS[0].some((id) => externalTools[id]?.state === 'outdated'),
+    1: isDeskUpdateAvailable || (dllStatus.isInstalled && isUpdateAvailable) || showSteamUpdate || showSteamDowngrade,
+    2: PAGE_TOOL_IDS[2].some((id) => externalTools[id]?.state === 'outdated'),
+  };
 
-      {deskUpdateLine && (
-        <div className="version-progress aether-update-progress">
-          <div className="version-progress-label" id="aether-desk-update-label">
-            {deskUpdateLine}
-          </div>
-          <div
-            className="version-progress-bar"
-            role="progressbar"
-            aria-label="AetherDesk update"
-            aria-describedby="aether-desk-update-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={deskUpdateProgress ? deskUpdateProgress.progress : undefined}
-          >
-            <div className="version-progress-fill" style={{ width: `${deskUpdateProgress?.progress ?? 0}%` }} />
-          </div>
-        </div>
-      )}
+  const prevPageIndex = ((pageIndex + AETHER_PAGES.length - 1) % AETHER_PAGES.length) as AetherPageIndex;
+  const nextPageIndex = ((pageIndex + 1) % AETHER_PAGES.length) as AetherPageIndex;
+  const prevArrowHasUpdate = pageHasUpdate[prevPageIndex];
+  const nextArrowHasUpdate = pageHasUpdate[nextPageIndex];
 
-      {steamDowngradeLine && (
-        <div className="version-progress aether-update-progress">
-          <div className="version-progress-label" id="steam-downgrade-label">
-            {steamDowngradeLine}
-          </div>
-          <div
-            className="version-progress-bar"
-            role="progressbar"
-            aria-label="Steam client downgrade"
-            aria-describedby="steam-downgrade-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={steamDowngradeProgress ? steamDowngradeProgress.progress : undefined}
-          >
-            <div className="version-progress-fill" style={{ width: `${steamDowngradeProgress?.progress ?? 0}%` }} />
-          </div>
-        </div>
-      )}
+  const externalToolProgressInfo = (() => {
+    if (!runningTool) return null;
+    const displayName =
+      externalTools[runningTool.toolId]?.displayName ?? EXTERNAL_TOOL_DISPLAY_NAMES[runningTool.toolId];
+    if (runningTool.mode === 'uninstall') {
+      return {
+        label: `Uninstalling ${displayName}...`,
+        percent: undefined as number | undefined,
+        displayName,
+      };
+    }
+    const info = describeExternalToolProgress(toolProgress);
+    return {
+      label: `${displayName}: ${info.label}`,
+      percent: info.percent,
+      displayName,
+    };
+  })();
 
-      {/* SECTION 1: AetherDesk */}
-      <div className="aether-panel">
+  const formatExternalToolMeta = (status: ExternalToolStatus | undefined) => {
+    if (!status) return '…';
+    if (status.state === 'missing') return 'N/A';
+    if (status.state === 'corrupted') return 'Corrupted';
+    if (status.state === 'outdated') {
+      return status.installedVersion ?? 'N/A';
+    }
+    return status.installedVersion ?? status.requiredVersion;
+  };
+
+  const renderExternalToolPanel = (toolId: ExternalToolId) => {
+    const status = externalTools[toolId];
+    const displayName = status?.displayName ?? EXTERNAL_TOOL_DISPLAY_NAMES[toolId];
+    const toolState = status?.state ?? 'missing';
+    const isBusyWithThis = runningTool?.toolId === toolId;
+    const primaryLabel =
+      toolState === 'ready'
+        ? 'Installed'
+        : toolState === 'outdated'
+          ? 'Update'
+          : toolState === 'corrupted'
+            ? 'Reinstall'
+            : 'Install';
+    const primaryDisabled = !status || toolState === 'ready' || isBusyWithThis;
+    const uninstallDisabled = !status || toolState === 'missing' || isBusyWithThis;
+
+    return (
+      <div className="aether-panel" key={toolId}>
         <div className="panel-header">
-          <span className="panel-title">AetherDesk</span>
-          <span className="panel-meta">{formatVersion(deskVersion)}</span>
+          <span className="panel-title">{displayName}</span>
+          <span className="panel-meta">{formatExternalToolMeta(status)}</span>
         </div>
         <div className="panel-actions">
           <button
-            onClick={handleInstallDeskUpdate}
+            onClick={() => void handleInstallExternalTool(toolId)}
             className="panel-btn"
-            disabled={!isDeskUpdateAvailable || activeUpdate === 'desk-update'}
+            disabled={primaryDisabled}
+            title={
+              toolState === 'outdated' && status ? `Update ${displayName} to ${status.requiredVersion}` : undefined
+            }
           >
-            {isDeskUpdateAvailable ? 'Update' : 'Updated'}
-            {isDeskUpdateAvailable && (
+            {primaryLabel}
+            {toolState === 'outdated' && (
               <span
-                className={`btn-update-dot${isDeskUpdateTest ? ' test' : ''}`}
-                title={isDeskUpdateTest ? 'AetherDesk TEST update is ready!' : 'AetherDesk update is ready!'}
+                className="btn-update-dot"
+                title={`${displayName} ${status?.requiredVersion ?? ''} update is ready!`}
               ></span>
             )}
           </button>
 
           <button
-            onClick={testUpdatesEnabled ? handleRestoreStable : handleUninstallDesk}
+            onClick={() => void handleUninstallExternalTool(toolId)}
             className="panel-btn"
-            disabled={testUpdatesEnabled && activeUpdate === 'desk-restore'}
-            title={testUpdatesEnabled ? 'Restore the stable build (leave test channel)' : undefined}
-          >
-            {testUpdatesEnabled ? 'Restore' : 'Uninstall'}
-          </button>
-        </div>
-      </div>
-
-      {/* SECTION 2: AetherDLL */}
-      <div className="aether-panel">
-        <div className="panel-header">
-          <span className="panel-title">AetherDLL</span>
-          <span className="panel-meta">
-            {dllStatus.isInstalled ? formatVersion(dllStatus.installedVersion) : 'N/A'}
-          </span>
-        </div>
-        <div className="panel-actions">
-          <button
-            onClick={() => void requestSteamGatedAction({ kind: 'installDll' })}
-            className="panel-btn"
-            disabled={(dllStatus.isInstalled && !isUpdateAvailable) || activeUpdate === 'dll-update'}
-          >
-            {dllStatus.isInstalled && isUpdateAvailable ? 'Update' : dllStatus.isInstalled ? 'Updated' : 'Install'}
-            {dllStatus.isInstalled && isUpdateAvailable && (
-              <span
-                className={`btn-update-dot${isDllUpdateTest ? ' test' : ''}`}
-                title={isDllUpdateTest ? 'AetherDLL TEST update is ready!' : 'AetherDLL update is ready!'}
-              ></span>
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              if (!dllStatus.isInstalled) {
-                toast.info('AetherDLL is not installed.');
-                return;
-              }
-              void requestSteamGatedAction({ kind: 'uninstallDll' });
-            }}
-            className="panel-btn"
+            disabled={uninstallDisabled}
           >
             Uninstall
           </button>
         </div>
       </div>
+    );
+  };
 
-      {/* SECTION 3: Steam */}
-      <div className="aether-panel">
-        <div className="panel-header">
-          <span className="panel-title">Steam</span>
-          <span className="panel-meta">{formatSteamBuild(steamUpdateAdvisory)}</span>
-        </div>
-        <div className="panel-actions">
-          {showSteamDowngrade ? (
-            <button
-              onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'downgrade' })}
-              className="panel-btn"
-              disabled={activeUpdate === 'steam-downgrade'}
-              title={steamDowngradeTooltip}
+  const activeProgress = (() => {
+    if (deskUpdateLine) {
+      return {
+        labelId: 'aether-desk-update-label',
+        ariaLabel: 'AetherDesk update',
+        label: deskUpdateLine,
+        valueNow: deskUpdateProgress ? deskUpdateProgress.progress : undefined,
+        fillWidth: `${deskUpdateProgress?.progress ?? 0}%`,
+      };
+    }
+    if (dllUpdateLine) {
+      return {
+        labelId: 'aether-dll-update-label',
+        ariaLabel: 'AetherDLL install',
+        label: dllUpdateLine,
+        valueNow: dllUpdateProgress ? dllUpdateProgress.progress : undefined,
+        fillWidth: `${dllUpdateProgress?.progress ?? 0}%`,
+      };
+    }
+    if (steamDowngradeLine) {
+      return {
+        labelId: 'steam-downgrade-label',
+        ariaLabel: 'Steam client downgrade',
+        label: steamDowngradeLine,
+        valueNow: steamDowngradeProgress ? steamDowngradeProgress.progress : undefined,
+        fillWidth: `${steamDowngradeProgress?.progress ?? 0}%`,
+      };
+    }
+    if (externalToolProgressInfo) {
+      return {
+        labelId: 'external-tool-progress-label',
+        ariaLabel: `${externalToolProgressInfo.displayName} progress`,
+        label: externalToolProgressInfo.label,
+        valueNow: externalToolProgressInfo.percent,
+        fillWidth: `${externalToolProgressInfo.percent ?? 100}%`,
+      };
+    }
+    return null;
+  })();
+
+  return (
+    <div className="aether-view">
+      <h1 className="aether-title">AETHER</h1>
+
+      <div className="aether-progress-slot">
+        {activeProgress && (
+          <div className="version-progress aether-update-progress">
+            <div className="version-progress-label" id={activeProgress.labelId}>
+              {activeProgress.label}
+            </div>
+            <div
+              className="version-progress-bar"
+              role="progressbar"
+              aria-label={activeProgress.ariaLabel}
+              aria-describedby={activeProgress.labelId}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={activeProgress.valueNow}
             >
-              Downgrade
-              <span className="btn-update-dot steam-downgrade" title={steamDowngradeTooltip}></span>
-            </button>
-          ) : showSteamUpdate ? (
-            <button
-              onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'update' })}
-              className="panel-btn"
-              disabled={activeUpdate === 'steam-update'}
-              title={steamUpdateTooltip}
-            >
-              Update
-              <span className="btn-update-dot steam-safe" title={steamUpdateTooltip}></span>
-            </button>
-          ) : (
-            <button onClick={() => void handleToggleSteamBlock()} className="panel-btn">
-              {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
-            </button>
+              <div className="version-progress-fill" style={{ width: activeProgress.fillWidth }} />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="aether-carousel">
+        <button
+          type="button"
+          className="aether-carousel-arrow"
+          aria-label="Previous page"
+          title={AETHER_PAGES[prevPageIndex].label}
+          onClick={() => stepPage(-1)}
+        >
+          <span aria-hidden="true">‹</span>
+          {prevArrowHasUpdate && (
+            <span className="btn-update-dot" title={`Updates available in ${AETHER_PAGES[prevPageIndex].label}`}></span>
           )}
+        </button>
 
-          <button
-            onClick={() => {
-              if (isAetherViewLocked(stateRef.current)) {
-                notifyBusy();
-                return;
-              }
-              transition({ type: 'OPEN_RESET_CONFIRM' });
-            }}
-            className="panel-btn"
-          >
-            Reset Path
-          </button>
+        <div className="aether-carousel-track" role="tabpanel" aria-label={AETHER_PAGES[pageIndex].label}>
+          {pageIndex === 1 ? (
+            <>
+              {/* SECTION 1: AetherDesk */}
+              <div className="aether-panel">
+                <div className="panel-header">
+                  <span className="panel-title">AetherDesk</span>
+                  <span className="panel-meta">{formatVersion(deskVersion)}</span>
+                </div>
+                <div className="panel-actions">
+                  <button
+                    onClick={handleInstallDeskUpdate}
+                    className="panel-btn"
+                    disabled={!isDeskUpdateAvailable || activeUpdate === 'desk-update'}
+                  >
+                    {isDeskUpdateAvailable ? 'Update' : 'Updated'}
+                    {isDeskUpdateAvailable && (
+                      <span
+                        className={`btn-update-dot${isDeskUpdateTest ? ' test' : ''}`}
+                        title={isDeskUpdateTest ? 'AetherDesk TEST update is ready!' : 'AetherDesk update is ready!'}
+                      ></span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={testUpdatesEnabled ? handleRestoreStable : handleUninstallDesk}
+                    className="panel-btn"
+                    disabled={testUpdatesEnabled && activeUpdate === 'desk-restore'}
+                    title={testUpdatesEnabled ? 'Restore the stable build (leave test channel)' : undefined}
+                  >
+                    {testUpdatesEnabled ? 'Restore' : 'Uninstall'}
+                  </button>
+                </div>
+              </div>
+
+              {/* SECTION 2: AetherDLL */}
+              <div className="aether-panel">
+                <div className="panel-header">
+                  <span className="panel-title">AetherDLL</span>
+                  <span className="panel-meta">
+                    {dllStatus.isInstalled ? formatVersion(dllStatus.installedVersion) : 'N/A'}
+                  </span>
+                </div>
+                <div className="panel-actions">
+                  <button
+                    onClick={() => void requestSteamGatedAction({ kind: 'installDll' })}
+                    className="panel-btn"
+                    disabled={(dllStatus.isInstalled && !isUpdateAvailable) || activeUpdate === 'dll-update'}
+                  >
+                    {dllStatus.isInstalled && isUpdateAvailable
+                      ? 'Update'
+                      : dllStatus.isInstalled
+                        ? 'Updated'
+                        : 'Install'}
+                    {dllStatus.isInstalled && isUpdateAvailable && (
+                      <span
+                        className={`btn-update-dot${isDllUpdateTest ? ' test' : ''}`}
+                        title={isDllUpdateTest ? 'AetherDLL TEST update is ready!' : 'AetherDLL update is ready!'}
+                      ></span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (!dllStatus.isInstalled) {
+                        toast.info('AetherDLL is not installed.');
+                        return;
+                      }
+                      void requestSteamGatedAction({ kind: 'uninstallDll' });
+                    }}
+                    className="panel-btn"
+                  >
+                    Uninstall
+                  </button>
+                </div>
+              </div>
+
+              {/* SECTION 3: Steam */}
+              <div className="aether-panel">
+                <div className="panel-header">
+                  <span className="panel-title">Steam</span>
+                  <span className="panel-meta">{formatSteamBuild(steamUpdateAdvisory)}</span>
+                </div>
+                <div className="panel-actions">
+                  {showSteamDowngrade ? (
+                    <button
+                      onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'downgrade' })}
+                      className="panel-btn"
+                      disabled={activeUpdate === 'steam-downgrade'}
+                      title={steamDowngradeTooltip}
+                    >
+                      Downgrade
+                      <span className="btn-update-dot steam-downgrade" title={steamDowngradeTooltip}></span>
+                    </button>
+                  ) : showSteamUpdate ? (
+                    <button
+                      onClick={() => void requestSteamGatedAction({ kind: 'syncSteam', mode: 'update' })}
+                      className="panel-btn"
+                      disabled={activeUpdate === 'steam-update'}
+                      title={steamUpdateTooltip}
+                    >
+                      Update
+                      <span className="btn-update-dot steam-safe" title={steamUpdateTooltip}></span>
+                    </button>
+                  ) : (
+                    <button onClick={() => void handleToggleSteamBlock()} className="panel-btn">
+                      {dllStatus.isSteamBlocked ? 'Unlock Update' : 'Block Update'}
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => {
+                      if (isAetherViewLocked(stateRef.current)) {
+                        notifyBusy();
+                        return;
+                      }
+                      transition({ type: 'OPEN_RESET_CONFIRM' });
+                    }}
+                    className="panel-btn"
+                  >
+                    Reset Path
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            PAGE_TOOL_IDS[pageIndex].map((toolId) => renderExternalToolPanel(toolId))
+          )}
         </div>
+
+        <button
+          type="button"
+          className="aether-carousel-arrow"
+          aria-label="Next page"
+          title={AETHER_PAGES[nextPageIndex].label}
+          onClick={() => stepPage(1)}
+        >
+          <span aria-hidden="true">›</span>
+          {nextArrowHasUpdate && (
+            <span className="btn-update-dot" title={`Updates available in ${AETHER_PAGES[nextPageIndex].label}`}></span>
+          )}
+        </button>
+      </div>
+
+      <div className="aether-carousel-dots" role="tablist" aria-label="Aether sections">
+        {AETHER_PAGES.map((page) => {
+          const active = page.index === pageIndex;
+          const hasUpdate = !active && pageHasUpdate[page.index];
+          return (
+            <button
+              key={page.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-label={page.label}
+              title={page.label}
+              className={`aether-carousel-dot${active ? ' active' : ''}${hasUpdate ? ' has-update' : ''}`}
+              onClick={() => goToPage(page.index)}
+            />
+          );
+        })}
       </div>
 
       {state.phase === 'resetPathConfirm' && (

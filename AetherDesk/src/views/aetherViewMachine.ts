@@ -1,3 +1,4 @@
+import type { ExternalToolId } from '../types/externalTools';
 import type { ActiveUpdateKind } from '../types/ui';
 import { logSm } from '../util/smLogger';
 
@@ -28,6 +29,7 @@ export type AetherViewState =
   | { phase: 'steamGate'; action: SteamGatedAction }
   | { phase: 'runningDeskUpdate'; kind: 'desk-update' | 'desk-restore'; showProgress: boolean }
   | { phase: 'runningSteamSync'; mode: 'update' | 'downgrade' }
+  | { phase: 'runningExternalTool'; toolId: ExternalToolId; mode: 'install' | 'uninstall' }
   | { phase: 'runningAction'; activeUpdate: ActiveUpdateKind | null; action: string };
 
 export type AetherViewEvent =
@@ -40,6 +42,7 @@ export type AetherViewEvent =
   | { type: 'CANCEL_UNINSTALL' }
   | { type: 'START_DESK_UPDATE'; kind: 'desk-update' | 'desk-restore' }
   | { type: 'HIDE_DESK_PROGRESS' }
+  | { type: 'START_EXTERNAL_TOOL'; toolId: ExternalToolId; mode: 'install' | 'uninstall' }
   | { type: 'PROBE_STEAM_START'; action: SteamGatedAction }
   | { type: 'STEAM_GATE_OPEN' }
   | { type: 'RUN_STEAM_ACTION' }
@@ -60,6 +63,7 @@ export function isAetherViewLocked(state: AetherViewState): boolean {
     case 'steamGate':
     case 'runningDeskUpdate':
     case 'runningSteamSync':
+    case 'runningExternalTool':
     case 'runningAction':
       return true;
   }
@@ -84,6 +88,8 @@ function transitionExtra(prev: AetherViewState, event: AetherViewEvent): string 
       return `delete_user_data=${event.deleteUserData}`;
     case 'START_DESK_UPDATE':
       return `kind=${event.kind}`;
+    case 'START_EXTERNAL_TOOL':
+      return `tool=${event.toolId} mode=${event.mode}`;
     case 'HIDE_DESK_PROGRESS':
       return prev.phase === 'runningDeskUpdate' ? `kind=${prev.kind}` : '';
     case 'PROBE_STEAM_START':
@@ -167,6 +173,10 @@ export function aetherViewReducer(state: AetherViewState, event: AetherViewEvent
     case 'HIDE_DESK_PROGRESS': {
       if (state.phase !== 'runningDeskUpdate' || !state.showProgress) return state;
       return { ...state, showProgress: false };
+    }
+    case 'START_EXTERNAL_TOOL': {
+      if (state.phase !== 'idle') return state;
+      return { phase: 'runningExternalTool', toolId: event.toolId, mode: event.mode };
     }
     case 'PROBE_STEAM_START': {
       const allowed =

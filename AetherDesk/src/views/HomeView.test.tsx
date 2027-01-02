@@ -232,7 +232,7 @@ describe('HomeView game actions', () => {
     await user.click(await screen.findByRole('button', { name: 'Manage Crack' }));
     await user.click(await screen.findByRole('button', { name: 'New Crack' }));
 
-    expect(await screen.findByText(/Apply Crack for:/)).toBeInTheDocument();
+    expect(await screen.findByText(/Apply Crack:/)).toBeInTheDocument();
     expect(screen.queryByText('Saved crack found')).not.toBeInTheDocument();
 
     // Closing CrackModal without applying leaves the game on Apply Crack.

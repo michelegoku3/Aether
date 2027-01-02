@@ -58,7 +58,7 @@ describe('ExternalToolInstallModal', () => {
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('install_external_tool', { toolId: 'steamless' });
-      expect(screen.getByText('Steamless installed')).toBeTruthy();
+      expect(screen.getByText('Steamless Installed')).toBeTruthy();
       expect(screen.getByText(/installed successfully/i)).toBeTruthy();
     });
     expect(onInstalled).not.toHaveBeenCalled();

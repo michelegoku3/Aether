@@ -16,9 +16,7 @@ export const FindCrackModal: React.FC<FindCrackModalProps> = ({ onClose, onSelec
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-container" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">
-            Find Crack — <strong style={{ color: '#ffffff' }}>Select source</strong>
-          </span>
+          <span className="modal-title">Find Crack</span>
           <button onClick={onClose} className="modal-close-btn">
             &times;
           </button>

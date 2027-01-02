@@ -164,7 +164,12 @@ export function AddDlcModal({ appId, gameName, onClose }: AddDlcModalProps) {
     await installUnlocker(unlockerKind, allIds, true).catch(() => {});
   };
 
-  const title = state.phase === 'ready' ? `Add DLCs — ${state.catalog.baseName}` : `Add DLCs — ${gameName}`;
+  const displayGameName = state.phase === 'ready' ? state.catalog.baseName : gameName;
+  const title = (
+    <>
+      Add DLCs: <strong style={{ color: '#ffffff' }}>{displayGameName}</strong> ({appId})
+    </>
+  );
 
   const depotSourceOptions: Array<{ value: DepotSourceOption; label: string; description: string }> = [
     {

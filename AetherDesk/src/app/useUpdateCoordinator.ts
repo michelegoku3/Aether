@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useLatestRequest } from '../hooks/asyncState';
 import { getSettings, type AppSettings } from '../hooks/useSettings';
+import type { ExternalToolStatus } from '../types/externalTools';
 import type { SteamUpdateAdvisory } from '../types/steam';
 import { toErrorMessage } from '../util/errors';
 import { logSm } from '../util/smLogger';
@@ -14,11 +15,13 @@ export function useUpdateCoordinator() {
   const [deskUpdateAvailable, setDeskUpdateAvailable] = useState(false);
   const [deskUpdateIsTest, setDeskUpdateIsTest] = useState(false);
   const [dllUpdateIsTest, setDllUpdateIsTest] = useState(false);
+  const [externalToolUpdateAvailable, setExternalToolUpdateAvailable] = useState(false);
   const [steamUpdateAdvisory, setSteamUpdateAdvisory] = useState<SteamUpdateAdvisory | null>(null);
 
   const deskVersionReq = useLatestRequest();
   const deskUpdateReq = useLatestRequest();
   const dllUpdateReq = useLatestRequest();
+  const externalToolsReq = useLatestRequest();
   const steamAdvisoryReq = useLatestRequest();
 
   const loadDeskVersion = useCallback(async () => {
@@ -175,10 +178,40 @@ export function useUpdateCoordinator() {
     [steamAdvisoryReq]
   );
 
+  const checkExternalToolUpdates = useCallback(async () => {
+    const token = externalToolsReq.begin();
+    try {
+      const list = await invoke<ExternalToolStatus[]>('get_all_external_tools_status');
+      if (!externalToolsReq.isCurrent(token)) return;
+      const hasUpdate = Array.isArray(list) && list.some((item) => item.state === 'outdated');
+      setExternalToolUpdateAvailable(hasUpdate);
+      logSm(
+        'debug',
+        'update_coordinator',
+        `lane=external_tools event=applied token=${token} available=${hasUpdate}`,
+        'ui-runtime'
+      );
+    } catch (error) {
+      if (!externalToolsReq.isCurrent(token)) return;
+      logSm(
+        'warn',
+        'update_coordinator',
+        `lane=external_tools event=error token=${token} message=${toErrorMessage(error)}`,
+        'ui-runtime'
+      );
+      setExternalToolUpdateAvailable(false);
+    }
+  }, [externalToolsReq]);
+
   const checkAllUpdates = useCallback(async () => {
     const settings = await getSettings();
-    await Promise.all([checkDeskUpdates(), checkDllUpdates(settings), checkSteamClientUpdate(false)]);
-  }, [checkDeskUpdates, checkDllUpdates, checkSteamClientUpdate]);
+    await Promise.all([
+      checkDeskUpdates(),
+      checkDllUpdates(settings),
+      checkExternalToolUpdates(),
+      checkSteamClientUpdate(false),
+    ]);
+  }, [checkDeskUpdates, checkDllUpdates, checkExternalToolUpdates, checkSteamClientUpdate]);
 
   return {
     dllUpdateAvailable,
@@ -186,10 +219,12 @@ export function useUpdateCoordinator() {
     deskUpdateAvailable,
     deskUpdateIsTest,
     dllUpdateIsTest,
+    externalToolUpdateAvailable,
     steamUpdateAdvisory,
     loadDeskVersion,
     checkDeskUpdates,
     checkDllUpdates,
+    checkExternalToolUpdates,
     checkSteamClientUpdate,
     checkAllUpdates,
   };

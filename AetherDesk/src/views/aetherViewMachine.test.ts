@@ -117,4 +117,52 @@ describe('aetherViewMachine', () => {
       infoSpy.mockRestore();
     }
   });
+
+  it('tracks external tool install/uninstall phase with lock and rejects overlapping actions', () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const installing = aetherViewReducer(INITIAL_AETHER_VIEW_STATE, {
+        type: 'START_EXTERNAL_TOOL',
+        toolId: 'uco2',
+        mode: 'install',
+      });
+      expect(installing).toEqual({
+        phase: 'runningExternalTool',
+        toolId: 'uco2',
+        mode: 'install',
+      });
+      expect(isAetherViewLocked(installing)).toBe(true);
+      expect(getActiveUpdate(installing)).toBeNull();
+
+      logAetherViewTransition(
+        INITIAL_AETHER_VIEW_STATE,
+        { type: 'START_EXTERNAL_TOOL', toolId: 'uco2', mode: 'install' },
+        installing
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        '[sm=aether_view] event=START_EXTERNAL_TOOL from=idle to=runningExternalTool tool=uco2 mode=install'
+      );
+
+      // Cannot start another external tool or desk update while locked.
+      expect(
+        aetherViewReducer(installing, {
+          type: 'START_EXTERNAL_TOOL',
+          toolId: 'ludusavi',
+          mode: 'uninstall',
+        })
+      ).toBe(installing);
+      expect(
+        aetherViewReducer(installing, {
+          type: 'START_DESK_UPDATE',
+          kind: 'desk-update',
+        })
+      ).toBe(installing);
+
+      const finished = aetherViewReducer(installing, { type: 'FINISH' });
+      expect(finished).toEqual({ phase: 'idle' });
+      expect(isAetherViewLocked(finished)).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
 });

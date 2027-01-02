@@ -185,7 +185,7 @@ export const OnlinePanel = ({ game, onClose }: OnlinePanelProps) => {
         <div className="modal-container op-container" onClick={(e) => e.stopPropagation()}>
           <div className="op-header">
             <h3 className="op-header-title">
-              Enable Online: {game.name} ({game.appId})
+              Enable Online: <strong style={{ color: '#ffffff' }}>{game.name}</strong> ({game.appId})
             </h3>
             <button type="button" className="op-close" onClick={onClose} disabled={busy} aria-label="Close">
               ×
